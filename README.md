@@ -133,13 +133,36 @@ end
 
 ## Migrating from `caxlsx` / `roo`
 
-- **From `caxlsx`**: Replace `Axlsx::Package.new` + `pkg.serialize(path)` with `Oxcel.write(path, constant_memory: true)` or an `Oxcel::Resource` class. Register reusable styles via `wb.add_style(...)` and pass `styles: [...]` per column.
-- **From `roo`**: Replace `Roo::Excelx.new(path).each_row_streaming` with `Oxcel.each_row(path, coerce_integers: true)` or `Oxcel.each_hash(path, coerce_integers: true)`. For uploads without extensions, pass the `UploadedFile` / `Tempfile` / bytes directly (`Oxcel.open_bytes`).
+`oxcel` includes a full migration toolkit so existing codebases can switch incrementally with zero guesswork:
+
+- **Drop-in compatibility adapters** (opt-in):
+  - `require "oxcel/compat/caxlsx"` → `Oxcel::Compat::Caxlsx::Package` (`workbook`, `styles.add_style`, `add_worksheet`, `add_row(..., types:, style:, height:)`, `merge_cells("A1:D1")`, `auto_filter=`, `sheet_view.pane`, `serialize`, `to_stream`)
+  - `require "oxcel/compat/roo"` → `Oxcel::Compat::Roo::Excelx` & `Spreadsheet.open` (1-indexed `row(n)`, `cell(r, c)`, `first_row`/`last_row`, O(1) `each_row_streaming`, Roo 4.0-compatible `parse(headers: true)`)
+- **O(1) Streaming Workbook Diff (`Oxcel.diff`)**: Compare legacy `caxlsx` vs new `oxcel` workbooks cell-by-cell in tests or shadow runs:
+  ```ruby
+  result = Oxcel.diff("legacy_caxlsx.xlsx", "new_oxcel.xlsx", tolerance: 1e-9)
+  raise result.to_s if result.different?
+  ```
+- **Step-by-step guides**:
+  - [Migrating from `caxlsx`](docs/MIGRATING_FROM_CAXLSX.md)
+  - [Migrating from `roo`](docs/MIGRATING_FROM_ROO.md)
+
+## Type Definitions (Sorbet / Tapioca & RBS)
+
+`oxcel` ships first-party type definitions with zero runtime dependencies (no `sorbet-runtime` required):
+
+- **Sorbet / Tapioca (`rbi/oxcel.rbi`)**: Bundled in the gem so `bin/tapioca gem oxcel` automatically imports strict Sorbet signatures for `Oxcel`, `Oxcel::Resource` (with `mixes_in_class_methods`), `Oxcel.diff`, and `Oxcel::Compat::*`.
+- **RBS / Steep / Ruby LSP (`sig/oxcel.rbs`)**: Standard RBS signatures validated against Ruby's `rbs` CLI.
+
+## Agent Skill
+
+This repository bundles an Agent Skill at [`skills/oxcel/SKILL.md`](skills/oxcel/SKILL.md) so AI coding agents can write `Oxcel::Resource` exporters, streaming readers, and `caxlsx`/`roo` migrations accurately.
 
 ## Development
 
 ```bash
 bundle install
 bundle exec rake test
+rbs -r date -r time -I sig validate
 ROWS=100000 bundle exec ruby -Ilib bench/benchmark.rb
 ```

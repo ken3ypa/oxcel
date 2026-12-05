@@ -14,6 +14,10 @@ Gem::Specification.new do |spec|
 
   spec.files = Dir[
     "lib/**/*.rb",
+    "sig/**/*.rbs",
+    "rbi/**/*.rbi",
+    "docs/**/*.md",
+    "skills/**/*.md",
     "ext/**/*.{rs,toml,rb}",
     "Cargo.toml",
     "Cargo.lock",

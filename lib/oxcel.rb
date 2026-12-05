@@ -11,6 +11,7 @@ rescue LoadError
 end
 
 require_relative "oxcel/resource"
+require_relative "oxcel/diff"
 
 module Oxcel
   # Explicit Excel formula wrapper: Oxcel.formula("=SUM(A2:A100)")
@@ -457,6 +458,30 @@ module Oxcel
 
     def cell(value, style: nil)
       Cell.new(value, style: style)
+    end
+
+    def diff(
+      left,
+      right,
+      sheets: nil,
+      format_left: nil,
+      format_right: nil,
+      tolerance: 0.0,
+      ignore_trailing_nils: true,
+      coerce_integers: true,
+      max_diffs: 100
+    )
+      Diff.compare(
+        left,
+        right,
+        sheets: sheets,
+        format_left: format_left,
+        format_right: format_right,
+        tolerance: tolerance,
+        ignore_trailing_nils: ignore_trailing_nils,
+        coerce_integers: coerce_integers,
+        max_diffs: max_diffs
+      )
     end
   end
 end

@@ -24,3 +24,4 @@ jobs:
           components: clippy
       - run: cargo clippy --manifest-path ext/oxcel/Cargo.toml -- -D warnings
       - run: bundle exec rake test
+      - run: rbs -r date -r time -I sig validate

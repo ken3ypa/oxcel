@@ -1,0 +1,228 @@
+# frozen_string_literal: true
+
+module Oxcel
+  # Represents a single cell-level difference between two workbooks.
+  class CellDiff
+    attr_reader :sheet, :row, :col, :left, :right
+
+    def initialize(sheet:, row:, col:, left:, right:)
+      @sheet = sheet
+      @row = row
+      @col = col
+      @left = left
+      @right = right
+    end
+
+    # Excel A1-style reference (e.g. [0, 0] => "A1", [3, 27] => "AB4")
+    def cell_ref
+      "#{Diff.col_index_to_letters(@col)}#{@row + 1}"
+    end
+
+    def ==(other)
+      other.is_a?(CellDiff) &&
+        @sheet == other.sheet &&
+        @row == other.row &&
+        @col == other.col &&
+        @left == other.left &&
+        @right == other.right
+    end
+
+    def to_h
+      {
+        sheet: @sheet,
+        row: @row,
+        col: @col,
+        cell_ref: cell_ref,
+        left: @left,
+        right: @right
+      }
+    end
+
+    def to_s
+      "#{@sheet}!#{cell_ref}: left=#{@left.inspect} right=#{@right.inspect}"
+    end
+  end
+
+  # Result of comparing two workbooks via `Oxcel.diff`.
+  class DiffResult
+    attr_reader :left_sheets, :right_sheets, :differences, :truncated
+
+    def initialize(left_sheets:, right_sheets:, differences:, truncated: false, sheet_names_matched: nil)
+      @left_sheets = left_sheets
+      @right_sheets = right_sheets
+      @differences = differences
+      @truncated = truncated
+      @sheet_names_matched = sheet_names_matched.nil? ? (left_sheets == right_sheets) : sheet_names_matched
+    end
+
+    def sheet_names_match?
+      @sheet_names_matched
+    end
+
+    def identical?
+      @sheet_names_matched && @differences.empty?
+    end
+
+    def different?
+      !identical?
+    end
+
+    def truncated?
+      @truncated
+    end
+
+    def summary
+      return "Identical (#{@left_sheets.size} sheet(s))" if identical?
+
+      parts = []
+      unless @sheet_names_matched
+        parts << "sheet names differ (left=#{@left_sheets.inspect}, right=#{@right_sheets.inspect})"
+      end
+      unless @differences.empty?
+        suffix = @truncated ? "+ (truncated)" : ""
+        parts << "#{@differences.size}#{suffix} cell difference(s)"
+      end
+      parts.join("; ")
+    end
+
+    def to_s
+      return summary if identical?
+
+      lines = [summary]
+      @differences.each { |d| lines << "  #{d}" }
+      lines.join("\n")
+    end
+  end
+
+  # Streaming O(1)-memory workbook diff engine for verifying migrations from caxlsx / roo.
+  module Diff
+    module_function
+
+    def compare(
+      left,
+      right,
+      sheets: nil,
+      format_left: nil,
+      format_right: nil,
+      tolerance: 0.0,
+      ignore_trailing_nils: true,
+      coerce_integers: true,
+      max_diffs: 100
+    )
+      left_reader = coerce_reader(left, format: format_left)
+      right_reader = coerce_reader(right, format: format_right)
+
+      left_names = left_reader.sheet_names
+      right_names = right_reader.sheet_names
+
+      if sheets
+        target_sheets = Array(sheets).map(&:to_s)
+        missing_left = target_sheets - left_names
+        missing_right = target_sheets - right_names
+        sheet_names_matched = missing_left.empty? && missing_right.empty?
+        common_sheets = target_sheets & left_names & right_names
+      else
+        sheet_names_matched = (left_names == right_names)
+        common_sheets = left_names & right_names
+      end
+
+      differences = []
+      truncated = false
+      limit = max_diffs && max_diffs > 0 ? max_diffs : nil
+
+      common_sheets.each do |sheet_name|
+        break if truncated
+
+        left_enum = left_reader.each_row(sheet_name, coerce_integers: coerce_integers)
+        right_enum = right_reader.each_row(sheet_name, coerce_integers: coerce_integers)
+
+        row_idx = 0
+        loop do
+          left_row, left_done = next_or_done(left_enum)
+          right_row, right_done = next_or_done(right_enum)
+          break if left_done && right_done
+
+          l_cells = normalize_row(left_row || [], ignore_trailing_nils: ignore_trailing_nils)
+          r_cells = normalize_row(right_row || [], ignore_trailing_nils: ignore_trailing_nils)
+          max_cols = l_cells.size >= r_cells.size ? l_cells.size : r_cells.size
+
+          col_idx = 0
+          while col_idx < max_cols
+            l_val = l_cells[col_idx]
+            r_val = r_cells[col_idx]
+            unless values_equal?(l_val, r_val, tolerance: tolerance)
+              if limit && differences.size >= limit
+                truncated = true
+                break
+              end
+              differences << CellDiff.new(
+                sheet: sheet_name,
+                row: row_idx,
+                col: col_idx,
+                left: l_val,
+                right: r_val
+              )
+            end
+            col_idx += 1
+          end
+
+          break if truncated
+          row_idx += 1
+        end
+      end
+
+      DiffResult.new(
+        left_sheets: left_names,
+        right_sheets: right_names,
+        differences: differences,
+        truncated: truncated,
+        sheet_names_matched: sheet_names_matched
+      )
+    end
+
+    def col_index_to_letters(index)
+      raise ArgumentError, "column index must be >= 0" if index < 0
+
+      letters = +""
+      n = index + 1
+      while n > 0
+        n, rem = (n - 1).divmod(26)
+        letters.prepend((65 + rem).chr)
+      end
+      letters
+    end
+
+    def coerce_reader(source, format: nil)
+      source.is_a?(Reader) ? source : Reader.new(source, format: format)
+    end
+    private_class_method :coerce_reader
+
+    def next_or_done(enum)
+      [enum.next, false]
+    rescue StopIteration
+      [nil, true]
+    end
+    private_class_method :next_or_done
+
+    def normalize_row(row, ignore_trailing_nils:)
+      return row unless ignore_trailing_nils
+
+      last = row.size - 1
+      last -= 1 while last >= 0 && row[last].nil?
+      last < 0 ? [] : row[0..last]
+    end
+    private_class_method :normalize_row
+
+    def values_equal?(left, right, tolerance:)
+      return true if left == right
+      return false if left.nil? || right.nil?
+
+      if left.is_a?(Numeric) && right.is_a?(Numeric)
+        return (left.to_f - right.to_f).abs <= tolerance.to_f
+      end
+
+      false
+    end
+    private_class_method :values_equal?
+  end
+end
