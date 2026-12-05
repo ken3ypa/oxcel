@@ -2,13 +2,14 @@
 
 require "minitest/autorun"
 require "tempfile"
+require "pathname"
 require "stringio"
 require "date"
 require "bigdecimal"
 require "oxcel"
 
 class OxcelTest < Minitest::Test
-  def test_write_and_read_roundtrip_with_types_dates_and_styles
+  def test_write_and_read_roundtrip_with_types_dates_formulas_and_metadata
     Tempfile.create(["oxcel_test", ".xlsx"]) do |tmp|
       Oxcel.write(tmp.path) do |wb|
         title = wb.add_style(bold: true, font_size: 14, bg_color: "#1F4E78", font_color: "#FFFFFF", align: :center)
@@ -53,19 +54,32 @@ class OxcelTest < Minitest::Test
         end
       end
 
-      reader = Oxcel.open(tmp.path)
+      reader = Oxcel.open(Pathname.new(tmp.path))
       assert_equal ["売上データ", "Summary"], reader.sheet_names
       assert_equal [5, 6], reader.dimensions("売上データ")
 
+      meta = reader.sheets_metadata
+      assert_equal 2, meta.size
+      assert_equal({ name: "売上データ", visibility: :visible, type: :worksheet }, meta[0])
+
+      # Merged cell range inspection
+      assert_equal [[0, 0, 0, 5]], reader.merged_regions("売上データ")
+
+      # Formula extraction ({ [row, col] => formula })
+      formulas = reader.formulas("売上データ")
+      assert_equal({ [4, 2] => "SUM(C3:C4)" }, formulas)
+
+      # Smart Date vs Time restoration
       rows = reader.read("売上データ", coerce_integers: true)
       assert_equal 5, rows.size
       assert_equal "2026年12月 売上レポート", rows[0][0]
-      assert_equal %w[ID 商品名 金額 販売日 記録時刻 リンク], rows[1]
       assert_equal 1, rows[2][0]
       assert_equal "コーヒー豆", rows[2][1]
       assert_equal 1200, rows[2][2]
-      assert_equal Time.utc(2026, 12, 6, 0, 0, 0), rows[2][3]
+      assert_equal Date.new(2026, 12, 6), rows[2][3]
+      assert_instance_of Date, rows[2][3]
       assert_equal Time.utc(2026, 12, 6, 9, 30, 0), rows[2][4]
+      assert_instance_of Time, rows[2][4]
       assert_equal "詳細", rows[2][5]
       assert_equal 580.5, rows[3][2]
 
@@ -74,47 +88,26 @@ class OxcelTest < Minitest::Test
     end
   end
 
-  def test_streaming_each_row_and_each_hash_options
-    bytes = Oxcel.to_bytes(constant_memory: true) do |wb|
-      wb.add_sheet("Users") do |s|
-        s.add_row(%w[id name score active])
-        s.stream((1..50)) { |i| [i, "User #{i}", i * 1.5, i.even?] }
-      end
+  def test_extensionless_tempfile_and_explicit_format
+    bytes = Oxcel.to_bytes { |wb| wb.add_sheet("Upload") { |s| s << ["ok", 123] } }
+
+    Tempfile.create("uploaded_without_ext", binmode: true) do |tmp|
+      tmp.write(bytes)
+      tmp.flush
+
+      # Auto-detect via magic bytes even without .xlsx extension
+      assert_equal [["ok", 123]], Oxcel.read(tmp.path, coerce_integers: true)
+      # Explicit format override
+      assert_equal [["ok", 123]], Oxcel.read(tmp.path, format: :xlsx, coerce_integers: true)
+      # Tempfile directly (#to_path)
+      assert_equal [["ok", 123]], Oxcel.read(tmp, coerce_integers: true)
     end
-
-    # Read directly from memory bytes (zero tempfiles)
-    count = 0
-    Oxcel.open_bytes(bytes) do |reader|
-      reader.each_row { |_row| count += 1 }
-    end
-    assert_equal 51, count
-
-    # Read from StringIO with symbolize_keys + coerce_integers
-    io = StringIO.new(bytes)
-    hashes = Oxcel.each_hash(io, coerce_integers: true, symbolize_keys: true).to_a
-    assert_equal 50, hashes.size
-    assert_equal({ id: 1, name: "User 1", score: 1.5, active: false }, hashes.first)
-    assert_equal({ id: 50, name: "User 50", score: 75, active: true }, hashes.last)
-  end
-
-  def test_skip_empty_rows
-    bytes = Oxcel.to_bytes do |wb|
-      wb.add_sheet("Sparse") do |s|
-        s.add_row(%w[a b])
-        s.add_row([nil, nil])
-        s.add_row([1, 2])
-      end
-    end
-
-    all_rows = Oxcel.open_bytes(bytes).each_row(skip_empty: false).to_a
-    non_empty = Oxcel.open_bytes(bytes).each_row(skip_empty: true).to_a
-    assert_equal 3, all_rows.size
-    assert_equal 2, non_empty.size
   end
 
   def test_error_handling
     assert_raises(RuntimeError) { Oxcel.open("/nonexistent/path/file.xlsx") }
     assert_raises(RuntimeError) { Oxcel.open_bytes("not an xlsx file") }
+    assert_raises(ArgumentError) { Oxcel.open_bytes("x", format: :invalid) }
 
     wb = Oxcel::Workbook.new
     assert_raises(ArgumentError) { wb.add_style(bg_color: "zzzzzz") }

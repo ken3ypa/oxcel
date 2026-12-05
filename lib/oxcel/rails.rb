@@ -6,8 +6,12 @@ module Oxcel
   # Rails integration:
   #   require "oxcel/rails"
   #
-  # Automatically registers the :xlsx MIME type and ActionController renderer via Railtie
-  # (or call `Oxcel::Rails.install!` manually outside Railtie boot).
+  # Automatically registers the :xlsx MIME type and ActionController renderer via Railtie.
+  # Supports both Oxcel::Resource exporters and procedural builders:
+  #
+  #   render xlsx: OrderExporter.new(Order.find_each), filename: "orders.xlsx"
+  #
+  #   render xlsx: "report", filename: "sales.xlsx", builder: ->(wb) { ... }
   module Rails
     MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -18,18 +22,23 @@ module Oxcel
 
       return unless defined?(::ActionController::Renderers)
 
-      ::ActionController::Renderers.add(:xlsx) do |filename, options|
-        name = (options[:filename] || filename || "export").to_s
+      ::ActionController::Renderers.add(:xlsx) do |target, options|
+        default_name = target.respond_to?(:to_bytes) ? "export" : (target || "export").to_s
+        name = (options[:filename] || default_name).to_s
         name = "#{name}.xlsx" unless name.end_with?(".xlsx")
-        constant_memory = options.fetch(:constant_memory, true)
 
-        bytes = Oxcel.to_bytes(constant_memory: constant_memory) do |wb|
-          if options[:builder].respond_to?(:call)
-            options[:builder].call(wb)
-          elsif block_given?
-            yield wb
-          end
-        end
+        bytes = if target.respond_to?(:to_bytes)
+                  target.to_bytes
+                else
+                  constant_memory = options.fetch(:constant_memory, true)
+                  Oxcel.to_bytes(constant_memory: constant_memory) do |wb|
+                    if options[:builder].respond_to?(:call)
+                      options[:builder].call(wb)
+                    elsif block_given?
+                      yield wb
+                    end
+                  end
+                end
 
         send_data(bytes, type: MIME_TYPE, disposition: "attachment; filename=\"#{name}\"")
       end

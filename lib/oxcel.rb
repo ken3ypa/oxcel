@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "date"
 require_relative "oxcel/version"
 
 begin
@@ -8,6 +9,8 @@ begin
 rescue LoadError
   require_relative "oxcel/oxcel"
 end
+
+require_relative "oxcel/resource"
 
 module Oxcel
   # Explicit Excel formula wrapper: Oxcel.formula("=SUM(A2:A100)")
@@ -63,21 +66,27 @@ module Oxcel
     end
   end
 
-  # High-level workbook reader powered by Rust's calamine (.xlsx, .xlsm, .xlsb, .xls, .ods)
+  # High-level workbook reader powered by Rust's calamine (.xlsx, .xlsm, .xlsb, .xls, .ods).
+  # Uses true O(1) streaming XML reading for .xlsx via `each_row` / `each_hash`.
   class Reader
     attr_reader :path
 
-    def self.from_bytes(bytes)
+    def self.from_bytes(bytes, format: nil)
       obj = allocate
-      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b), nil)
+      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b, format&.to_s), nil)
       obj
     end
 
-    def initialize(path)
-      if path.respond_to?(:read)
-        initialize_from_native(NativeReader.open_bytes(path.read.b), nil)
+    def initialize(path_or_io, format: nil)
+      fmt = format&.to_s
+      if path_or_io.respond_to?(:to_path) && !path_or_io.is_a?(String)
+        p = path_or_io.to_path.to_s
+        initialize_from_native(NativeReader.open(p, fmt), p)
+      elsif path_or_io.respond_to?(:read)
+        initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt), nil)
       else
-        initialize_from_native(NativeReader.open(path.to_s), path.to_s)
+        p = path_or_io.to_s
+        initialize_from_native(NativeReader.open(p, fmt), p)
       end
     end
 
@@ -85,25 +94,34 @@ module Oxcel
       @native.sheet_names
     end
 
+    # Returns Array of { name: String, visibility: :visible|:hidden|:very_hidden, type: :worksheet|... }
+    def sheets_metadata
+      @native.sheets_metadata
+    end
+
     def dimensions(sheet = nil)
       @native.dimensions(resolve_sheet(sheet))
+    end
+
+    # Returns Array of [first_row, first_col, last_row, last_col] (0-indexed) for .xlsx merged ranges
+    def merged_regions(sheet = nil)
+      @native.merged_regions(resolve_sheet(sheet))
+    end
+
+    # Returns Hash of { [row, col] => formula_string } (0-indexed coordinates)
+    def formulas(sheet = nil)
+      @native.formulas(resolve_sheet(sheet))
     end
 
     def read(sheet = nil, coerce_integers: false)
       @native.read_sheet(resolve_sheet(sheet), !!coerce_integers)
     end
 
+    # True O(1) streaming row iterator for .xlsx (supports lazy Enumerator like `.first(10)`)
     def each_row(sheet = nil, coerce_integers: false, skip_empty: false, &block)
       return enum_for(:each_row, sheet, coerce_integers: coerce_integers, skip_empty: skip_empty) unless block_given?
 
-      name = resolve_sheet(sheet)
-      if skip_empty
-        @native.each_row(name, !!coerce_integers) do |row|
-          yield row unless row.all?(&:nil?)
-        end
-      else
-        @native.each_row(name, !!coerce_integers, &block)
-      end
+      @native.each_row(resolve_sheet(sheet), !!coerce_integers, !!skip_empty, &block)
     end
 
     def each_hash(sheet = nil, headers: nil, coerce_integers: false, symbolize_keys: false, skip_empty: true)
@@ -156,6 +174,8 @@ module Oxcel
 
   # Worksheet writer handle
   class Sheet
+    BATCH_SIZE = 1024
+
     attr_reader :name, :row_count
 
     def initialize(native, index, name, workbook)
@@ -178,24 +198,52 @@ module Oxcel
       self
     end
 
+    alias << add_row
+
+    # Bulk-write rows in batched Rust FFI calls for high throughput
     def add_rows(enum, style: nil, styles: nil)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
+
+      if enum.is_a?(Array) && enum.size <= BATCH_SIZE
+        written = @native.write_rows(@index, @row_count, enum, format_id, col_format_ids)
+        @row_count += written
+        return self
+      end
+
+      batch = []
       enum.each do |row|
-        @native.write_row(@index, @row_count, row, format_id, col_format_ids)
-        @row_count += 1
+        batch << row
+        if batch.size >= BATCH_SIZE
+          written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
+          @row_count += written
+          batch.clear
+        end
+      end
+      unless batch.empty?
+        written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
+        @row_count += written
       end
       self
     end
 
-    # Stream an ActiveRecord relation / Enumerable directly into rows
+    # Stream an ActiveRecord relation / Enumerable directly into batched rows
     def stream(enum, style: nil, styles: nil)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
+
+      batch = []
       enum.each do |item|
-        row = block_given? ? yield(item) : item
-        @native.write_row(@index, @row_count, row, format_id, col_format_ids)
-        @row_count += 1
+        batch << (block_given? ? yield(item) : item)
+        if batch.size >= BATCH_SIZE
+          written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
+          @row_count += written
+          batch.clear
+        end
+      end
+      unless batch.empty?
+        written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
+        @row_count += written
       end
       self
     end
@@ -236,6 +284,52 @@ module Oxcel
 
     def autofit
       @native.autofit(@index)
+      self
+    end
+
+    def tab_color(hex)
+      @native.set_tab_color(@index, hex.to_s)
+      self
+    end
+
+    def gridlines(visible)
+      @native.set_screen_gridlines(@index, !!visible)
+      self
+    end
+
+    def protect(password: nil)
+      @native.protect(@index, password&.to_s)
+      self
+    end
+
+    def add_note(row, col, text)
+      @native.insert_note(@index, row, col, text.to_s)
+      self
+    end
+
+    def add_dropdown(first_row, first_col, last_row, last_col, values, input_title: nil, input_message: nil, error_message: nil)
+      @native.add_dropdown(
+        @index,
+        first_row,
+        first_col,
+        last_row,
+        last_col,
+        values.map(&:to_s),
+        input_title&.to_s,
+        input_message&.to_s,
+        error_message&.to_s
+      )
+      self
+    end
+
+    # Print & Page setup for B2B reports:
+    #   s.page_setup(orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0],
+    #                repeat_rows: [0, 0], print_gridlines: true, header: "&C売上レポート", footer: "&R&P / &N")
+    def page_setup(**options)
+      normalized = options.each_with_object({}) do |(k, v), acc|
+        acc[k.to_s] = v.is_a?(Symbol) ? v.to_s : v
+      end
+      @native.set_page_setup(@index, normalized)
       self
     end
 
@@ -293,26 +387,35 @@ module Oxcel
   end
 
   class << self
-    def open(path_or_io)
-      reader = Reader.new(path_or_io)
+    def open(path_or_io, format: nil)
+      reader = Reader.new(path_or_io, format: format)
       block_given? ? yield(reader) : reader
     end
 
-    def open_bytes(bytes)
-      reader = Reader.from_bytes(bytes)
+    def open_bytes(bytes, format: nil)
+      reader = Reader.from_bytes(bytes, format: format)
       block_given? ? yield(reader) : reader
     end
 
-    def read(path_or_io, sheet: nil, coerce_integers: false)
-      Reader.new(path_or_io).read(sheet, coerce_integers: coerce_integers)
+    def sheet_names(path_or_io, format: nil)
+      Reader.new(path_or_io, format: format).sheet_names
     end
 
-    def each_row(path_or_io, sheet: nil, coerce_integers: false, skip_empty: false, &block)
-      Reader.new(path_or_io).each_row(sheet, coerce_integers: coerce_integers, skip_empty: skip_empty, &block)
+    def read(path_or_io, sheet: nil, format: nil, coerce_integers: false)
+      Reader.new(path_or_io, format: format).read(sheet, coerce_integers: coerce_integers)
     end
 
-    def each_hash(path_or_io, sheet: nil, headers: nil, coerce_integers: false, symbolize_keys: false, skip_empty: true, &block)
-      Reader.new(path_or_io).each_hash(
+    def each_row(path_or_io, sheet: nil, format: nil, coerce_integers: false, skip_empty: false, &block)
+      Reader.new(path_or_io, format: format).each_row(
+        sheet,
+        coerce_integers: coerce_integers,
+        skip_empty: skip_empty,
+        &block
+      )
+    end
+
+    def each_hash(path_or_io, sheet: nil, format: nil, headers: nil, coerce_integers: false, symbolize_keys: false, skip_empty: true, &block)
+      Reader.new(path_or_io, format: format).each_hash(
         sheet,
         headers: headers,
         coerce_integers: coerce_integers,

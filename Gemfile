@@ -10,6 +10,7 @@ gem "minitest", "~> 5.25"
 gem "bigdecimal"
 
 group :benchmark do
+  gem "fiddle"
   gem "roo", "~> 4.0"
   gem "caxlsx", "~> 4.5"
 end

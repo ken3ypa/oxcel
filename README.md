@@ -1,51 +1,140 @@
 # oxcel
 
-Blazing-fast, constant-memory Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader & writer for Ruby powered by Rust (`calamine` + `rust_xlsxwriter`).
+**Blazing-fast, flat-memory Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader & writer for Ruby — powered by Rust (`calamine` + `rust_xlsxwriter`) with an Alba-inspired declarative Resource DSL.**
 
 > **Status:** Early `v0.1` release. The public API may evolve before `1.0`.
 
-## Benchmarks (100,000 rows × 6 cols, Ruby 4.0.10, Apple Silicon)
+## Why Oxcel?
 
-| Operation | `Oxcel` | Legacy Incumbent | Speedup | Ruby Allocations |
-|---|---:|---:|---:|---:|
-| **Write** (100k rows) | **0.307s** | `Caxlsx`: 4.650s | **15.2x faster** | **5.7x fewer** (900k vs 5.13M) |
-| **Read** (100k rows) | **0.159s** | `Roo::Excelx`: 5.788s | **36.4x faster** | **49.8x fewer** (400k vs 19.9M) |
+| Capability | `oxcel` | `caxlsx` | `roo` | `fast_excel` | `fast_xlsx` / `calx` |
+|---|---|---|---|---|---|
+| **Read + Write in one gem** | **Yes** | Write only | Read only | Write only | Separate gems |
+| **Constant-memory XLSX write** | **Yes (~30 MB flat)** | No (DOM in RAM) | — | Yes | `fast_xlsx` |
+| **True O(1) streaming XLSX read** | **Yes (~30 MB flat)** | — | Streaming XML (slow) | — | `calx` |
+| **Declarative Resource DSL (Alba-style)** | **Yes (`Oxcel::Resource`)** | No | No | No | No |
+| **Precompiled native gems (no Rust/C needed)** | **Yes (7 platforms)** | Pure Ruby | Pure Ruby | Compiles C | Yes |
+| **B2B Print / Dropdown / Notes / Borders** | **Yes** | Partial | — | Partial | `fast_xlsx` |
+| **Rails 8 Railtie (`render xlsx:`)** | **Yes** | Separate gem | No | No | No |
 
-## Features
+## Benchmarks (100,000 rows × 6 cols)
 
-- **Unified Read + Write** in a single precompiled Rust gem (no C compiler or Rust toolchain needed for end users)
-- **Constant-memory XLSX writing** (`constant_memory: true`) for 100k–1M row exports without Sidekiq/Solid Queue OOMs
-- **Streaming row/hash reading** from file paths, `IO`/`StringIO`, or raw bytes (`Oxcel.open_bytes` for ActiveStorage/uploads)
-- **Native Ruby types**: `Integer`, `Float`, `BigDecimal`, `Date`, `Time`, `Boolean`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell`
-- **Rich styling**: reusable Rust-cached styles, per-column `styles:`, `merge_range`, `autofilter`, `freeze_panes`, `column_widths`, `row_height`, `autofit`
-- **Rails Railtie**: `require "oxcel/rails"` registers the `:xlsx` MIME type and `render xlsx:` controller renderer
+Measured in **isolated child processes** (`getrusage` OS `ru_maxrss`) on Ruby 4.0.10 (`arm64-darwin25`). Reproducible via `ROWS=100000 bundle exec ruby -Ilib bench/benchmark.rb`.
 
-## Usage
+### Write (100,000 rows × 6 cols, Japanese + ASCII mixed)
+
+| Library | Wall Time | Peak RSS | Ruby Allocations | vs `caxlsx` |
+|---|---:|---:|---:|---|
+| **`Oxcel.write` (`constant_memory: true`)** | **0.300s** | **30.1 MB** | 900k | **15.8x faster / 5.5x less RAM** |
+| **`Oxcel::Resource` (declarative DSL)** | **0.364s** | **30.2 MB** | 1.00M | **13.0x faster / 5.5x less RAM** |
+| `caxlsx` 4.5 (pure Ruby) | 4.720s | 166.9 MB | 5.19M | baseline |
+
+### Read (100,000 rows × 6 cols)
+
+| Library | Wall Time | Peak RSS | Ruby Allocations | vs `roo` |
+|---|---:|---:|---:|---|
+| **`Oxcel.each_row` (O(1) `.xlsx` stream)** | **0.155s** | **30.6 MB** | 400k | **35.9x faster / 6.1x less RAM** |
+| `roo` 4.0 (`each_row_streaming`) | 5.568s | 186.5 MB | 19.96M | baseline |
+
+---
+
+## Quickstart
+
+### 1. Declarative Export (`Oxcel::Resource`, Alba-style)
+
+Define reusable, testable Excel exporters with pre-compiled column extractors, conditional columns, print setup, and batched constant-memory streaming:
 
 ```ruby
-require "oxcel"
+class OrderExporter
+  include Oxcel::Resource
 
-# Write with constant memory, styles, native dates, formulas & hyperlinks
-Oxcel.write("sales.xlsx", constant_memory: true) do |wb|
-  header = wb.add_style(bold: true, bg_color: "#1F4E78", font_color: "#FFFFFF", align: :center)
-  money = wb.add_style(num_format: "#,##0", align: :right)
-  jp_date = wb.add_style(num_format: "yyyy/mm/dd")
+  sheet_name "注文一覧"
+  constant_memory true
+  freeze_header true
+  autofilter true
+  header_height 24
+  header_style bold: true, bg_color: "#1F4E78", font_color: "#FFFFFF", align: :center
+  page_setup orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0], repeat_rows: [0, 0]
 
-  wb.add_sheet("売上") do |s|
-    s.freeze_panes(1, 0)
-    s.column_widths(10, 24, 14, 14)
-    s.add_row(%w[ID 商品名 金額 販売日], style: header)
-    s.stream(Order.find_each, styles: [nil, nil, money, jp_date]) do |o|
-      [o.id, o.product_name, o.amount, o.ordered_on]
-    end
+  column :id,         header: "ID",     width: 10
+  column :customer,   header: "顧客名", width: 24 do |order|
+    order.customer_name
   end
+  column :amount,     header: "金額",   width: 14, format: "#,##0", align: :right
+  column :ordered_on, header: "注文日", width: 14, format: "yyyy/mm/dd"
+  column :secret,     header: "内部メモ", if: ->(params) { params[:admin] }
 end
 
-# Stream read directly from file, IO, or ActiveStorage bytes
-Oxcel.each_hash("sales.xlsx", coerce_integers: true, symbolize_keys: true) do |row|
-  puts row
+# Stream ActiveRecord batches directly to disk or memory
+OrderExporter.new(Order.find_each, params: { admin: true }).to_file("orders.xlsx")
+bytes = OrderExporter.new(Order.find_each).to_bytes
+
+# Compose multiple Resources into a single multi-sheet workbook
+Oxcel.write("monthly_report.xlsx", constant_memory: true) do |wb|
+  OrderExporter.new(Order.find_each).write_to(wb)
+  SummaryExporter.new(summaries).write_to(wb)
 end
 ```
+
+### 2. Rails Integration
+
+```ruby
+# Gemfile / initializer
+require "oxcel/rails"
+
+class OrdersController < ApplicationController
+  def export
+    render xlsx: OrderExporter.new(Order.find_each), filename: "orders_2026.xlsx"
+  end
+end
+```
+
+### 3. True O(1) Streaming Read (Files, `IO`, `StringIO`, ActiveStorage Bytes)
+
+```ruby
+# Lazy O(1) streaming — stops parsing immediately after 10 rows!
+Oxcel.each_row("huge_1m_rows.xlsx", coerce_integers: true).first(10)
+
+# Stream as hashes with symbolized keys (supports .xlsx, .xlsm, .xlsb, .xls, .ods)
+Oxcel.each_hash("orders.xlsx", coerce_integers: true, symbolize_keys: true) do |row|
+  # Native Ruby Date / Time / Integer / Float / Boolean / String
+  puts "#{row[:id]}: #{row[:ordered_on].class}" # => Date
+end
+
+# Read directly from memory or uploaded Tempfile (even without .xlsx extension)
+Oxcel.open_bytes(blob.download) do |reader|
+  reader.sheets_metadata # => [{ name: "注文一覧", visibility: :visible, type: :worksheet }]
+  reader.merged_regions  # => [[0, 0, 0, 5]]
+  reader.formulas        # => { [4, 2] => "SUM(C3:C4)" }
+end
+```
+
+### 4. Low-Level Procedural Writer & B2B Report Features
+
+```ruby
+Oxcel.write("invoice.xlsx") do |wb|
+  header = wb.add_style(bold: true, bg_color: "#1F4E78", font_color: "#FFFFFF", border_bottom: :double)
+  money  = wb.add_style(num_format: "#,##0", align: :right)
+
+  wb.add_sheet("請求書") do |s|
+    s.tab_color("#1F4E78")
+    s.page_setup(orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0], header: "&C御請求書", footer: "&R&P / &N")
+    s.merge_range(0, 0, 0, 3, "2026年12月 請求書", style: header)
+    s.add_row(%w[品目 ステータス 金額 リンク], style: header)
+    s.add_row(["保守費用", "未払い", 50_000, Oxcel.link("https://example.com", "詳細")], styles: [nil, nil, money, nil])
+    s.add_row(["合計", nil, Oxcel.formula("=SUM(C3:C3)"), nil], styles: [nil, nil, money, nil])
+    s.add_note(2, 0, "月末締め")
+    s.add_dropdown(2, 1, 20, 1, %w[未払い 支払済 保留])
+    s.protect(password: "secret")
+  end
+end
+```
+
+---
+
+## Migrating from `caxlsx` / `roo`
+
+- **From `caxlsx`**: Replace `Axlsx::Package.new` + `pkg.serialize(path)` with `Oxcel.write(path, constant_memory: true)` or an `Oxcel::Resource` class. Register reusable styles via `wb.add_style(...)` and pass `styles: [...]` per column.
+- **From `roo`**: Replace `Roo::Excelx.new(path).each_row_streaming` with `Oxcel.each_row(path, coerce_integers: true)` or `Oxcel.each_hash(path, coerce_integers: true)`. For uploads without extensions, pass the `UploadedFile` / `Tempfile` / bytes directly (`Oxcel.open_bytes`).
 
 ## Development
 
