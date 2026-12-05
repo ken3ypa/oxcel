@@ -1,7 +1,13 @@
 # frozen_string_literal: true
 
 require_relative "oxcel/version"
-require_relative "oxcel/oxcel"
+
+begin
+  RUBY_VERSION =~ /(\d+\.\d+)/
+  require_relative "oxcel/#{Regexp.last_match(1)}/oxcel"
+rescue LoadError
+  require_relative "oxcel/oxcel"
+end
 
 module Oxcel
   # Explicit Excel formula wrapper: Oxcel.formula("=SUM(A2:A100)")

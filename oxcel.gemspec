@@ -18,10 +18,18 @@ Gem::Specification.new do |spec|
     "Cargo.toml",
     "Cargo.lock",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE.txt"
   ]
   spec.require_paths = ["lib"]
   spec.extensions = ["ext/oxcel/extconf.rb"]
+
+  spec.metadata = {
+    "source_code_uri" => spec.homepage,
+    "changelog_uri" => "#{spec.homepage}/blob/main/CHANGELOG.md",
+    "bug_tracker_uri" => "#{spec.homepage}/issues",
+    "rubygems_mfa_required" => "true"
+  }
 
   spec.add_dependency "rb_sys", "~> 0.9"
 end

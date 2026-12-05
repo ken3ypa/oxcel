@@ -1,6 +1,7 @@
-name: Release Precompiled Gems
+name: Build Precompiled Gems
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - "v*"
@@ -10,23 +11,59 @@ permissions:
   id-token: write
 
 jobs:
-  build-native:
+  ci-data:
+    runs-on: ubuntu-latest
+    outputs:
+      result: ${{ steps.fetch.outputs.result }}
+    steps:
+      - uses: oxidize-rb/actions/fetch-ci-data@v1
+        id: fetch
+        with:
+          supported-ruby-platforms: |
+            only:
+              - arm64-darwin
+              - x86_64-darwin
+              - x86_64-linux
+              - aarch64-linux
+              - x86_64-linux-musl
+              - aarch64-linux-musl
+              - x64-mingw-ucrt
+          stable-ruby-versions: |
+            only: ["3.2", "3.3", "3.4", "4.0"]
+
+  cross-gem:
+    name: Build native gem (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    needs: ci-data
     strategy:
       fail-fast: false
       matrix:
-        platform:
-          - x86_64-linux
-          - aarch64-linux
-          - x86_64-linux-musl
-          - aarch64-linux-musl
-          - arm64-darwin
-          - x86_64-darwin
-          - x64-mingw-ucrt
-    runs-on: ubuntu-latest
+        platform: ${{ fromJSON(needs.ci-data.outputs.result).supported-ruby-platforms }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oxidize-rb/actions/build-and-publish@v1
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: oxidize-rb/actions/cross-gem@v1
+        id: cross-gem
         with:
           platform: ${{ matrix.platform }}
-          push: false
-          upload-artifact: true
+          ruby-versions: ${{ join(fromJSON(needs.ci-data.outputs.result).stable-ruby-versions, ',') }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxcel-${{ matrix.platform }}
+          path: ${{ steps.cross-gem.outputs.gem-path }}
+
+  source-gem:
+    name: Build source gem
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - run: gem build oxcel.gemspec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxcel-source
+          path: oxcel-*.gem

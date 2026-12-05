@@ -2,6 +2,8 @@
 
 Blazing-fast, constant-memory Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader & writer for Ruby powered by Rust (`calamine` + `rust_xlsxwriter`).
 
+> **Status:** Early `v0.1` release. The public API may evolve before `1.0`.
+
 ## Benchmarks (100,000 rows × 6 cols, Ruby 4.0.10, Apple Silicon)
 
 | Operation | `Oxcel` | Legacy Incumbent | Speedup | Ruby Allocations |
