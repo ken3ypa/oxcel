@@ -1,0 +1,32 @@
+name: Release Precompiled Gems
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - x86_64-linux
+          - aarch64-linux
+          - x86_64-linux-musl
+          - aarch64-linux-musl
+          - arm64-darwin
+          - x86_64-darwin
+          - x64-mingw-ucrt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oxidize-rb/actions/build-and-publish@v1
+        with:
+          platform: ${{ matrix.platform }}
+          push: false
+          upload-artifact: true

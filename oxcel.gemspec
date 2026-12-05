@@ -1,0 +1,27 @@
+# frozen_string_literal: true
+
+require_relative "lib/oxcel/version"
+
+Gem::Specification.new do |spec|
+  spec.name = "oxcel"
+  spec.version = Oxcel::VERSION
+  spec.authors = ["ken3ypa"]
+  spec.summary = "Blazing-fast, low-memory Excel (XLSX/XLS/XLSB/ODS) reader & writer for Ruby powered by Rust"
+  spec.description = "Unified Rust-backed spreadsheet gem combining calamine (streaming reader) and rust_xlsxwriter (constant-memory writer) with Rails ergonomics."
+  spec.homepage = "https://github.com/ken3ypa/oxcel"
+  spec.license = "MIT"
+  spec.required_ruby_version = ">= 3.2.0"
+
+  spec.files = Dir[
+    "lib/**/*.rb",
+    "ext/**/*.{rs,toml,rb}",
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "LICENSE.txt"
+  ]
+  spec.require_paths = ["lib"]
+  spec.extensions = ["ext/oxcel/extconf.rb"]
+
+  spec.add_dependency "rb_sys", "~> 0.9"
+end

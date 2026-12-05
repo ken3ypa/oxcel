@@ -1,0 +1,8 @@
+/target/
+/tmp/
+/pkg/
+/lib/oxcel/*.bundle
+/lib/oxcel/*.so
+/lib/oxcel/*.dll
+Gemfile.lock
+.DS_Store
