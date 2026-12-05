@@ -187,19 +187,10 @@ module Oxcel
 
             col - 1
           when String, Symbol
-            letters_to_col_index(col.to_s)
+            Oxcel::A1.letters_to_col(col)
           else
             raise ArgumentError, "column must be an Integer or column letter String"
           end
-        end
-
-        def letters_to_col_index(str)
-          s = str.strip.upcase
-          raise ArgumentError, "invalid column letter: #{str.inspect}" unless s.match?(/\A[A-Z]+\z/)
-
-          idx = 0
-          s.each_byte { |b| idx = idx * 26 + (b - 64) }
-          idx - 1
         end
       end
 
@@ -277,7 +268,7 @@ module Oxcel
         end
 
         def close
-          nil
+          @reader.close
         end
 
         private

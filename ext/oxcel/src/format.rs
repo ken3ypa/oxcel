@@ -1,0 +1,200 @@
+use magnus::{prelude::*, r_hash::ForEach, Error, RHash, Ruby, Value};
+use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, FormatUnderline};
+
+pub fn parse_color_hex(hex: &str) -> Result<Color, String> {
+    let clean = hex.trim_start_matches('#');
+    let expanded: String;
+    let hex6 = match clean.len() {
+        6 => clean,
+        3 => {
+            let mut chars = clean.chars();
+            let (r, g, b) = (
+                chars.next().unwrap(),
+                chars.next().unwrap(),
+                chars.next().unwrap(),
+            );
+            expanded = format!("{r}{r}{g}{g}{b}{b}");
+            expanded.as_str()
+        }
+        _ => {
+            return Err(format!(
+                "invalid hex color: {hex:?} (expected 6-digit '#RRGGBB' or 3-digit '#RGB')"
+            ));
+        }
+    };
+    let rgb = u32::from_str_radix(hex6, 16).map_err(|_| {
+        format!("invalid hex color: {hex:?} (expected 6-digit '#RRGGBB' or 3-digit '#RGB')")
+    })?;
+    Ok(Color::RGB(rgb))
+}
+
+pub fn parse_color(ruby: &Ruby, hex: &str) -> Result<Color, Error> {
+    parse_color_hex(hex).map_err(|msg| Error::new(ruby.exception_arg_error(), msg))
+}
+
+pub fn parse_border(ruby: &Ruby, b: &str) -> Result<FormatBorder, Error> {
+    match b {
+        "thin" => Ok(FormatBorder::Thin),
+        "medium" => Ok(FormatBorder::Medium),
+        "thick" => Ok(FormatBorder::Thick),
+        "dashed" => Ok(FormatBorder::Dashed),
+        "dotted" => Ok(FormatBorder::Dotted),
+        "double" => Ok(FormatBorder::Double),
+        "hair" => Ok(FormatBorder::Hair),
+        other => Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("unknown border: {other:?}"),
+        )),
+    }
+}
+
+pub fn parse_align(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
+    match a {
+        "left" => Ok(FormatAlign::Left),
+        "center" => Ok(FormatAlign::Center),
+        "right" => Ok(FormatAlign::Right),
+        "justify" => Ok(FormatAlign::Justify),
+        "fill" => Ok(FormatAlign::Fill),
+        "vcenter" | "middle" => Ok(FormatAlign::VerticalCenter),
+        "top" => Ok(FormatAlign::Top),
+        "bottom" => Ok(FormatAlign::Bottom),
+        other => Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("unknown align: {other:?}"),
+        )),
+    }
+}
+
+pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
+    let mut fmt = Some(Format::new());
+    opts.foreach(|k: String, v: Value| {
+        if v.is_nil() {
+            return Ok(ForEach::Continue);
+        }
+        let current = fmt.take().unwrap();
+        let next = match k.as_str() {
+            "bold" => {
+                if magnus::TryConvert::try_convert(v)? {
+                    current.set_bold()
+                } else {
+                    current
+                }
+            }
+            "italic" => {
+                if magnus::TryConvert::try_convert(v)? {
+                    current.set_italic()
+                } else {
+                    current
+                }
+            }
+            "strikethrough" => {
+                if magnus::TryConvert::try_convert(v)? {
+                    current.set_font_strikethrough()
+                } else {
+                    current
+                }
+            }
+            "underline" => {
+                if v.is_kind_of(ruby.class_true_class()) {
+                    current.set_underline(FormatUnderline::Single)
+                } else if v.is_kind_of(ruby.class_false_class()) {
+                    current
+                } else {
+                    let u: String = magnus::TryConvert::try_convert(v)?;
+                    let ul = match u.as_str() {
+                        "single" => FormatUnderline::Single,
+                        "double" => FormatUnderline::Double,
+                        "single_accounting" => FormatUnderline::SingleAccounting,
+                        "double_accounting" => FormatUnderline::DoubleAccounting,
+                        other => {
+                            return Err(Error::new(
+                                ruby.exception_arg_error(),
+                                format!("unknown underline: {other:?}"),
+                            ));
+                        }
+                    };
+                    current.set_underline(ul)
+                }
+            }
+            "font_size" => {
+                let sz: f64 = magnus::TryConvert::try_convert(v)?;
+                current.set_font_size(sz)
+            }
+            "font_name" => {
+                let name: String = magnus::TryConvert::try_convert(v)?;
+                current.set_font_name(&name)
+            }
+            "font_color" => {
+                let c: String = magnus::TryConvert::try_convert(v)?;
+                current.set_font_color(parse_color(ruby, &c)?)
+            }
+            "bg_color" => {
+                let c: String = magnus::TryConvert::try_convert(v)?;
+                current.set_background_color(parse_color(ruby, &c)?)
+            }
+            "num_format" | "format" => {
+                let nf: String = magnus::TryConvert::try_convert(v)?;
+                current.set_num_format(&nf)
+            }
+            "align" | "valign" => {
+                let a: String = magnus::TryConvert::try_convert(v)?;
+                current.set_align(parse_align(ruby, &a)?)
+            }
+            "border" => {
+                let b: String = magnus::TryConvert::try_convert(v)?;
+                current.set_border(parse_border(ruby, &b)?)
+            }
+            "border_top" => {
+                let b: String = magnus::TryConvert::try_convert(v)?;
+                current.set_border_top(parse_border(ruby, &b)?)
+            }
+            "border_bottom" => {
+                let b: String = magnus::TryConvert::try_convert(v)?;
+                current.set_border_bottom(parse_border(ruby, &b)?)
+            }
+            "border_left" => {
+                let b: String = magnus::TryConvert::try_convert(v)?;
+                current.set_border_left(parse_border(ruby, &b)?)
+            }
+            "border_right" => {
+                let b: String = magnus::TryConvert::try_convert(v)?;
+                current.set_border_right(parse_border(ruby, &b)?)
+            }
+            "border_color" => {
+                let c: String = magnus::TryConvert::try_convert(v)?;
+                current.set_border_color(parse_color(ruby, &c)?)
+            }
+            "text_wrap" => {
+                if magnus::TryConvert::try_convert(v)? {
+                    current.set_text_wrap()
+                } else {
+                    current
+                }
+            }
+            "shrink" => {
+                if magnus::TryConvert::try_convert(v)? {
+                    current.set_shrink()
+                } else {
+                    current
+                }
+            }
+            "indent" => {
+                let ind: u8 = magnus::TryConvert::try_convert(v)?;
+                current.set_indent(ind)
+            }
+            "rotation" => {
+                let rot: i16 = magnus::TryConvert::try_convert(v)?;
+                current.set_rotation(rot)
+            }
+            other => {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    format!("unknown format option: {other:?}"),
+                ));
+            }
+        };
+        fmt = Some(next);
+        Ok(ForEach::Continue)
+    })?;
+    Ok(fmt.unwrap())
+}

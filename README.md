@@ -59,13 +59,17 @@ class OrderExporter
   column :customer,   header: "顧客名", width: 24 do |order|
     order.customer_name
   end
-  column :amount,     header: "金額",   width: 14, format: "#,##0", align: :right
-  column :ordered_on, header: "注文日", width: 14, format: "yyyy/mm/dd"
+  column :amount,     header: "金額",   width: 14, num_format: "#,##0", align: :right
+  column :ordered_on, header: "注文日", width: 14, num_format: "yyyy/mm/dd"
   column :secret,     header: "内部メモ", if: ->(params) { params[:admin] }
+
+  after_write do |sheet|
+    sheet.add_row(["合計", nil, Oxcel.formula("=SUM(C2:C#{sheet.row_count})")])
+  end
 end
 
 # Stream ActiveRecord batches directly to disk or memory
-OrderExporter.new(Order.find_each, params: { admin: true }).to_file("orders.xlsx")
+OrderExporter.new(Order.find_each, params: { admin: true }).save("orders.xlsx")
 bytes = OrderExporter.new(Order.find_each).to_bytes
 
 # Compose multiple Resources into a single multi-sheet workbook
@@ -75,11 +79,17 @@ Oxcel.write("monthly_report.xlsx", constant_memory: true) do |wb|
 end
 ```
 
-### 2. Rails Integration
+### 2. Rails Integration & Global Configuration
+
+When Rails is present, `oxcel` automatically registers its Railtie (zero initializer boilerplate):
 
 ```ruby
-# Gemfile / initializer
-require "oxcel/rails"
+# Optional global defaults (e.g. config/initializers/oxcel.rb)
+Oxcel.configure do |config|
+  config.coerce_integers = true
+  config.default_date_format = "yyyy/mm/dd"
+  config.default_datetime_format = "yyyy/mm/dd hh:mm:ss"
+end
 
 class OrdersController < ApplicationController
   def export
@@ -163,6 +173,9 @@ This repository bundles an Agent Skill at [`skills/oxcel/SKILL.md`](skills/oxcel
 ```bash
 bundle install
 bundle exec rake test
+cargo clippy --manifest-path ext/oxcel/Cargo.toml -- -D warnings
 rbs -r date -r time -I sig validate
 ROWS=100000 bundle exec ruby -Ilib bench/benchmark.rb
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).

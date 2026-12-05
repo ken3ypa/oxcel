@@ -15,6 +15,55 @@ module Oxcel
   class FileError < ::Oxcel::Error; end
   class ClosedWorkbookError < ::Oxcel::Error; end
 
+  class Configuration
+    sig { void }
+    def initialize; end
+
+    sig { returns(T::Boolean) }
+    def coerce_integers; end
+
+    sig { params(val: T::Boolean).returns(T::Boolean) }
+    def coerce_integers=(val); end
+
+    sig { returns(T::Boolean) }
+    def constant_memory; end
+
+    sig { params(val: T::Boolean).returns(T::Boolean) }
+    def constant_memory=(val); end
+
+    sig { returns(::String) }
+    def default_date_format; end
+
+    sig { params(val: ::String).returns(::String) }
+    def default_date_format=(val); end
+
+    sig { returns(::String) }
+    def default_datetime_format; end
+
+    sig { params(val: ::String).returns(::String) }
+    def default_datetime_format=(val); end
+
+    sig { returns(::String) }
+    def inspect; end
+  end
+
+  module A1
+    sig { params(index: ::Integer).returns(::String) }
+    def self.col_to_letters(index); end
+
+    sig { params(letters: T.any(::String, ::Symbol)).returns(::Integer) }
+    def self.letters_to_col(letters); end
+
+    sig { params(row: ::Integer, col: ::Integer).returns(::String) }
+    def self.format_cell(row, col); end
+
+    sig { params(ref: ::String).returns([::Integer, ::Integer]) }
+    def self.parse_cell(ref); end
+
+    sig { params(range_str: ::String).returns([::Integer, ::Integer, ::Integer, ::Integer]) }
+    def self.parse_range(range_str); end
+  end
+
   class Formula
     sig { params(expression: T.untyped).void }
     def initialize(expression); end
@@ -27,6 +76,18 @@ module Oxcel
 
     sig { returns(::String) }
     def to_s; end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def ==(other); end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def eql?(other); end
+
+    sig { returns(::Integer) }
+    def hash; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class Hyperlink
@@ -44,6 +105,18 @@ module Oxcel
 
     sig { returns(T.nilable(::String)) }
     def _oxcel_text; end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def ==(other); end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def eql?(other); end
+
+    sig { returns(::Integer) }
+    def hash; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class Cell
@@ -61,6 +134,18 @@ module Oxcel
 
     sig { returns(T.nilable(::Integer)) }
     def _oxcel_cell_style_id; end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def ==(other); end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def eql?(other); end
+
+    sig { returns(::Integer) }
+    def hash; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class Style
@@ -72,9 +157,26 @@ module Oxcel
 
     sig { returns(T.nilable(::Oxcel::Workbook)) }
     def workbook; end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def ==(other); end
+
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def eql?(other); end
+
+    sig { returns(::Integer) }
+    def hash; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class Reader
+    include ::Enumerable
+    extend T::Generic
+
+    Elem = type_member { { fixed: T::Array[CellValue] } }
+
     sig { params(bytes: ::String, format: FormatOption).returns(::Oxcel::Reader) }
     def self.from_bytes(bytes, format: T.unsafe(nil)); end
 
@@ -83,6 +185,12 @@ module Oxcel
 
     sig { returns(T.nilable(::String)) }
     def path; end
+
+    sig { returns(NilClass) }
+    def close; end
+
+    sig { returns(T::Boolean) }
+    def closed?; end
 
     sig { returns(T::Array[::String]) }
     def sheet_names; end
@@ -99,13 +207,13 @@ module Oxcel
     sig { params(sheet: SheetSelector).returns(T::Hash[[::Integer, ::Integer], ::String]) }
     def formulas(sheet = T.unsafe(nil)); end
 
-    sig { params(sheet: SheetSelector, coerce_integers: T::Boolean).returns(T::Array[T::Array[CellValue]]) }
+    sig { params(sheet: SheetSelector, coerce_integers: T.nilable(T::Boolean)).returns(T::Array[T::Array[CellValue]]) }
     def read(sheet = T.unsafe(nil), coerce_integers: T.unsafe(nil)); end
 
     sig do
       params(
         sheet: SheetSelector,
-        coerce_integers: T::Boolean,
+        coerce_integers: T.nilable(T::Boolean),
         skip_empty: T::Boolean,
         block: T.nilable(T.proc.params(row: T::Array[CellValue]).void)
       ).returns(T::Enumerator[T::Array[CellValue]])
@@ -115,8 +223,18 @@ module Oxcel
     sig do
       params(
         sheet: SheetSelector,
+        coerce_integers: T.nilable(T::Boolean),
+        skip_empty: T::Boolean,
+        block: T.nilable(T.proc.params(row: T::Array[CellValue]).void)
+      ).returns(T::Enumerator[T::Array[CellValue]])
+    end
+    def each(sheet = T.unsafe(nil), coerce_integers: T.unsafe(nil), skip_empty: T.unsafe(nil), &block); end
+
+    sig do
+      params(
+        sheet: SheetSelector,
         headers: T.nilable(T::Array[T.untyped]),
-        coerce_integers: T::Boolean,
+        coerce_integers: T.nilable(T::Boolean),
         symbolize_keys: T::Boolean,
         skip_empty: T::Boolean,
         block: T.nilable(T.proc.params(row: T::Hash[T.any(::String, ::Symbol), CellValue]).void)
@@ -130,6 +248,9 @@ module Oxcel
       skip_empty: T.unsafe(nil),
       &block
     ); end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class Sheet
@@ -196,6 +317,9 @@ module Oxcel
     sig { params(first_row: ::Integer, first_col: ::Integer, last_row: ::Integer, last_col: ::Integer).returns(T.self_type) }
     def autofilter(first_row, first_col, last_row, last_col); end
 
+    sig { params(col: ::Integer, width: ::Numeric).returns(T.self_type) }
+    def column_width(col, width); end
+
     sig { params(widths: T.nilable(::Numeric)).returns(T.self_type) }
     def column_widths(*widths); end
 
@@ -245,11 +369,27 @@ module Oxcel
 
     sig { params(options: T.untyped).returns(T.self_type) }
     def page_setup(**options); end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class Workbook
-    sig { params(constant_memory: T::Boolean).void }
-    def initialize(constant_memory: T.unsafe(nil)); end
+    sig do
+      params(
+        constant_memory: T.nilable(T::Boolean),
+        default_date_format: T.nilable(::String),
+        default_datetime_format: T.nilable(::String)
+      ).void
+    end
+    def initialize(
+      constant_memory: T.unsafe(nil),
+      default_date_format: T.unsafe(nil),
+      default_datetime_format: T.unsafe(nil)
+    ); end
+
+    sig { returns(T::Boolean) }
+    def closed?; end
 
     sig { params(options: T.untyped).returns(::Oxcel::Style) }
     def add_style(**options); end
@@ -268,6 +408,9 @@ module Oxcel
 
     sig { returns(::String) }
     def to_bytes; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   module Resource
@@ -295,7 +438,81 @@ module Oxcel
       def extractor; end
     end
 
+    class Config
+      sig { returns(T::Array[::Oxcel::Resource::ColumnDef]) }
+      def columns; end
+
+      sig { params(val: T::Array[::Oxcel::Resource::ColumnDef]).returns(T::Array[::Oxcel::Resource::ColumnDef]) }
+      def columns=(val); end
+
+      sig { returns(T.nilable(::String)) }
+      def sheet_name; end
+
+      sig { params(val: T.nilable(::String)).returns(T.nilable(::String)) }
+      def sheet_name=(val); end
+
+      sig { returns(T::Boolean) }
+      def constant_memory; end
+
+      sig { params(val: T::Boolean).returns(T::Boolean) }
+      def constant_memory=(val); end
+
+      sig { returns(T::Boolean) }
+      def freeze_header; end
+
+      sig { params(val: T::Boolean).returns(T::Boolean) }
+      def freeze_header=(val); end
+
+      sig { returns(T::Boolean) }
+      def autofilter; end
+
+      sig { params(val: T::Boolean).returns(T::Boolean) }
+      def autofilter=(val); end
+
+      sig { returns(T::Boolean) }
+      def include_header; end
+
+      sig { params(val: T::Boolean).returns(T::Boolean) }
+      def include_header=(val); end
+
+      sig { returns(T.nilable(T::Hash[::Symbol, T.untyped])) }
+      def header_style; end
+
+      sig { params(val: T.nilable(T::Hash[::Symbol, T.untyped])).returns(T.nilable(T::Hash[::Symbol, T.untyped])) }
+      def header_style=(val); end
+
+      sig { returns(T.nilable(::Float)) }
+      def header_height; end
+
+      sig { params(val: T.nilable(::Float)).returns(T.nilable(::Float)) }
+      def header_height=(val); end
+
+      sig { returns(T.nilable(T::Hash[::Symbol, T.untyped])) }
+      def page_setup; end
+
+      sig { params(val: T.nilable(T::Hash[::Symbol, T.untyped])).returns(T.nilable(T::Hash[::Symbol, T.untyped])) }
+      def page_setup=(val); end
+
+      sig { returns(T.nilable(::String)) }
+      def tab_color; end
+
+      sig { params(val: T.nilable(::String)).returns(T.nilable(::String)) }
+      def tab_color=(val); end
+
+      sig { returns(T::Array[::Proc]) }
+      def after_write_hooks; end
+
+      sig { params(val: T::Array[::Proc]).returns(T::Array[::Proc]) }
+      def after_write_hooks=(val); end
+
+      sig { returns(::Oxcel::Resource::Config) }
+      def deep_copy; end
+    end
+
     module ClassMethods
+      sig { returns(::Oxcel::Resource::Config) }
+      def _oxcel_config; end
+
       sig { returns(T::Array[::Oxcel::Resource::ColumnDef]) }
       def _oxcel_columns; end
 
@@ -346,6 +563,12 @@ module Oxcel
         **inline_style,
         &block
       ); end
+
+      sig { params(names: T.any(::Symbol, ::String), shared_options: T.untyped).void }
+      def columns(*names, **shared_options); end
+
+      sig { params(block: ::Proc).void }
+      def after_write(&block); end
     end
 
     sig { returns(T::Enumerable[T.untyped]) }
@@ -368,10 +591,16 @@ module Oxcel
     def write_to(workbook); end
 
     sig { params(path: T.any(::String, ::Pathname)).returns(T.any(::String, ::Pathname)) }
+    def save(path); end
+
+    sig { params(path: T.any(::String, ::Pathname)).returns(T.any(::String, ::Pathname)) }
     def to_file(path); end
 
     sig { returns(::String) }
     def to_bytes; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class CellDiff
@@ -399,11 +628,20 @@ module Oxcel
     sig { params(other: T.untyped).returns(T::Boolean) }
     def ==(other); end
 
+    sig { params(other: T.untyped).returns(T::Boolean) }
+    def eql?(other); end
+
+    sig { returns(::Integer) }
+    def hash; end
+
     sig { returns(T::Hash[::Symbol, T.untyped]) }
     def to_h; end
 
     sig { returns(::String) }
     def to_s; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   class DiffResult
@@ -447,6 +685,9 @@ module Oxcel
 
     sig { returns(::String) }
     def to_s; end
+
+    sig { returns(::String) }
+    def inspect; end
   end
 
   module Diff
@@ -757,6 +998,25 @@ module Oxcel
   end
 
   class << self
+    sig { returns(::Oxcel::Configuration) }
+    def config; end
+
+    sig { returns(::Oxcel::Configuration) }
+    def configuration; end
+
+    sig do
+      params(
+        block: T.nilable(T.proc.params(config: ::Oxcel::Configuration).void)
+      ).returns(::Oxcel::Configuration)
+    end
+    def configure(&block); end
+
+    sig { returns(::Oxcel::Configuration) }
+    def reset_config!; end
+
+    sig { returns(::Oxcel::Configuration) }
+    def reset_configuration!; end
+
     sig do
       params(
         path_or_io: T.untyped,
@@ -783,7 +1043,7 @@ module Oxcel
         path_or_io: T.untyped,
         sheet: SheetSelector,
         format: FormatOption,
-        coerce_integers: T::Boolean
+        coerce_integers: T.nilable(T::Boolean)
       ).returns(T::Array[T::Array[CellValue]])
     end
     def read(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), coerce_integers: T.unsafe(nil)); end
@@ -793,7 +1053,7 @@ module Oxcel
         path_or_io: T.untyped,
         sheet: SheetSelector,
         format: FormatOption,
-        coerce_integers: T::Boolean,
+        coerce_integers: T.nilable(T::Boolean),
         skip_empty: T::Boolean,
         block: T.nilable(T.proc.params(row: T::Array[CellValue]).void)
       ).returns(T::Enumerator[T::Array[CellValue]])
@@ -813,7 +1073,7 @@ module Oxcel
         sheet: SheetSelector,
         format: FormatOption,
         headers: T.nilable(T::Array[T.untyped]),
-        coerce_integers: T::Boolean,
+        coerce_integers: T.nilable(T::Boolean),
         symbolize_keys: T::Boolean,
         skip_empty: T::Boolean,
         block: T.nilable(T.proc.params(row: T::Hash[T.any(::String, ::Symbol), CellValue]).void)
@@ -833,7 +1093,7 @@ module Oxcel
     sig do
       params(
         path: T.any(::String, ::Pathname),
-        constant_memory: T::Boolean,
+        constant_memory: T.nilable(T::Boolean),
         block: T.nilable(T.proc.params(wb: ::Oxcel::Workbook).void)
       ).returns(T.any(::String, ::Pathname))
     end
@@ -841,7 +1101,7 @@ module Oxcel
 
     sig do
       params(
-        constant_memory: T::Boolean,
+        constant_memory: T.nilable(T::Boolean),
         block: T.nilable(T.proc.params(wb: ::Oxcel::Workbook).void)
       ).returns(::String)
     end

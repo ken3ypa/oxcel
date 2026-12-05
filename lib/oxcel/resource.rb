@@ -18,15 +18,49 @@ module Oxcel
   #     column :customer,   header: "顧客名", width: 24 do |order|
   #       order.customer_name
   #     end
-  #     column :amount,     header: "金額",   width: 14, format: "#,##0", align: :right
-  #     column :ordered_on, header: "注文日", width: 14, format: "yyyy/mm/dd"
+  #     column :amount,     header: "金額",   width: 14, num_format: "#,##0", align: :right
+  #     column :ordered_on, header: "注文日", width: 14, num_format: "yyyy/mm/dd"
   #     column :internal,   header: "内部",   if: ->(params) { params[:admin] }
+  #
+  #     after_write do |sheet|
+  #       sheet.add_row(["合計", nil, Oxcel.formula("=SUM(C2:C#{sheet.row_count})")])
+  #     end
   #   end
   #
-  #   OrderExporter.new(Order.find_each, params: { admin: true }).to_file("orders.xlsx")
+  #   OrderExporter.new(Order.find_each, params: { admin: true }).save("orders.xlsx")
   #   bytes = OrderExporter.new(Order.find_each).to_bytes
   module Resource
     ColumnDef = Struct.new(:name, :header, :width, :style_options, :condition, :extractor, keyword_init: true)
+
+    # Encapsulates all class-level Resource settings so subclass inheritance never drifts.
+    class Config
+      attr_accessor :columns, :sheet_name, :constant_memory, :freeze_header,
+                    :autofilter, :include_header, :header_style, :header_height,
+                    :page_setup, :tab_color, :after_write_hooks
+
+      def initialize
+        @columns = []
+        @sheet_name = nil
+        @constant_memory = true
+        @freeze_header = false
+        @autofilter = false
+        @include_header = true
+        @header_style = nil
+        @header_height = nil
+        @page_setup = nil
+        @tab_color = nil
+        @after_write_hooks = []
+      end
+
+      def deep_copy
+        copy = dup
+        copy.columns = @columns.dup
+        copy.header_style = @header_style&.dup
+        copy.page_setup = @page_setup&.dup
+        copy.after_write_hooks = @after_write_hooks.dup
+        copy
+      end
+    end
 
     STYLE_KEYS = %i[
       bold italic strikethrough underline font_size font_name font_color bg_color
@@ -36,94 +70,80 @@ module Oxcel
 
     def self.included(base)
       base.extend(ClassMethods)
-      base.instance_variable_set(:@_oxcel_columns, [])
-      base.instance_variable_set(:@_oxcel_sheet_name, nil)
-      base.instance_variable_set(:@_oxcel_constant_memory, true)
-      base.instance_variable_set(:@_oxcel_freeze_header, false)
-      base.instance_variable_set(:@_oxcel_autofilter, false)
-      base.instance_variable_set(:@_oxcel_include_header, true)
-      base.instance_variable_set(:@_oxcel_header_style, nil)
-      base.instance_variable_set(:@_oxcel_header_height, nil)
-      base.instance_variable_set(:@_oxcel_page_setup, nil)
-      base.instance_variable_set(:@_oxcel_tab_color, nil)
+      base.instance_variable_set(:@_oxcel_config, Config.new)
     end
 
     module ClassMethods
       def inherited(subclass)
         super
-        subclass.instance_variable_set(:@_oxcel_columns, @_oxcel_columns.dup)
-        subclass.instance_variable_set(:@_oxcel_sheet_name, @_oxcel_sheet_name)
-        subclass.instance_variable_set(:@_oxcel_constant_memory, @_oxcel_constant_memory)
-        subclass.instance_variable_set(:@_oxcel_freeze_header, @_oxcel_freeze_header)
-        subclass.instance_variable_set(:@_oxcel_autofilter, @_oxcel_autofilter)
-        subclass.instance_variable_set(:@_oxcel_include_header, @_oxcel_include_header)
-        subclass.instance_variable_set(:@_oxcel_header_style, @_oxcel_header_style&.dup)
-        subclass.instance_variable_set(:@_oxcel_header_height, @_oxcel_header_height)
-        subclass.instance_variable_set(:@_oxcel_page_setup, @_oxcel_page_setup&.dup)
-        subclass.instance_variable_set(:@_oxcel_tab_color, @_oxcel_tab_color)
+        subclass.instance_variable_set(:@_oxcel_config, _oxcel_config.deep_copy)
+      end
+
+      def _oxcel_config
+        @_oxcel_config ||= Config.new
       end
 
       def _oxcel_columns
-        @_oxcel_columns
+        _oxcel_config.columns
       end
 
       def sheet_name(name = nil)
-        return @_oxcel_sheet_name || default_sheet_name if name.nil?
+        return _oxcel_config.sheet_name || default_sheet_name if name.nil?
 
-        @_oxcel_sheet_name = name.to_s
+        _oxcel_config.sheet_name = name.to_s
       end
 
       def constant_memory(enabled = nil)
-        return @_oxcel_constant_memory if enabled.nil?
+        return _oxcel_config.constant_memory if enabled.nil?
 
-        @_oxcel_constant_memory = !!enabled
+        _oxcel_config.constant_memory = !!enabled
       end
 
       def freeze_header(enabled = nil)
-        return @_oxcel_freeze_header if enabled.nil?
+        return _oxcel_config.freeze_header if enabled.nil?
 
-        @_oxcel_freeze_header = !!enabled
+        _oxcel_config.freeze_header = !!enabled
       end
 
       def autofilter(enabled = nil)
-        return @_oxcel_autofilter if enabled.nil?
+        return _oxcel_config.autofilter if enabled.nil?
 
-        @_oxcel_autofilter = !!enabled
+        _oxcel_config.autofilter = !!enabled
       end
 
       def include_header(enabled = nil)
-        return @_oxcel_include_header if enabled.nil?
+        return _oxcel_config.include_header if enabled.nil?
 
-        @_oxcel_include_header = !!enabled
+        _oxcel_config.include_header = !!enabled
       end
 
       def header_style(**options)
-        return @_oxcel_header_style if options.empty?
+        return _oxcel_config.header_style if options.empty?
 
-        @_oxcel_header_style = options
+        _oxcel_config.header_style = options
       end
 
       def header_height(height = nil)
-        return @_oxcel_header_height if height.nil?
+        return _oxcel_config.header_height if height.nil?
 
-        @_oxcel_header_height = height.to_f
+        _oxcel_config.header_height = height.to_f
       end
 
       def page_setup(**options)
-        return @_oxcel_page_setup if options.empty?
+        return _oxcel_config.page_setup if options.empty?
 
-        @_oxcel_page_setup = options
+        _oxcel_config.page_setup = options
       end
 
       def tab_color(hex = nil)
-        return @_oxcel_tab_color if hex.nil?
+        return _oxcel_config.tab_color if hex.nil?
 
-        @_oxcel_tab_color = hex.to_s
+        _oxcel_config.tab_color = hex.to_s
       end
 
       # Declare an export column.
-      # Any style option (`format:`, `align:`, `bold:`, `bg_color:`, etc.) can be passed directly
-      # or nested inside `style: { ... }`.
+      # Any style option (`num_format:`, `format:`, `align:`, `bold:`, `bg_color:`, etc.)
+      # can be passed directly or nested inside `style: { ... }`.
       def column(name, header: nil, width: nil, style: nil, if: nil, **inline_style, &block)
         raise ArgumentError, "column name cannot be nil" if name.nil?
 
@@ -134,7 +154,7 @@ module Oxcel
         end
 
         merged_style = (style || {}).merge(inline_style)
-        @_oxcel_columns << ColumnDef.new(
+        _oxcel_config.columns << ColumnDef.new(
           name: name.to_sym,
           header: (header || name.to_s),
           width: width,
@@ -142,6 +162,20 @@ module Oxcel
           condition: condition,
           extractor: block
         )
+      end
+
+      # Alba-style shorthand for declaring multiple plain columns at once:
+      #   columns :id, :name, :email
+      def columns(*names, **shared_options)
+        names.each { |n| column(n, **shared_options) }
+      end
+
+      # Register a hook executed after all data rows have been streamed (e.g. for totals/notes).
+      # Receives `(sheet)` or `(sheet, params)` or `(sheet, workbook, params)`.
+      def after_write(&block)
+        raise ArgumentError, "block is required for after_write" unless block_given?
+
+        _oxcel_config.after_write_hooks << block
       end
 
       private
@@ -164,30 +198,31 @@ module Oxcel
     # Write this resource as a worksheet inside an existing Oxcel::Workbook (supports multi-sheet workbooks!)
     def write_to(workbook)
       klass = self.class
-      cols = active_columns(klass._oxcel_columns)
-      cm = @constant_memory_override.nil? ? klass.constant_memory : !!@constant_memory_override
+      cfg = klass._oxcel_config
+      cols = active_columns(cfg.columns)
+      cm = @constant_memory_override.nil? ? cfg.constant_memory : !!@constant_memory_override
       sname = (@sheet_name_override || klass.sheet_name).to_s
 
       col_styles = cols.map do |c|
         c.style_options ? workbook.add_style(**c.style_options) : nil
       end
-      h_style = klass.header_style ? workbook.add_style(**klass.header_style) : nil
+      h_style = cfg.header_style ? workbook.add_style(**cfg.header_style) : nil
 
       # Pre-resolve extractors once before the hot loop (Alba-style zero-overhead dispatch)
       extractors = cols.map { |c| compile_extractor(c) }
       col_count = cols.size
 
       workbook.add_sheet(sname, constant_memory: cm) do |sheet|
-        sheet.tab_color(klass.tab_color) if klass.tab_color
-        sheet.page_setup(**klass.page_setup) if klass.page_setup
+        sheet.tab_color(cfg.tab_color) if cfg.tab_color
+        sheet.page_setup(**cfg.page_setup) if cfg.page_setup
 
         widths = cols.map(&:width)
         sheet.column_widths(*widths) if widths.any?
 
-        if klass.include_header
-          sheet.row_height(0, klass.header_height) if klass.header_height
+        if cfg.include_header
+          sheet.row_height(0, cfg.header_height) if cfg.header_height
           sheet.add_row(cols.map(&:header), style: h_style)
-          sheet.freeze_panes(1, 0) if klass.freeze_header
+          sheet.freeze_panes(1, 0) if cfg.freeze_header
         end
 
         sheet.stream(@records, styles: col_styles) do |record|
@@ -200,23 +235,46 @@ module Oxcel
           row
         end
 
-        if klass.autofilter && klass.include_header && col_count > 0 && sheet.row_count > 0
+        cfg.after_write_hooks.each do |hook|
+          invoke_hook(hook, sheet, workbook)
+        end
+
+        if cfg.autofilter && cfg.include_header && col_count > 0 && sheet.row_count > 0
           sheet.autofilter(0, 0, sheet.row_count - 1, col_count - 1)
         end
       end
     end
 
-    def to_file(path)
+    def save(path)
       cm = @constant_memory_override.nil? ? self.class.constant_memory : !!@constant_memory_override
       Oxcel.write(path, constant_memory: cm) { |wb| write_to(wb) }
     end
+    alias to_file save
 
     def to_bytes
       cm = @constant_memory_override.nil? ? self.class.constant_memory : !!@constant_memory_override
       Oxcel.to_bytes(constant_memory: cm) { |wb| write_to(wb) }
     end
 
+    def inspect
+      sname = (@sheet_name_override || self.class.sheet_name).to_s
+      "#<#{self.class.name} sheet=#{sname.inspect} columns=#{self.class._oxcel_columns.size}>"
+    end
+
     private
+
+    def invoke_hook(hook, sheet, workbook)
+      arity = hook.parameters.size
+      if hook.parameters.any? { |type, _| type == :rest } || arity >= 3
+        hook.call(sheet, workbook, @params)
+      elsif arity == 2
+        hook.call(sheet, @params)
+      elsif arity == 1
+        hook.call(sheet)
+      else
+        hook.call
+      end
+    end
 
     def active_columns(cols)
       cols.select do |col|

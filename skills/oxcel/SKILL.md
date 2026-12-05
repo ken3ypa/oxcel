@@ -39,12 +39,17 @@ class OrderExporter
   column :customer,   header: "顧客名", width: 24 do |order|
     order.customer_name
   end
-  column :amount,     header: "金額",   width: 14, format: "#,##0", align: :right
-  column :ordered_on, header: "注文日", width: 14, format: "yyyy/mm/dd"
+  column :amount,     header: "金額",   width: 14, num_format: "#,##0", align: :right
+  column :ordered_on, header: "注文日", width: 14, num_format: "yyyy/mm/dd"
   column :internal,   header: "内部",   if: ->(params) { params[:admin] }
+
+  after_write do |sheet|
+    sheet.add_row(["合計", nil, Oxcel.formula("=SUM(C2:C#{sheet.row_count})")])
+  end
 end
 
-OrderExporter.new(Order.find_each, params: { admin: true }).to_file("orders.xlsx")
+# Or shorthand for plain attributes: `columns :id, :name, :email`
+OrderExporter.new(Order.find_each, params: { admin: true }).save("orders.xlsx")
 bytes = OrderExporter.new(Order.find_each).to_bytes
 
 # Multi-sheet composition:
@@ -54,9 +59,15 @@ Oxcel.write("report.xlsx", constant_memory: true) do |wb|
 end
 ```
 
-### 2. O(1) Streaming Read
+### 2. O(1) Streaming Read & Global Configuration
 
 ```ruby
+# Optional app-wide defaults (e.g. config/initializers/oxcel.rb)
+Oxcel.configure do |config|
+  config.coerce_integers = true
+  config.default_date_format = "yyyy/mm/dd"
+end
+
 # Lazy O(1) streaming — stops parsing after 10 rows
 preview = Oxcel.each_row("huge.xlsx", coerce_integers: true).first(10)
 
@@ -66,12 +77,14 @@ Oxcel.each_hash("orders.xlsx", coerce_integers: true, symbolize_keys: true) do |
 end
 
 # Extensionless Tempfile / UploadedFile / ActiveStorage blob bytes
+# Block form auto-closes the underlying file handle via `ensure reader.close`
 Oxcel.open_bytes(blob.download) do |reader|
   reader.sheet_names
   reader.sheets_metadata # [{ name:, visibility:, type: }]
   reader.dimensions(0)   # [rows, cols]
   reader.merged_regions(0)
   reader.formulas(0)     # { [row, col] => "SUM(C2:C10)" }
+  reader.first(5)        # Reader includes Enumerable
 end
 ```
 
@@ -100,9 +113,9 @@ end
 
 ### 4. Rails Integration
 
-```ruby
-require "oxcel/rails"
+Rails Railtie is auto-registered when Rails is loaded (no manual `require "oxcel/rails"` needed):
 
+```ruby
 class OrdersController < ApplicationController
   def export
     render xlsx: OrderExporter.new(Order.find_each), filename: "orders.xlsx"
@@ -112,9 +125,9 @@ end
 
 ### 5. Migration Workflow (`caxlsx` / `roo` -> `oxcel`)
 
-1. Start with the opt-in adapter if you want minimal diff first:
-   - `require "oxcel/compat/caxlsx"` -> swap `Axlsx::Package` with `Oxcel::Compat::Caxlsx::Package`
-   - `require "oxcel/compat/roo"` -> swap `Roo::Excelx` / `Roo::Spreadsheet` with `Oxcel::Compat::Roo::Excelx` / `Spreadsheet`
+1. Start with the lazy-loaded (`autoload`) compatibility adapter for minimal diff first:
+   - `Oxcel::Compat::Caxlsx::Package` (or explicit `require "oxcel/compat/caxlsx"`)
+   - `Oxcel::Compat::Roo::Excelx` / `Spreadsheet` (or explicit `require "oxcel/compat/roo"`)
 2. Verify output parity in tests or shadow runs using O(1) streaming diff:
    ```ruby
    diff = Oxcel.diff("before.xlsx", "after.xlsx", tolerance: 1e-9)

@@ -1,0 +1,50 @@
+# frozen_string_literal: true
+
+module Oxcel
+  # High-level workbook writer powered by Rust's rust_xlsxwriter.
+  class Workbook
+    def initialize(constant_memory: nil, default_date_format: nil, default_datetime_format: nil)
+      cfg = Oxcel.config
+      date_fmt = (default_date_format || cfg.default_date_format)&.to_s
+      datetime_fmt = (default_datetime_format || cfg.default_datetime_format)&.to_s
+
+      @native = NativeWriter.new(date_fmt, datetime_fmt)
+      @constant_memory = constant_memory.nil? ? cfg.constant_memory : !!constant_memory
+      @styles = {}
+      @sheet_names = []
+    end
+
+    def closed?
+      @native.closed?
+    end
+
+    def add_style(**options)
+      normalized = options.each_with_object({}) do |(k, v), acc|
+        acc[k.to_s] = v.is_a?(Symbol) ? v.to_s : v
+      end
+      @styles[normalized] ||= Style.new(@native.add_format(normalized), self)
+    end
+
+    def add_sheet(name = "Sheet1", constant_memory: @constant_memory)
+      sheet_name = name.to_s
+      idx = @native.add_sheet(sheet_name, !!constant_memory)
+      @sheet_names << sheet_name
+      sheet = Sheet.new(@native, idx, sheet_name, self)
+      yield sheet if block_given?
+      sheet
+    end
+
+    def save(path)
+      @native.save(path.to_s)
+    end
+
+    def to_bytes
+      @native.to_bytes
+    end
+
+    def inspect
+      state = closed? ? " (closed)" : ""
+      "#<#{self.class.name} sheets=#{@sheet_names.inspect} constant_memory=#{@constant_memory}#{state}>"
+    end
+  end
+end
