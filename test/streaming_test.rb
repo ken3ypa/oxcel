@@ -67,4 +67,42 @@ class OxcelStreamingTest < Minitest::Test
     assert_equal 2, non_empty.size
     assert_equal [1, nil, 3], non_empty[1]
   end
+
+  def test_streaming_is_gc_safe_under_gc_stress
+    bytes = Oxcel.to_bytes(constant_memory: true) do |wb|
+      wb.add_sheet("GCStress") do |s|
+        20.times do |i|
+          s.add_row([i, "文字列#{i}", Date.new(2026, 12, 1) + (i % 10), i * 1.25, i.even?])
+        end
+      end
+    end
+
+    rows = []
+    prev_stress = GC.stress
+    begin
+      GC.stress = true
+      Oxcel.open_bytes(bytes).each_row(coerce_integers: true) { |r| rows << r }
+    ensure
+      GC.stress = prev_stress
+    end
+
+    assert_equal 20, rows.size
+    assert_equal [0, "文字列0", Date.new(2026, 12, 1), 0, true], rows.first
+    assert_equal [19, "文字列19", Date.new(2026, 12, 10), 23.75, false], rows.last
+  end
+
+  def test_reentrant_access_inside_each_row_is_safe
+    bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("First") { |s| s.add_row([1, 2]) }
+      wb.add_sheet("Second") { |s| s.add_row([3, 4]) }
+    end
+
+    reader = Oxcel.open_bytes(bytes)
+    reader.each_row("First") do |_row|
+      # Cached sheet_names works safely even while streaming
+      assert_equal %w[First Second], reader.sheet_names
+      # Nested read on the same Reader raises Oxcel::Error cleanly instead of Rust RefCell panic
+      assert_raises(Oxcel::Error) { reader.read("Second") }
+    end
+  end
 end

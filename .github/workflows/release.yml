@@ -49,7 +49,7 @@ jobs:
         with:
           platform: ${{ matrix.platform }}
           ruby-versions: ${{ join(fromJSON(needs.ci-data.outputs.result).stable-ruby-versions, ',') }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: oxcel-${{ matrix.platform }}
           path: ${{ steps.cross-gem.outputs.gem-path }}
@@ -63,7 +63,7 @@ jobs:
         with:
           ruby-version: "3.4"
       - run: gem build oxcel.gemspec
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: oxcel-source
           path: oxcel-*.gem

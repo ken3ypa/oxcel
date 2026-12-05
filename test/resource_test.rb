@@ -86,4 +86,23 @@ class OxcelResourceTest < Minitest::Test
       end
     end
   end
+
+  class ExtendedOrderExporter < OrderExporter
+    sheet_name "拡張注文"
+    column :tag, header: "タグ" do |_order, params = {}|
+      params[:tag] || "default"
+    end
+  end
+
+  def test_resource_inheritance_optional_params_and_empty_records
+    bytes = ExtendedOrderExporter.new(sample_orders, params: { tag: "Q4" }).to_bytes
+    rows = Oxcel.open_bytes(bytes).read("拡張注文", coerce_integers: true)
+    assert_equal %w[ID 顧客名 金額 注文日 税込金額 タグ], rows[0]
+    assert_equal "Q4", rows[1][5]
+
+    empty_bytes = OrderExporter.new([]).to_bytes
+    empty_rows = Oxcel.open_bytes(empty_bytes).read("注文一覧")
+    assert_equal 1, empty_rows.size
+    assert_equal %w[ID 顧客名 金額 注文日 税込金額], empty_rows[0]
+  end
 end

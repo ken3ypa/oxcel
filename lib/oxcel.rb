@@ -53,6 +53,10 @@ module Oxcel
     attr_reader :value, :style
 
     def initialize(value, style: nil)
+      if !style.nil? && !style.is_a?(Style)
+        raise ArgumentError, "cell style must be an Oxcel::Style or nil"
+      end
+
       @value = value
       @style = style
     end
@@ -165,10 +169,11 @@ module Oxcel
 
   # Reusable style handle backed by a cached Rust Format
   class Style
-    attr_reader :id
+    attr_reader :id, :workbook
 
-    def initialize(id)
+    def initialize(id, workbook = nil)
       @id = id
+      @workbook = workbook
     end
   end
 
@@ -340,6 +345,10 @@ module Oxcel
       when nil
         nil
       when Style
+        if style.workbook && !style.workbook.equal?(@workbook)
+          raise ArgumentError, "Oxcel::Style belongs to a different Oxcel::Workbook"
+        end
+
         style.id
       when Hash
         @workbook.add_style(**style).id
@@ -367,7 +376,7 @@ module Oxcel
       normalized = options.each_with_object({}) do |(k, v), acc|
         acc[k.to_s] = v.is_a?(Symbol) ? v.to_s : v
       end
-      @styles[normalized] ||= Style.new(@native.add_format(normalized))
+      @styles[normalized] ||= Style.new(@native.add_format(normalized), self)
     end
 
     def add_sheet(name = "Sheet1", constant_memory: @constant_memory)

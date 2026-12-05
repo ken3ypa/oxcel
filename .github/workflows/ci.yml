@@ -20,4 +20,7 @@ jobs:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --manifest-path ext/oxcel/Cargo.toml -- -D warnings
       - run: bundle exec rake test

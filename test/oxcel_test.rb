@@ -104,18 +104,38 @@ class OxcelTest < Minitest::Test
     end
   end
 
-  def test_error_handling
-    assert_raises(RuntimeError) { Oxcel.open("/nonexistent/path/file.xlsx") }
-    assert_raises(RuntimeError) { Oxcel.open_bytes("not an xlsx file") }
+  def test_error_handling_and_edge_cases
+    # Custom Oxcel::Error hierarchy
+    assert_operator Oxcel::FileError, :<, Oxcel::Error
+    assert_operator Oxcel::ClosedWorkbookError, :<, Oxcel::Error
+
+    assert_raises(Oxcel::FileError) { Oxcel.open("/nonexistent/path/file.xlsx") }
+    assert_raises(Oxcel::FileError) { Oxcel.open_bytes("not an xlsx file") }
     assert_raises(ArgumentError) { Oxcel.open_bytes("x", format: :invalid) }
 
     wb = Oxcel::Workbook.new
+    # 3-digit hex expansion (#FFF -> #FFFFFF) works; malformed lengths raise ArgumentError
+    assert_kind_of Oxcel::Style, wb.add_style(bg_color: "#FFF", font_color: "000")
     assert_raises(ArgumentError) { wb.add_style(bg_color: "zzzzzz") }
+    assert_raises(ArgumentError) { wb.add_style(bg_color: "#12345") }
+    assert_raises(ArgumentError) { wb.add_style(bg_color: "#1234567") }
     assert_raises(ArgumentError) { wb.add_style(align: :invalid) }
     assert_raises(ArgumentError) { wb.add_style(border: :invalid) }
 
-    wb.add_sheet("One") { |s| s.add_row([1]) }
-    wb.to_bytes
-    assert_raises(RuntimeError) { wb.to_bytes }
+    # Cross-workbook Style guard
+    wb2 = Oxcel::Workbook.new
+    foreign_style = wb2.add_style(bold: true)
+    sheet = wb.add_sheet("One")
+    assert_raises(ArgumentError) { sheet.add_row([1], style: foreign_style) }
+
+    # Non-UTF-8 (Shift_JIS) string auto-transcoding
+    sjis = "株式会社テスト".encode(Encoding::Shift_JIS)
+    sheet.add_row([sjis])
+
+    bytes = wb.to_bytes
+    assert_equal [["株式会社テスト"]], Oxcel.open_bytes(bytes).read
+
+    # Closed workbook raises Oxcel::ClosedWorkbookError (< Oxcel::Error)
+    assert_raises(Oxcel::ClosedWorkbookError) { wb.to_bytes }
   end
 end

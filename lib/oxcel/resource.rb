@@ -234,7 +234,10 @@ module Oxcel
     def compile_extractor(col)
       if col.extractor
         block = col.extractor
-        if block.arity == 2
+        block_params = block.parameters
+        if block_params.empty?
+          ->(_rec) { block.call }
+        elsif block_params.size >= 2 || block_params.any? { |type, _| type == :rest }
           params = @params
           ->(rec) { block.call(rec, params) }
         else

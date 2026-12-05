@@ -8,13 +8,34 @@ use calamine::{
 };
 use chrono::{Datelike, Timelike};
 use magnus::{
-    function, method, prelude::*, r_hash::ForEach, Error, Float, Integer, RArray, RHash, RString,
-    Ruby, Value,
+    function, method, prelude::*, r_hash::ForEach, Error, ExceptionClass, Float, Integer, RArray,
+    RHash, RString, Ruby, Value,
 };
 use rust_xlsxwriter::{
     Color, DataValidation, ExcelDateTime as WriteDateTime, Format, FormatAlign, FormatBorder,
     FormatUnderline, Note, Url, Workbook,
 };
+
+const EXCEL_MAX_COL: usize = 16_383; // Column XFD (16,384 columns, 0-indexed)
+
+fn oxcel_error_class(ruby: &Ruby, name: &str) -> ExceptionClass {
+    ruby.class_object()
+        .const_get::<_, magnus::RModule>("Oxcel")
+        .and_then(|m| m.const_get::<_, ExceptionClass>(name))
+        .unwrap_or_else(|_| ruby.exception_runtime_error())
+}
+
+fn oxcel_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
+    Error::new(oxcel_error_class(ruby, "Error"), msg.into())
+}
+
+fn file_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
+    Error::new(oxcel_error_class(ruby, "FileError"), msg.into())
+}
+
+fn closed_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
+    Error::new(oxcel_error_class(ruby, "ClosedWorkbookError"), msg.into())
+}
 
 enum WorkbookSource {
     File(Sheets<BufReader<File>>),
@@ -53,6 +74,7 @@ impl WorkbookSource {
 
 #[magnus::wrap(class = "Oxcel::NativeReader", free_immediately, size)]
 struct NativeReader {
+    cached_sheet_names: Vec<String>,
     source: RefCell<WorkbookSource>,
 }
 
@@ -134,7 +156,9 @@ fn data_ref_to_ruby(ruby: &Ruby, cell: &DataRef<'_>, coerce_integers: bool) -> R
     }
 }
 
-/// True O(1) memory streaming row iterator for `.xlsx` using calamine's XlsxCellReader.
+/// True O(1) memory, GC-safe streaming row iterator for `.xlsx` using calamine's XlsxCellReader.
+/// All Ruby Values are stored directly into GC-managed `RArray` instances (never in an unmarked
+/// Rust heap `Vec<Value>`), ensuring safety under Ruby GC compaction and `GC.stress = true`.
 fn stream_xlsx_rows<RS: Read + Seek>(
     ruby: &Ruby,
     xlsx: &mut Xlsx<RS>,
@@ -142,80 +166,73 @@ fn stream_xlsx_rows<RS: Read + Seek>(
     coerce_integers: bool,
     skip_empty: bool,
 ) -> Result<(), Error> {
-    let mut reader = xlsx.worksheet_cells_reader(name).map_err(|e| {
-        Error::new(
-            ruby.exception_runtime_error(),
-            format!("Failed to stream sheet {name:?}: {e}"),
-        )
-    })?;
+    let mut reader = xlsx
+        .worksheet_cells_reader(name)
+        .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
 
     let dims = reader.dimensions();
     let start_col = dims.start.1;
-    let total_cols = if dims.end.1 >= dims.start.1 {
+    let mut max_cols = if dims.end.1 >= dims.start.1 {
         (dims.end.1 - dims.start.1 + 1) as usize
     } else {
         0
     };
 
     let mut current_row_idx: Option<u32> = None;
-    let mut current_row: Vec<Value> = Vec::with_capacity(total_cols);
+    let mut current_row: Option<RArray> = None;
+    let mut current_row_has_non_nil = false;
 
-    while let Some(cell) = reader.next_cell().map_err(|e| {
-        Error::new(
-            ruby.exception_runtime_error(),
-            format!("Failed reading cell in sheet {name:?}: {e}"),
-        )
-    })? {
+    while let Some(cell) = reader
+        .next_cell()
+        .map_err(|e| oxcel_err(ruby, format!("Failed reading cell in sheet {name:?}: {e}")))?
+    {
         let (r, c) = cell.get_position();
         let val = data_ref_to_ruby(ruby, cell.get_value(), coerce_integers)?;
 
         match current_row_idx {
             None => {
                 current_row_idx = Some(r);
+                current_row = Some(ruby.ary_new_capa(max_cols));
+                current_row_has_non_nil = false;
             }
             Some(prev_r) if r != prev_r => {
-                // Flush previous row (reuse Vec allocation across rows!)
-                let is_empty = current_row.iter().all(|v| v.is_nil());
-                if !skip_empty || !is_empty {
-                    let rb_row = ruby.ary_new_capa(current_row.len());
-                    for v in current_row.drain(..) {
-                        rb_row.push(v)?;
+                if let Some(rb_row) = current_row.take() {
+                    if !skip_empty || current_row_has_non_nil {
+                        let _: Value = ruby.yield_value(rb_row)?;
                     }
-                    let _: Value = ruby.yield_value(rb_row)?;
-                } else {
-                    current_row.clear();
                 }
 
-                // Emit intermediate blank rows if not skipping empty rows
                 if !skip_empty && r > prev_r + 1 {
                     for _ in (prev_r + 1)..r {
-                        let blank = ruby.ary_new_capa(total_cols);
-                        for _ in 0..total_cols {
+                        let blank = ruby.ary_new_capa(max_cols);
+                        for _ in 0..max_cols {
                             blank.push(ruby.qnil())?;
                         }
                         let _: Value = ruby.yield_value(blank)?;
                     }
                 }
+
                 current_row_idx = Some(r);
+                current_row = Some(ruby.ary_new_capa(max_cols));
+                current_row_has_non_nil = false;
             }
             _ => {}
         }
 
         let rel_col = c.saturating_sub(start_col) as usize;
-        if current_row.len() <= rel_col {
-            current_row.resize(rel_col + 1, ruby.qnil().as_value());
+        if rel_col + 1 > max_cols {
+            max_cols = rel_col + 1;
         }
-        current_row[rel_col] = val;
+        if !val.is_nil() {
+            current_row_has_non_nil = true;
+        }
+        if let Some(ref rb_row) = current_row {
+            rb_row.store(rel_col as isize, val)?;
+        }
     }
 
-    // Flush final row
-    if current_row_idx.is_some() {
-        let is_empty = current_row.iter().all(|v| v.is_nil());
-        if !skip_empty || !is_empty {
-            let rb_row = ruby.ary_new_capa(current_row.len());
-            for v in current_row.drain(..) {
-                rb_row.push(v)?;
-            }
+    if let Some(rb_row) = current_row.take() {
+        if !skip_empty || current_row_has_non_nil {
             let _: Value = ruby.yield_value(rb_row)?;
         }
     }
@@ -223,75 +240,87 @@ fn stream_xlsx_rows<RS: Read + Seek>(
     Ok(())
 }
 
-fn open_with_format<RS: Read + Seek + Clone>(
+fn open_typed_rs<RS: Read + Seek>(
     ruby: &Ruby,
     data: RS,
-    format: Option<String>,
+    fmt: &str,
 ) -> Result<Sheets<RS>, Error> {
-    let result = match format.as_deref() {
-        None => open_workbook_auto_from_rs(data),
-        Some("xlsx") | Some("xlsm") => open_workbook_from_rs::<Xlsx<RS>, RS>(data)
+    let result = match fmt {
+        "xlsx" | "xlsm" => open_workbook_from_rs::<Xlsx<RS>, RS>(data)
             .map(Sheets::Xlsx)
             .map_err(calamine::Error::Xlsx),
-        Some("xls") => open_workbook_from_rs::<Xls<RS>, RS>(data)
+        "xls" => open_workbook_from_rs::<Xls<RS>, RS>(data)
             .map(Sheets::Xls)
             .map_err(calamine::Error::Xls),
-        Some("xlsb") => open_workbook_from_rs::<Xlsb<RS>, RS>(data)
+        "xlsb" => open_workbook_from_rs::<Xlsb<RS>, RS>(data)
             .map(Sheets::Xlsb)
             .map_err(calamine::Error::Xlsb),
-        Some("ods") => open_workbook_from_rs::<Ods<RS>, RS>(data)
+        "ods" => open_workbook_from_rs::<Ods<RS>, RS>(data)
             .map(Sheets::Ods)
             .map_err(calamine::Error::Ods),
-        Some(other) => {
+        other => {
             return Err(Error::new(
                 ruby.exception_arg_error(),
                 format!("unsupported format: {other:?} (expected :xlsx, :xlsm, :xlsb, :xls, :ods)"),
             ));
         }
     };
-    result.map_err(|e| Error::new(ruby.exception_runtime_error(), format!("Failed to open workbook: {e}")))
+    result.map_err(|e| file_err(ruby, format!("Failed to open workbook: {e}")))
 }
 
 impl NativeReader {
+    fn from_source(source: WorkbookSource) -> Self {
+        let cached_sheet_names = source.sheet_names();
+        Self {
+            cached_sheet_names,
+            source: RefCell::new(source),
+        }
+    }
+
     fn open(ruby: &Ruby, path: String, format: Option<String>) -> Result<Self, Error> {
+        // Disk-backed O(1) memory path when explicit format is provided (no whole-file RAM copy!)
         if let Some(fmt) = format {
-            let file = File::open(&path).map_err(|e| {
-                Error::new(
-                    ruby.exception_runtime_error(),
-                    format!("Failed to open file {path:?}: {e}"),
-                )
-            })?;
-            let mut bytes = Vec::new();
-            BufReader::new(file).read_to_end(&mut bytes).map_err(|e| {
-                Error::new(
-                    ruby.exception_runtime_error(),
-                    format!("Failed to read file {path:?}: {e}"),
-                )
-            })?;
-            let sheets = open_with_format(ruby, Cursor::new(bytes), Some(fmt))?;
-            return Ok(Self {
-                source: RefCell::new(WorkbookSource::Memory(sheets)),
-            });
+            let file = File::open(&path)
+                .map_err(|e| file_err(ruby, format!("Failed to open file {path:?}: {e}")))?;
+            let sheets = open_typed_rs(ruby, BufReader::new(file), &fmt)?;
+            return Ok(Self::from_source(WorkbookSource::File(sheets)));
         }
 
-        // Try extension-based open first; fall back to magic-byte inspection for extensionless Tempfiles.
+        // Try extension-based disk-backed open first; fall back to magic-byte inspection for extensionless Tempfiles.
         match open_workbook_auto(&path) {
-            Ok(sheets) => Ok(Self {
-                source: RefCell::new(WorkbookSource::File(sheets)),
-            }),
+            Ok(sheets) => Ok(Self::from_source(WorkbookSource::File(sheets))),
             Err(first_err) => {
                 if let Ok(mut file) = File::open(&path) {
-                    let mut bytes = Vec::new();
-                    if file.read_to_end(&mut bytes).is_ok() {
-                        if let Ok(sheets) = open_workbook_auto_from_rs(Cursor::new(bytes)) {
-                            return Ok(Self {
-                                source: RefCell::new(WorkbookSource::Memory(sheets)),
-                            });
+                    let mut magic = [0u8; 8];
+                    if file.read(&mut magic).is_ok() {
+                        // Detect ZIP-based (.xlsx/.xlsm/.xlsb/.ods) vs OLE2 (.xls) via magic bytes while staying disk-backed
+                        let guessed = if magic.starts_with(b"PK\x03\x04") {
+                            Some("xlsx")
+                        } else if magic.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+                            Some("xls")
+                        } else {
+                            None
+                        };
+                        if let Some(fmt) = guessed {
+                            if let Ok(f2) = File::open(&path) {
+                                if let Ok(sheets) = open_typed_rs(ruby, BufReader::new(f2), fmt) {
+                                    return Ok(Self::from_source(WorkbookSource::File(sheets)));
+                                }
+                            }
+                        }
+                        // Final fallback: calamine auto-detection from bytes (handles .xlsb / .ods ZIP containers)
+                        let mut bytes = Vec::new();
+                        if let Ok(mut f3) = File::open(&path) {
+                            if f3.read_to_end(&mut bytes).is_ok() {
+                                if let Ok(sheets) = open_workbook_auto_from_rs(Cursor::new(bytes)) {
+                                    return Ok(Self::from_source(WorkbookSource::Memory(sheets)));
+                                }
+                            }
                         }
                     }
                 }
-                Err(Error::new(
-                    ruby.exception_runtime_error(),
+                Err(file_err(
+                    ruby,
                     format!("Failed to open workbook {path:?}: {first_err}"),
                 ))
             }
@@ -300,18 +329,25 @@ impl NativeReader {
 
     fn open_bytes(ruby: &Ruby, bytes: RString, format: Option<String>) -> Result<Self, Error> {
         let data = unsafe { bytes.as_slice().to_vec() };
-        let sheets = open_with_format(ruby, Cursor::new(data), format)?;
-        Ok(Self {
-            source: RefCell::new(WorkbookSource::Memory(sheets)),
-        })
+        let sheets = match format {
+            Some(fmt) => open_typed_rs(ruby, Cursor::new(data), &fmt)?,
+            None => open_workbook_auto_from_rs(Cursor::new(data))
+                .map_err(|e| file_err(ruby, format!("Failed to open workbook from bytes: {e}")))?,
+        };
+        Ok(Self::from_source(WorkbookSource::Memory(sheets)))
     }
 
     fn sheet_names(&self) -> Vec<String> {
-        self.source.borrow().sheet_names()
+        self.cached_sheet_names.clone()
     }
 
     fn sheets_metadata(ruby: &Ruby, rb_self: &Self) -> Result<RArray, Error> {
-        let src = rb_self.source.borrow();
+        let src = rb_self.source.try_borrow().map_err(|_| {
+            oxcel_err(
+                ruby,
+                "reader is currently streaming; cannot call sheets_metadata re-entrantly",
+            )
+        })?;
         let meta = src.sheets_metadata();
         let out = ruby.ary_new_capa(meta.len());
         for s in meta {
@@ -337,34 +373,32 @@ impl NativeReader {
     }
 
     fn dimensions(ruby: &Ruby, rb_self: &Self, name: String) -> Result<(usize, usize), Error> {
-        let range = rb_self
-            .source
-            .borrow_mut()
+        let mut src = rb_self.source.try_borrow_mut().map_err(|_| {
+            oxcel_err(
+                ruby,
+                "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
+            )
+        })?;
+        let range = src
             .worksheet_range(&name)
-            .map_err(|e| {
-                Error::new(
-                    ruby.exception_runtime_error(),
-                    format!("Failed to read sheet {name:?}: {e}"),
-                )
-            })?;
+            .map_err(|e| oxcel_err(ruby, format!("Failed to read sheet {name:?}: {e}")))?;
         Ok((range.height(), range.width()))
     }
 
     fn merged_regions(ruby: &Ruby, rb_self: &Self, name: String) -> Result<RArray, Error> {
-        let mut src = rb_self.source.borrow_mut();
+        let mut src = rb_self.source.try_borrow_mut().map_err(|_| {
+            oxcel_err(
+                ruby,
+                "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
+            )
+        })?;
         let dims = match &mut *src {
-            WorkbookSource::File(Sheets::Xlsx(x)) => x.merge_cells_by_sheet_name(&name).map_err(|e| {
-                Error::new(
-                    ruby.exception_runtime_error(),
-                    format!("Failed to read merged cells in {name:?}: {e}"),
-                )
-            })?,
-            WorkbookSource::Memory(Sheets::Xlsx(x)) => x.merge_cells_by_sheet_name(&name).map_err(|e| {
-                Error::new(
-                    ruby.exception_runtime_error(),
-                    format!("Failed to read merged cells in {name:?}: {e}"),
-                )
-            })?,
+            WorkbookSource::File(Sheets::Xlsx(x)) => x
+                .merge_cells_by_sheet_name(&name)
+                .map_err(|e| oxcel_err(ruby, format!("Failed to read merged cells in {name:?}: {e}")))?,
+            WorkbookSource::Memory(Sheets::Xlsx(x)) => x
+                .merge_cells_by_sheet_name(&name)
+                .map_err(|e| oxcel_err(ruby, format!("Failed to read merged cells in {name:?}: {e}")))?,
             _ => Vec::new(),
         };
         let out = ruby.ary_new_capa(dims.len());
@@ -380,16 +414,15 @@ impl NativeReader {
     }
 
     fn formulas(ruby: &Ruby, rb_self: &Self, name: String) -> Result<RHash, Error> {
-        let range = rb_self
-            .source
-            .borrow_mut()
+        let mut src = rb_self.source.try_borrow_mut().map_err(|_| {
+            oxcel_err(
+                ruby,
+                "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
+            )
+        })?;
+        let range = src
             .worksheet_formula(&name)
-            .map_err(|e| {
-                Error::new(
-                    ruby.exception_runtime_error(),
-                    format!("Failed to read formulas in {name:?}: {e}"),
-                )
-            })?;
+            .map_err(|e| oxcel_err(ruby, format!("Failed to read formulas in {name:?}: {e}")))?;
         let (start_r, start_c) = range.start().unwrap_or((0, 0));
         let out = ruby.hash_new();
         for (r, c, formula) in range.used_cells() {
@@ -409,16 +442,15 @@ impl NativeReader {
         name: String,
         coerce_integers: bool,
     ) -> Result<RArray, Error> {
-        let range = rb_self
-            .source
-            .borrow_mut()
+        let mut src = rb_self.source.try_borrow_mut().map_err(|_| {
+            oxcel_err(
+                ruby,
+                "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
+            )
+        })?;
+        let range = src
             .worksheet_range(&name)
-            .map_err(|e| {
-                Error::new(
-                    ruby.exception_runtime_error(),
-                    format!("Failed to read sheet {name:?}: {e}"),
-                )
-            })?;
+            .map_err(|e| oxcel_err(ruby, format!("Failed to read sheet {name:?}: {e}")))?;
 
         let rows = ruby.ary_new_capa(range.height());
         for row in range.rows() {
@@ -445,9 +477,13 @@ impl NativeReader {
             ));
         }
 
-        let mut src = rb_self.source.borrow_mut();
+        let mut src = rb_self.source.try_borrow_mut().map_err(|_| {
+            oxcel_err(
+                ruby,
+                "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
+            )
+        })?;
 
-        // Fast true O(1) memory streaming path for .xlsx (both File and Memory)
         match &mut *src {
             WorkbookSource::File(Sheets::Xlsx(xlsx)) => {
                 stream_xlsx_rows(ruby, xlsx, &name, coerce_integers, skip_empty)?;
@@ -460,13 +496,9 @@ impl NativeReader {
             _ => {}
         }
 
-        // Fallback for .xls / .xlsb / .ods
-        let range = src.worksheet_range(&name).map_err(|e| {
-            Error::new(
-                ruby.exception_runtime_error(),
-                format!("Failed to read sheet {name:?}: {e}"),
-            )
-        })?;
+        let range = src
+            .worksheet_range(&name)
+            .map_err(|e| oxcel_err(ruby, format!("Failed to read sheet {name:?}: {e}")))?;
 
         for row in range.rows() {
             if skip_empty && row.iter().all(|c| matches!(c, Data::Empty)) {
@@ -497,10 +529,30 @@ struct NativeWriter {
 
 fn parse_color(ruby: &Ruby, hex: &str) -> Result<Color, Error> {
     let clean = hex.trim_start_matches('#');
-    let rgb = u32::from_str_radix(clean, 16).map_err(|_| {
+    let expanded: String;
+    let hex6 = match clean.len() {
+        6 => clean,
+        3 => {
+            let mut chars = clean.chars();
+            let (r, g, b) = (
+                chars.next().unwrap(),
+                chars.next().unwrap(),
+                chars.next().unwrap(),
+            );
+            expanded = format!("{r}{r}{g}{g}{b}{b}");
+            expanded.as_str()
+        }
+        _ => {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("invalid hex color: {hex:?} (expected 6-digit '#RRGGBB' or 3-digit '#RGB')"),
+            ));
+        }
+    };
+    let rgb = u32::from_str_radix(hex6, 16).map_err(|_| {
         Error::new(
             ruby.exception_arg_error(),
-            format!("invalid hex color: {hex:?} (expected e.g. '#1F4E78')"),
+            format!("invalid hex color: {hex:?} (expected 6-digit '#RRGGBB' or 3-digit '#RGB')"),
         )
     })?;
     Ok(Color::RGB(rgb))
@@ -673,217 +725,236 @@ fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
     Ok(fmt.unwrap())
 }
 
-fn write_cell_value(
-    ruby: &Ruby,
-    ws: &mut rust_xlsxwriter::Worksheet,
-    row: u32,
-    col: u16,
-    val: Value,
-    fmt: Option<&Format>,
-    default_date_fmt: &Format,
-    default_datetime_fmt: &Format,
-) -> Result<(), Error> {
-    if val.is_nil() {
-        if let Some(f) = fmt {
-            ws.write_blank(row, col, f)
-                .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        }
-        return Ok(());
-    }
+struct WriteCtx<'a> {
+    ruby: &'a Ruby,
+    ws: &'a mut rust_xlsxwriter::Worksheet,
+    formats: &'a [Format],
+    default_date_fmt: &'a Format,
+    default_datetime_fmt: &'a Format,
+}
 
-    if val.is_kind_of(ruby.class_true_class()) {
-        match fmt {
-            Some(f) => ws.write_boolean_with_format(row, col, true, f),
-            None => ws.write_boolean(row, col, true),
+impl<'a> WriteCtx<'a> {
+    fn write_cell(
+        &mut self,
+        row: u32,
+        col: u16,
+        val: Value,
+        fmt: Option<&Format>,
+    ) -> Result<(), Error> {
+        let ruby = self.ruby;
+        if val.is_nil() {
+            if let Some(f) = fmt {
+                self.ws
+                    .write_blank(row, col, f)
+                    .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            }
+            return Ok(());
         }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
 
-    if val.is_kind_of(ruby.class_false_class()) {
-        match fmt {
-            Some(f) => ws.write_boolean_with_format(row, col, false, f),
-            None => ws.write_boolean(row, col, false),
+        if val.is_kind_of(ruby.class_true_class()) {
+            match fmt {
+                Some(f) => self.ws.write_boolean_with_format(row, col, true, f),
+                None => self.ws.write_boolean(row, col, true),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
         }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
 
-    if let Some(int_val) = Integer::from_value(val) {
-        let num = match int_val.to_i64() {
-            Ok(i) => i as f64,
-            Err(_) => val.funcall("to_f", ())?,
-        };
-        match fmt {
-            Some(f) => ws.write_number_with_format(row, col, num, f),
-            None => ws.write_number(row, col, num),
+        if val.is_kind_of(ruby.class_false_class()) {
+            match fmt {
+                Some(f) => self.ws.write_boolean_with_format(row, col, false, f),
+                None => self.ws.write_boolean(row, col, false),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
         }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
 
-    if let Some(flt_val) = Float::from_value(val) {
-        let num = flt_val.to_f64();
-        match fmt {
-            Some(f) => ws.write_number_with_format(row, col, num, f),
-            None => ws.write_number(row, col, num),
+        if let Some(int_val) = Integer::from_value(val) {
+            let num = match int_val.to_i64() {
+                Ok(i) => i as f64,
+                Err(_) => val.funcall("to_f", ())?,
+            };
+            match fmt {
+                Some(f) => self.ws.write_number_with_format(row, col, num, f),
+                None => self.ws.write_number(row, col, num),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
         }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
 
-    if let Some(str_val) = RString::from_value(val) {
-        let s = unsafe { str_val.as_str()? };
-        match fmt {
-            Some(f) => ws.write_string_with_format(row, col, s, f),
-            None => ws.write_string(row, col, s),
+        if let Some(flt_val) = Float::from_value(val) {
+            let num = flt_val.to_f64();
+            match fmt {
+                Some(f) => self.ws.write_number_with_format(row, col, num, f),
+                None => self.ws.write_number(row, col, num),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
         }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
 
-    // Native Ruby Time
-    if val.is_kind_of(ruby.class_time()) {
-        let y: u16 = val.funcall("year", ())?;
-        let m: u8 = val.funcall("month", ())?;
-        let d: u8 = val.funcall("day", ())?;
-        let h: u16 = val.funcall("hour", ())?;
-        let min: u8 = val.funcall("min", ())?;
-        let sec: u8 = val.funcall("sec", ())?;
-        let dt = WriteDateTime::from_ymd(y, m, d)
-            .and_then(|dt| dt.and_hms(h, min, sec))
-            .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-        let use_fmt = fmt.unwrap_or(default_datetime_fmt);
-        ws.write_datetime_with_format(row, col, &dt, use_fmt)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
-
-    // Formula wrapper (Oxcel::Formula)
-    if val.respond_to("_oxcel_formula", false)? {
-        let formula: String = val.funcall("_oxcel_formula", ())?;
-        match fmt {
-            Some(f) => ws.write_formula_with_format(row, col, formula.as_str(), f),
-            None => ws.write_formula(row, col, formula.as_str()),
+        if let Some(str_val) = RString::from_value(val) {
+            // Fast path: UTF-8 string borrowed zero-copy; fallback: transcode Shift_JIS / EUC-JP etc. to UTF-8
+            if let Ok(s) = unsafe { str_val.as_str() } {
+                match fmt {
+                    Some(f) => self.ws.write_string_with_format(row, col, s, f),
+                    None => self.ws.write_string(row, col, s),
+                }
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            } else {
+                let utf8: String = val.funcall("encode", ("UTF-8",))?;
+                match fmt {
+                    Some(f) => self.ws.write_string_with_format(row, col, &utf8, f),
+                    None => self.ws.write_string(row, col, &utf8),
+                }
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            }
+            return Ok(());
         }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
 
-    // Hyperlink wrapper (Oxcel::Hyperlink)
-    if val.respond_to("_oxcel_url", false)? {
-        let url_str: String = val.funcall("_oxcel_url", ())?;
-        let text_opt: Option<String> = val.funcall("_oxcel_text", ())?;
-        let mut link = Url::new(&url_str);
-        if let Some(ref t) = text_opt {
-            link = link.set_text(t);
-        }
-        match fmt {
-            Some(f) => ws.write_url_with_format(row, col, link, f),
-            None => ws.write_url(row, col, link),
-        }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
-    }
-
-    // Ruby Date / DateTime
-    if val.respond_to("year", false)?
-        && val.respond_to("month", false)?
-        && val.respond_to("day", false)?
-    {
-        let y: u16 = val.funcall("year", ())?;
-        let m: u8 = val.funcall("month", ())?;
-        let d: u8 = val.funcall("day", ())?;
-        if val.respond_to("hour", false)?
-            && val.respond_to("min", false)?
-            && val.respond_to("sec", false)?
-        {
+        // Native Ruby Time
+        if val.is_kind_of(ruby.class_time()) {
+            let y: u16 = val.funcall("year", ())?;
+            let m: u8 = val.funcall("month", ())?;
+            let d: u8 = val.funcall("day", ())?;
             let h: u16 = val.funcall("hour", ())?;
             let min: u8 = val.funcall("min", ())?;
             let sec: u8 = val.funcall("sec", ())?;
             let dt = WriteDateTime::from_ymd(y, m, d)
                 .and_then(|dt| dt.and_hms(h, min, sec))
                 .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-            let use_fmt = fmt.unwrap_or(default_datetime_fmt);
-            ws.write_datetime_with_format(row, col, &dt, use_fmt)
-                .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        } else {
-            let dt = WriteDateTime::from_ymd(y, m, d)
-                .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-            let use_fmt = fmt.unwrap_or(default_date_fmt);
-            ws.write_datetime_with_format(row, col, &dt, use_fmt)
-                .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            let use_fmt = fmt.unwrap_or(self.default_datetime_fmt);
+            self.ws
+                .write_datetime_with_format(row, col, &dt, use_fmt)
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
         }
-        return Ok(());
-    }
 
-    // Fallback: BigDecimal / Numeric -> float, anything else -> to_s
-    if val.is_kind_of(ruby.class_numeric()) {
-        let num: f64 = val.funcall("to_f", ())?;
+        // Formula wrapper (Oxcel::Formula)
+        if val.respond_to("_oxcel_formula", false)? {
+            let formula: String = val.funcall("_oxcel_formula", ())?;
+            match fmt {
+                Some(f) => self.ws.write_formula_with_format(row, col, formula.as_str(), f),
+                None => self.ws.write_formula(row, col, formula.as_str()),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
+        }
+
+        // Hyperlink wrapper (Oxcel::Hyperlink)
+        if val.respond_to("_oxcel_url", false)? {
+            let url_str: String = val.funcall("_oxcel_url", ())?;
+            let text_opt: Option<String> = val.funcall("_oxcel_text", ())?;
+            let mut link = Url::new(&url_str);
+            if let Some(ref t) = text_opt {
+                link = link.set_text(t);
+            }
+            match fmt {
+                Some(f) => self.ws.write_url_with_format(row, col, link, f),
+                None => self.ws.write_url(row, col, link),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
+        }
+
+        // Ruby Date / DateTime / ActiveSupport::TimeWithZone
+        if val.respond_to("year", false)?
+            && val.respond_to("month", false)?
+            && val.respond_to("day", false)?
+        {
+            let y: u16 = val.funcall("year", ())?;
+            let m: u8 = val.funcall("month", ())?;
+            let d: u8 = val.funcall("day", ())?;
+            if val.respond_to("hour", false)?
+                && val.respond_to("min", false)?
+                && val.respond_to("sec", false)?
+            {
+                let h: u16 = val.funcall("hour", ())?;
+                let min: u8 = val.funcall("min", ())?;
+                let sec: u8 = val.funcall("sec", ())?;
+                let dt = WriteDateTime::from_ymd(y, m, d)
+                    .and_then(|dt| dt.and_hms(h, min, sec))
+                    .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+                let use_fmt = fmt.unwrap_or(self.default_datetime_fmt);
+                self.ws
+                    .write_datetime_with_format(row, col, &dt, use_fmt)
+                    .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            } else {
+                let dt = WriteDateTime::from_ymd(y, m, d)
+                    .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+                let use_fmt = fmt.unwrap_or(self.default_date_fmt);
+                self.ws
+                    .write_datetime_with_format(row, col, &dt, use_fmt)
+                    .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            }
+            return Ok(());
+        }
+
+        // Fallback: BigDecimal / Numeric -> float, anything else -> to_s
+        if val.is_kind_of(ruby.class_numeric()) {
+            let num: f64 = val.funcall("to_f", ())?;
+            match fmt {
+                Some(f) => self.ws.write_number_with_format(row, col, num, f),
+                None => self.ws.write_number(row, col, num),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
+        }
+
+        let s: String = val.funcall("to_s", ())?;
         match fmt {
-            Some(f) => ws.write_number_with_format(row, col, num, f),
-            None => ws.write_number(row, col, num),
+            Some(f) => self.ws.write_string_with_format(row, col, &s, f),
+            None => self.ws.write_string(row, col, &s),
         }
-        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-        return Ok(());
+        .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+        Ok(())
     }
 
-    let s: String = val.funcall("to_s", ())?;
-    match fmt {
-        Some(f) => ws.write_string_with_format(row, col, &s, f),
-        None => ws.write_string(row, col, &s),
-    }
-    .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
-    Ok(())
-}
+    fn write_row(
+        &mut self,
+        row_idx: u32,
+        values: RArray,
+        row_fmt: Option<&Format>,
+        col_fmt_ids: &[Option<usize>],
+    ) -> Result<(), Error> {
+        let ruby = self.ruby;
+        for (col_idx, raw_val) in values.into_iter().enumerate() {
+            if col_idx > EXCEL_MAX_COL {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    format!("column index {col_idx} exceeds Excel maximum ({EXCEL_MAX_COL})"),
+                ));
+            }
+            let col = col_idx as u16;
+            let mut val = raw_val;
+            let mut cell_fmt = row_fmt;
 
-fn write_single_row_inner(
-    ruby: &Ruby,
-    ws: &mut rust_xlsxwriter::Worksheet,
-    formats: &[Format],
-    default_date_format: &Format,
-    default_datetime_format: &Format,
-    row_idx: u32,
-    values: RArray,
-    row_fmt: Option<&Format>,
-    col_fmt_ids: &[Option<usize>],
-) -> Result<(), Error> {
-    for (col_idx, raw_val) in values.into_iter().enumerate() {
-        let mut val = raw_val;
-        let mut cell_fmt = row_fmt;
-
-        if let Some(Some(id)) = col_fmt_ids.get(col_idx) {
-            cell_fmt = Some(formats.get(*id).ok_or_else(|| {
-                Error::new(ruby.exception_arg_error(), format!("invalid format_id: {id}"))
-            })?);
-        }
-
-        if val.respond_to("_oxcel_cell_value", false)? {
-            let inner_val: Value = val.funcall("_oxcel_cell_value", ())?;
-            let inner_fmt_id: Option<usize> = val.funcall("_oxcel_cell_style_id", ())?;
-            val = inner_val;
-            if let Some(id) = inner_fmt_id {
-                cell_fmt = Some(formats.get(id).ok_or_else(|| {
+            if let Some(Some(id)) = col_fmt_ids.get(col_idx) {
+                cell_fmt = Some(self.formats.get(*id).ok_or_else(|| {
                     Error::new(ruby.exception_arg_error(), format!("invalid format_id: {id}"))
                 })?);
             }
-        }
 
-        write_cell_value(
-            ruby,
-            ws,
-            row_idx,
-            col_idx as u16,
-            val,
-            cell_fmt,
-            default_date_format,
-            default_datetime_format,
-        )?;
+            if val.respond_to("_oxcel_cell_value", false)? {
+                let inner_val: Value = val.funcall("_oxcel_cell_value", ())?;
+                let inner_fmt_id: Option<usize> = val.funcall("_oxcel_cell_style_id", ())?;
+                val = inner_val;
+                if let Some(id) = inner_fmt_id {
+                    cell_fmt = Some(self.formats.get(id).ok_or_else(|| {
+                        Error::new(ruby.exception_arg_error(), format!("invalid format_id: {id}"))
+                    })?);
+                }
+            }
+
+            self.write_cell(row_idx, col, val, cell_fmt)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
-fn extract_col_fmt_ids(ruby: &Ruby, col_format_ids: Option<RArray>) -> Result<Vec<Option<usize>>, Error> {
+fn extract_col_fmt_ids(
+    ruby: &Ruby,
+    col_format_ids: Option<RArray>,
+) -> Result<Vec<Option<usize>>, Error> {
     let mut out = Vec::new();
     if let Some(arr) = col_format_ids {
         out.reserve(arr.len());
@@ -892,7 +963,10 @@ fn extract_col_fmt_ids(ruby: &Ruby, col_format_ids: Option<RArray>) -> Result<Ve
                 out.push(None);
             } else {
                 let id: usize = magnus::TryConvert::try_convert(item).map_err(|_| {
-                    Error::new(ruby.exception_type_error(), "column format_id must be Integer or nil")
+                    Error::new(
+                        ruby.exception_type_error(),
+                        "column format_id must be Integer or nil",
+                    )
                 })?;
                 out.push(Some(id));
             }
@@ -914,9 +988,15 @@ impl NativeWriter {
         }
     }
 
+    fn borrow_state_mut(&self, ruby: &Ruby) -> Result<std::cell::RefMut<'_, WriterState>, Error> {
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| oxcel_err(ruby, "workbook is currently busy (re-entrant call)"))
+    }
+
     fn add_format(ruby: &Ruby, rb_self: &Self, opts: RHash) -> Result<usize, Error> {
         let fmt = build_format(ruby, opts)?;
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let id = st.formats.len();
         st.formats.push(fmt);
         Ok(id)
@@ -928,15 +1008,15 @@ impl NativeWriter {
         name: String,
         constant_memory: bool,
     ) -> Result<usize, Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let idx = wb.worksheets().len();
         let ws = if constant_memory {
             wb.add_worksheet_with_constant_memory()
-                .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?
         } else {
             wb.add_worksheet()
         };
@@ -955,7 +1035,7 @@ impl NativeWriter {
         col_format_ids: Option<RArray>,
     ) -> Result<(), Error> {
         let col_ids = extract_col_fmt_ids(ruby, col_format_ids)?;
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let WriterState {
             workbook,
             formats,
@@ -965,7 +1045,7 @@ impl NativeWriter {
         } = &mut *st;
         let wb = workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let row_fmt = match format_id {
             Some(id) => Some(formats.get(id).ok_or_else(|| {
                 Error::new(ruby.exception_arg_error(), format!("invalid format_id: {id}"))
@@ -976,17 +1056,14 @@ impl NativeWriter {
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
 
-        write_single_row_inner(
+        let mut ctx = WriteCtx {
             ruby,
             ws,
             formats,
-            default_date_format,
-            default_datetime_format,
-            row_idx,
-            values,
-            row_fmt,
-            &col_ids,
-        )
+            default_date_fmt: default_date_format,
+            default_datetime_fmt: default_datetime_format,
+        };
+        ctx.write_row(row_idx, values, row_fmt, &col_ids)
     }
 
     fn write_rows(
@@ -999,7 +1076,7 @@ impl NativeWriter {
         col_format_ids: Option<RArray>,
     ) -> Result<usize, Error> {
         let col_ids = extract_col_fmt_ids(ruby, col_format_ids)?;
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let WriterState {
             workbook,
             formats,
@@ -1009,7 +1086,7 @@ impl NativeWriter {
         } = &mut *st;
         let wb = workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let row_fmt = match format_id {
             Some(id) => Some(formats.get(id).ok_or_else(|| {
                 Error::new(ruby.exception_arg_error(), format!("invalid format_id: {id}"))
@@ -1020,22 +1097,19 @@ impl NativeWriter {
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
 
+        let mut ctx = WriteCtx {
+            ruby,
+            ws,
+            formats,
+            default_date_fmt: default_date_format,
+            default_datetime_fmt: default_datetime_format,
+        };
         let mut count = 0usize;
         for row_val in rows.into_iter() {
             let row_arr = RArray::from_value(row_val).ok_or_else(|| {
                 Error::new(ruby.exception_type_error(), "each row must be an Array")
             })?;
-            write_single_row_inner(
-                ruby,
-                ws,
-                formats,
-                default_date_format,
-                default_datetime_format,
-                start_row + count as u32,
-                row_arr,
-                row_fmt,
-                &col_ids,
-            )?;
+            ctx.write_row(start_row + count as u32, row_arr, row_fmt, &col_ids)?;
             count += 1;
         }
         Ok(count)
@@ -1050,7 +1124,13 @@ impl NativeWriter {
         val: Value,
         format_id: Option<usize>,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        if col_idx as usize > EXCEL_MAX_COL {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("column index {col_idx} exceeds Excel maximum ({EXCEL_MAX_COL})"),
+            ));
+        }
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let WriterState {
             workbook,
             formats,
@@ -1060,7 +1140,7 @@ impl NativeWriter {
         } = &mut *st;
         let wb = workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let fmt = match format_id {
             Some(id) => Some(formats.get(id).ok_or_else(|| {
                 Error::new(ruby.exception_arg_error(), format!("invalid format_id: {id}"))
@@ -1070,18 +1150,18 @@ impl NativeWriter {
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-        write_cell_value(
+
+        let mut ctx = WriteCtx {
             ruby,
             ws,
-            row_idx,
-            col_idx,
-            val,
-            fmt,
-            default_date_format,
-            default_datetime_format,
-        )
+            formats,
+            default_date_fmt: default_date_format,
+            default_datetime_fmt: default_datetime_format,
+        };
+        ctx.write_cell(row_idx, col_idx, val, fmt)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn merge_range(
         ruby: &Ruby,
         rb_self: &Self,
@@ -1093,7 +1173,7 @@ impl NativeWriter {
         text: String,
         format_id: Option<usize>,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let WriterState {
             workbook,
             formats,
@@ -1102,7 +1182,7 @@ impl NativeWriter {
         } = &mut *st;
         let wb = workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let fmt = match format_id {
             Some(id) => formats.get(id).ok_or_else(|| {
                 Error::new(ruby.exception_arg_error(), format!("invalid format_id: {id}"))
@@ -1113,7 +1193,7 @@ impl NativeWriter {
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         ws.merge_range(first_row, first_col, last_row, last_col, &text, fmt)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
@@ -1126,16 +1206,16 @@ impl NativeWriter {
         last_row: u32,
         last_col: u16,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         ws.autofilter(first_row, first_col, last_row, last_col)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
@@ -1146,16 +1226,16 @@ impl NativeWriter {
         col: u16,
         width: f64,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         ws.set_column_width(col, width)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
@@ -1166,16 +1246,16 @@ impl NativeWriter {
         row: u32,
         height: f64,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         ws.set_row_height(row, height)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
@@ -1186,25 +1266,25 @@ impl NativeWriter {
         row: u32,
         col: u16,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         ws.set_freeze_panes(row, col)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
     fn autofit(ruby: &Ruby, rb_self: &Self, sheet_idx: usize) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
@@ -1219,11 +1299,11 @@ impl NativeWriter {
         hex: String,
     ) -> Result<(), Error> {
         let color = parse_color(ruby, &hex)?;
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
@@ -1237,11 +1317,11 @@ impl NativeWriter {
         sheet_idx: usize,
         enable: bool,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
@@ -1255,11 +1335,11 @@ impl NativeWriter {
         sheet_idx: usize,
         password: Option<String>,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
@@ -1282,20 +1362,21 @@ impl NativeWriter {
         col: u16,
         text: String,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         let note = Note::new(&text);
         ws.insert_note(row, col, &note)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_dropdown(
         ruby: &Ruby,
         rb_self: &Self,
@@ -1327,16 +1408,16 @@ impl NativeWriter {
                 .set_error_message(e)
                 .map_err(|err| Error::new(ruby.exception_arg_error(), err.to_string()))?;
         }
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         ws.add_data_validation(first_row, first_col, last_row, last_col, &dv)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
@@ -1346,11 +1427,11 @@ impl NativeWriter {
         sheet_idx: usize,
         opts: RHash,
     ) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let wb = st
             .workbook
             .as_mut()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already closed"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
@@ -1402,7 +1483,10 @@ impl NativeWriter {
                 }
                 "fit_to_pages" => {
                     let arr = RArray::from_value(v).ok_or_else(|| {
-                        Error::new(ruby.exception_type_error(), "fit_to_pages expects [width, height]")
+                        Error::new(
+                            ruby.exception_type_error(),
+                            "fit_to_pages expects [width, height]",
+                        )
                     })?;
                     let w: u16 = arr.entry(0)?;
                     let h: u16 = arr.entry(1)?;
@@ -1410,7 +1494,10 @@ impl NativeWriter {
                 }
                 "repeat_rows" => {
                     let arr = RArray::from_value(v).ok_or_else(|| {
-                        Error::new(ruby.exception_type_error(), "repeat_rows expects [first, last]")
+                        Error::new(
+                            ruby.exception_type_error(),
+                            "repeat_rows expects [first, last]",
+                        )
                     })?;
                     let first: u32 = arr.entry(0)?;
                     let last: u32 = arr.entry(1)?;
@@ -1442,25 +1529,25 @@ impl NativeWriter {
     }
 
     fn save(ruby: &Ruby, rb_self: &Self, path: String) -> Result<(), Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let mut wb = st
             .workbook
             .take()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already saved"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already saved"))?;
         wb.save(&path)
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| file_err(ruby, e.to_string()))?;
         Ok(())
     }
 
     fn to_bytes(ruby: &Ruby, rb_self: &Self) -> Result<RString, Error> {
-        let mut st = rb_self.state.borrow_mut();
+        let mut st = rb_self.borrow_state_mut(ruby)?;
         let mut wb = st
             .workbook
             .take()
-            .ok_or_else(|| Error::new(ruby.exception_runtime_error(), "workbook already saved"))?;
+            .ok_or_else(|| closed_err(ruby, "workbook already saved"))?;
         let buf = wb
             .save_to_buffer()
-            .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(ruby.str_from_slice(&buf))
     }
 }
@@ -1468,6 +1555,10 @@ impl NativeWriter {
 #[magnus::init]
 fn init(ruby: &Ruby) -> Result<(), Error> {
     let module = ruby.define_module("Oxcel")?;
+
+    let err_cls = module.define_error("Error", ruby.exception_standard_error())?;
+    module.define_error("FileError", err_cls)?;
+    module.define_error("ClosedWorkbookError", err_cls)?;
 
     let reader_cls = module.define_class("NativeReader", ruby.class_object())?;
     reader_cls.define_singleton_method("open", function!(NativeReader::open, 2))?;

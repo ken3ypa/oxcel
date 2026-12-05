@@ -40,7 +40,7 @@ module Oxcel
                   end
                 end
 
-        send_data(bytes, type: MIME_TYPE, disposition: "attachment; filename=\"#{name}\"")
+        send_data(bytes, filename: name, type: MIME_TYPE, disposition: "attachment")
       end
     end
 
