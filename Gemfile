@@ -6,7 +6,7 @@ gemspec
 
 gem "rake", "~> 13.0"
 gem "rake-compiler", "~> 1.3"
-gem "minitest", "~> 5.25"
+gem "minitest", "~> 6.1"
 gem "bigdecimal"
 
 group :benchmark do
