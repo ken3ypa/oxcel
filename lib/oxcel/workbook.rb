@@ -15,7 +15,6 @@ module Oxcel
       @native = NativeWriter.new(date_fmt, datetime_fmt, escape)
       @native.set_workbook_id(object_id)
       @constant_memory = constant_memory.nil? ? !!cfg.constant_memory : !!constant_memory
-      @escape_formulas = escape
       @styles = {}
       @sheet_names = []
     end

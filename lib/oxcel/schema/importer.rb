@@ -12,11 +12,15 @@ module Oxcel
       end
 
       def import(path_or_io, sheet: nil, format: nil, password: nil, max_errors: 100)
+        unless max_errors.nil? || (max_errors.is_a?(Integer) && max_errors >= 0)
+          raise ArgumentError, "max_errors must be an Integer >= 0 or nil, got #{max_errors.inspect}"
+        end
+
         rows = []
         errors = []
         total_rows = 0
         truncated = false
-        limit = max_errors && max_errors > 0 ? max_errors : nil
+        limit = max_errors
 
         stream(path_or_io, sheet: sheet, format: format, password: password) do |record, row_errors, _line, is_header_error|
           total_rows += 1 unless is_header_error
@@ -75,6 +79,25 @@ module Oxcel
               )
             end
             yield({}, missing_errors, err_line, true)
+            return
+          end
+
+          if !@columns.empty? && col_map.empty?
+            err_line = header_line || (@config.header_row.is_a?(Integer) ? @config.header_row : 1)
+            yield(
+              {},
+              [
+                Issue.new(
+                  row: err_line - 1,
+                  col: -1,
+                  column: @columns.first.name,
+                  value: nil,
+                  message: "no matching headers found for schema columns"
+                )
+              ],
+              err_line,
+              true
+            )
             return
           end
 
@@ -169,7 +192,20 @@ module Oxcel
               )
               next
             end
-            coerced = col.default.respond_to?(:call) ? col.default.call : col.default
+            default_val = col.default.respond_to?(:call) ? col.default.call : col.default
+            unless default_val.nil?
+              coerced, default_err = Coercer.coerce_value(default_val, col)
+              if default_err
+                row_errors << Issue.new(
+                  row: row_idx,
+                  col: col_idx || -1,
+                  column: col.name,
+                  value: default_val,
+                  message: default_err
+                )
+                next
+              end
+            end
             if coerced.is_a?(String) || coerced.is_a?(Array) || coerced.is_a?(Hash)
               coerced = coerced.dup
             end

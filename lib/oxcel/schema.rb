@@ -12,6 +12,8 @@ module Oxcel
   # - Streams and validates uploaded spreadsheets with type coercion and A1 cell error reporting
   module Schema
     MAX_SHEET_NAME_LENGTH = 31
+    MAX_ALLOWED_VALUES = 10_000
+    private_constant :MAX_ALLOWED_VALUES
     SUPPORTED_TYPES = Coercer::SUPPORTED_TYPES
     AUTO_HEADER_SCAN_LIMIT = HeaderMatcher::AUTO_HEADER_SCAN_LIMIT
     TRUE_STRINGS = Coercer::TRUE_STRINGS
@@ -99,8 +101,8 @@ module Oxcel
       def header_row(row = nil)
         return _oxcel_schema_config.header_row if row.nil?
 
-        unless row == :auto || (row.is_a?(Integer) && row >= 1)
-          raise ArgumentError, "header_row must be :auto or an Integer >= 1"
+        unless row == :auto || (row.is_a?(Integer) && row >= 1 && row <= A1::MAX_ROWS)
+          raise ArgumentError, "header_row must be :auto or an Integer between 1 and #{A1::MAX_ROWS}"
         end
 
         _oxcel_schema_config.header_row = row
@@ -158,9 +160,7 @@ module Oxcel
         end
 
         allowed = binding.local_variable_get(:in)
-        if allowed.is_a?(Range) && (allowed.begin.is_a?(Float) || allowed.end.is_a?(Float))
-          raise ArgumentError, "in: constraint does not support continuous Float Range; use min:/max: instead"
-        end
+        allowed_values = normalize_allowed_values(allowed)
         if (min || max) && col_type == :boolean
           raise ArgumentError, "min/max constraints are not supported for :boolean columns"
         end
@@ -172,7 +172,7 @@ module Oxcel
           aliases: Array(aliases).map(&:to_s),
           type: col_type,
           required: !!required,
-          allowed_values: allowed&.map { |val| Coercer.stringify_value(val) },
+          allowed_values: allowed_values,
           pattern: pattern,
           min: min,
           max: max,
@@ -256,6 +256,39 @@ module Oxcel
       end
 
       private
+
+      def normalize_allowed_values(allowed)
+        return nil if allowed.nil?
+
+        unless allowed.is_a?(Enumerable)
+          raise ArgumentError, "in: constraint must be an Enumerable, got #{allowed.class}"
+        end
+
+        if allowed.is_a?(Range)
+          if allowed.begin.nil? || allowed.end.nil?
+            raise ArgumentError, "in: constraint does not support endless or beginless Range; use min:/max: instead"
+          end
+          if allowed.begin.is_a?(Float) || allowed.end.is_a?(Float) ||
+             allowed.begin.is_a?(BigDecimal) || allowed.end.is_a?(BigDecimal) ||
+             allowed.begin.is_a?(Rational) || allowed.end.is_a?(Rational)
+            raise ArgumentError, "in: constraint does not support continuous Range; use min:/max: instead"
+          end
+
+          size = allowed.size
+          if size.is_a?(Numeric) && size > MAX_ALLOWED_VALUES
+            raise ArgumentError, "in: constraint exceeds maximum of #{MAX_ALLOWED_VALUES} allowed values; use min:/max: instead"
+          end
+        end
+
+        values = []
+        allowed.each do |val|
+          if values.size >= MAX_ALLOWED_VALUES
+            raise ArgumentError, "in: constraint exceeds maximum of #{MAX_ALLOWED_VALUES} allowed values; use min:/max: instead"
+          end
+          values << Coercer.stringify_value(val)
+        end
+        values
+      end
 
       def default_sheet_name
         raw = name ? name.split("::").last : "Sheet1"

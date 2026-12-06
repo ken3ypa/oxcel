@@ -360,8 +360,13 @@ module Oxcel
         (relation.respond_to?(:group_values) && !Array(relation.group_values).empty?)
     end
 
+    def model_has_no_primary_key?(records)
+      model_class = records.respond_to?(:model) ? records.model : records
+      model_class.respond_to?(:primary_key) && model_class.primary_key.nil?
+    end
+
     def batch_stream_enumerable(records)
-      if records.respond_to?(:find_each) && !relation_has_custom_order_or_bounds?(records)
+      if records.respond_to?(:find_each) && !relation_has_custom_order_or_bounds?(records) && !model_has_no_primary_key?(records)
         Enumerator.new do |yielder|
           records.find_each(batch_size: Sheet::BATCH_SIZE) { |rec| yielder << rec }
         end
@@ -375,10 +380,13 @@ module Oxcel
       return false if columns.any? { |col| !col.extractor.nil? }
       return false unless @records.respond_to?(:in_batches) && @records.respond_to?(:pluck)
       return false if relation_has_custom_order_or_bounds?(@records)
+      return false if model_has_no_primary_key?(@records)
       return false if @records.respond_to?(:distinct_value) && @records.distinct_value
       return false if @records.respond_to?(:joins_values) && !Array(@records.joins_values).empty?
       return false if @records.respond_to?(:left_outer_joins_values) && !Array(@records.left_outer_joins_values).empty?
       return false if @records.respond_to?(:eager_load_values) && !Array(@records.eager_load_values).empty?
+      return false if @records.respond_to?(:includes_values) && !Array(@records.includes_values).empty?
+      return false if @records.respond_to?(:references_values) && !Array(@records.references_values).empty?
 
       model_class = @records.respond_to?(:model) ? @records.model : @records
       if model_class.respond_to?(:column_names)
@@ -435,6 +443,8 @@ module Oxcel
 
     def evaluate_condition(cond)
       fn = Callable.to_callable(cond)
+      return !!fn.call(@params) if Callable.c_varargs_callable?(fn)
+
       params_spec = fn.parameters
       kwargs = Callable.filter_kwargs(params_spec, @params)
       pos_count, has_rest = Callable.positional_signature(params_spec)

@@ -9,7 +9,7 @@ module Oxcel
     end
 
     def c_varargs_callable?(fn)
-      fn.arity == -1 && fn.source_location.nil?
+      fn.source_location.nil? && fn.arity < 0
     end
 
     def positional_signature(params_spec)
@@ -21,8 +21,15 @@ module Oxcel
     def filter_kwargs(params_spec, raw_params)
       return nil unless params_spec.any? { |type, _| %i[key keyreq keyrest].include?(type) }
 
-      sym_params = (raw_params || {}).each_with_object({}) do |(key, value), acc|
-        acc[key.to_sym] = value if key.is_a?(Symbol) || key.is_a?(String)
+      sym_params = {}
+      if raw_params.respond_to?(:each_pair)
+        raw_params.each_pair do |key, value|
+          sym_params[key.to_sym] = value if key.is_a?(Symbol) || key.is_a?(String)
+        end
+      elsif raw_params.respond_to?(:each)
+        raw_params.each do |key, value|
+          sym_params[key.to_sym] = value if key.is_a?(Symbol) || key.is_a?(String)
+        end
       end
       return sym_params if params_spec.any? { |type, _| type == :keyrest }
 

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../oxcel"
+
 module Oxcel
   # Streaming O(1)-memory workbook diff engine for verifying migrations and regressions.
   module Diff
@@ -73,6 +75,8 @@ module Oxcel
         formula_differences: [],
         merged_differences: {},
         truncated: false,
+        cell_truncated: nil,
+        formula_truncated: nil,
         sheets_matched: nil,
         compared_sheets: nil,
         missing_sheets: nil,
@@ -84,6 +88,8 @@ module Oxcel
         @formula_differences = formula_differences
         @merged_differences = merged_differences
         @truncated = !!truncated
+        @cell_truncated = cell_truncated.nil? ? @truncated : !!cell_truncated
+        @formula_truncated = formula_truncated.nil? ? (@truncated && @differences.empty?) : !!formula_truncated
         @sheets_matched = sheets_matched.nil? ? (left_sheets == right_sheets) : !!sheets_matched
         @compared_sheets = compared_sheets || left_sheets
         @missing_sheets = missing_sheets || []
@@ -125,11 +131,11 @@ module Oxcel
           parts << "sheet types differ: #{@sheet_type_mismatches.inspect}"
         end
         unless @differences.empty?
-          suffix = @truncated ? "+ (truncated)" : ""
+          suffix = @cell_truncated ? "+ (truncated)" : ""
           parts << "#{@differences.size}#{suffix} cell difference(s)"
         end
         unless @formula_differences.empty?
-          suffix = @truncated && @differences.empty? ? "+ (truncated)" : ""
+          suffix = @formula_truncated ? "+ (truncated)" : ""
           parts << "#{@formula_differences.size}#{suffix} formula difference(s)"
         end
         unless @merged_differences.empty?
@@ -244,6 +250,8 @@ module Oxcel
           formula_differences: formula_differences,
           merged_differences: merged_differences,
           truncated: cell_truncated || formula_truncated,
+          cell_truncated: cell_truncated,
+          formula_truncated: formula_truncated,
           sheets_matched: sheets_matched,
           compared_sheets: common_sheets,
           missing_sheets: missing_sheets,
@@ -278,7 +286,7 @@ module Oxcel
 
       begin
         left_reader = left_owned ? Reader.new(left, format: format_left) : left
-        if left_owned && right_owned && left.equal?(right) && format_left == format_right
+        if left_owned && right_owned && left.equal?(right) && format_left&.to_s == format_right&.to_s
           right_reader = left_reader
           right_owned = false
         else

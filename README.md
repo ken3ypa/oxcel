@@ -109,15 +109,15 @@ class OrderExporter
   end
 end
 
-OrderExporter.new(Order.order(:id), params: { admin: true }).save("orders.xlsx")
-bytes = OrderExporter.new(Order.order(:id)).to_bytes
+OrderExporter.new(Order.all, params: { admin: true }).save("orders.xlsx")
+bytes = OrderExporter.new(Order.all).to_bytes
 ```
 
-Custom blocks (`column(:customer) { |order| order.customer.name }`) fall back automatically to batched streaming (`Order.find_each`). Multiple resources can share one workbook via `write_to`:
+Custom blocks (`column(:customer) { |order| order.customer.name }`) fall back automatically to batched streaming (`Order.find_each`, unless the relation has a custom `order`/`limit`/`offset`/`group` or no primary key). Multiple exporters can share one workbook via `write_to`:
 
 ```ruby
 Oxcel.write("monthly_report.xlsx", constant_memory: true, escape_formulas: true) do |workbook|
-  OrderExporter.new(Order.order(:id)).write_to(workbook)
+  OrderExporter.new(Order.all).write_to(workbook)
   SummaryExporter.new(summaries).write_to(workbook)
 end
 ```

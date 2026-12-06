@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "../oxcel"
+require_relative "../../oxcel"
 
 module Oxcel
   module Compat
@@ -145,8 +145,8 @@ module Oxcel
           end
         end
 
-        def parse(options = {})
-          opts = options.dup
+        def parse(options = {}, **kwargs)
+          opts = kwargs.empty? ? options.dup : options.merge(kwargs)
           clean = !!(opts.key?(:clean) ? opts.delete(:clean) : opts.delete("clean"))
           headers_opt = opts.key?(:headers) ? opts.delete(:headers) : opts.delete("headers")
           allow_missing = !!(opts.key?(:allow_missing_headers) ? opts.delete(:allow_missing_headers) : opts.delete("allow_missing_headers"))
@@ -202,7 +202,7 @@ module Oxcel
         def parse_with_explicit_headers(headers_opt, clean:)
           header_names = headers_opt.map { |h| h.nil? ? "" : h.to_s }
           result = []
-          @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged) do |raw_row|
+          @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged, preserve_leading_empty: true) do |raw_row|
             row = clean ? clean_row(raw_row) : raw_row
             hash = {}
             header_names.each_with_index { |key, idx| hash[key] = row[idx] }
@@ -385,8 +385,8 @@ module Oxcel
           current_sheet.each_row_streaming(offset: offset, max_rows: max_rows, pad_cells: pad_cells, &block)
         end
 
-        def parse(options = {})
-          current_sheet.parse(options)
+        def parse(options = {}, **kwargs)
+          current_sheet.parse(options, **kwargs)
         end
 
         def each(headers = nil, &block)
@@ -412,7 +412,8 @@ module Oxcel
       module Spreadsheet
         module_function
 
-        def open(path_or_io, options = {})
+        def open(path_or_io, options = {}, **kwargs)
+          options = kwargs.empty? ? options : options.merge(kwargs)
           ext = options[:extension] || options["extension"]
           password = options[:password] || options["password"]
           expand_merged = options[:expand_merged] || options["expand_merged"] || false

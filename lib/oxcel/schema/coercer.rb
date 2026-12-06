@@ -161,7 +161,16 @@ module Oxcel
 
       def coerce_decimal(val, col)
         if val.is_a?(Numeric)
-          dec = BigDecimal(val.to_s)
+          return [nil, "must be a decimal number"] if val.is_a?(Complex)
+          return [nil, "must be a decimal number"] if (val.is_a?(Float) || val.is_a?(BigDecimal)) && !val.finite?
+
+          dec = if val.is_a?(BigDecimal)
+                  val
+                elsif val.is_a?(Rational)
+                  BigDecimal(val, Float::DIG)
+                else
+                  BigDecimal(val.to_s)
+                end
           return dec.finite? ? [dec, nil] : [nil, "must be a decimal number"]
         end
 
@@ -227,6 +236,14 @@ module Oxcel
         return nil if /\A[+-]?\d+\z/.match?(str) && !/\A\d{8}\z/.match?(str)
         return nil unless anchored_date_or_datetime?(str)
 
+        if /\s+(?:AM|PM)\z/i.match?(str)
+          hour_match = str.match(/\s(\d{1,2}):\d{2}/)
+          if hour_match
+            meridiem_hour = hour_match[1].to_i
+            return nil unless meridiem_hour >= 1 && meridiem_hour <= 12
+          end
+        end
+
         parsed = Date._parse(str)
         unless parsed[:year] && parsed[:mon] && parsed[:mday] &&
                Date.valid_date?(parsed[:year], parsed[:mon], parsed[:mday])
@@ -251,11 +268,11 @@ module Oxcel
       private_class_method :parse_date_components
 
       def anchored_date_or_datetime?(str)
-        /\A\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:Z|[+-]\d{2}:?\d{2}|UTC|GMT))?)?\z/i.match?(str) ||
+        /\A\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d|UTC|GMT))?)?\z/i.match?(str) ||
           /\A\d{8}\z/.match?(str) ||
-          /\A\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM|Z|[+-]\d{2}:?\d{2}|UTC|GMT))?)?\z/i.match?(str) ||
-          /\A(?:\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM|Z|[+-]\d{2}:?\d{2}|UTC|GMT))?)?\z/i.match?(str) ||
-          /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:Z|[+-]\d{4}|UTC|GMT))?)?\z/i.match?(str)
+          /\A\d{1,2}[-\/]\d{1,2}[-\/]\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM|Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d|UTC|GMT))?)?\z/i.match?(str) ||
+          /\A(?:\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM|Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d|UTC|GMT))?)?\z/i.match?(str) ||
+          /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:Z|[+-](?:[01]\d|2[0-3])[0-5]\d|UTC|GMT))?)?\z/i.match?(str)
       end
       private_class_method :anchored_date_or_datetime?
 

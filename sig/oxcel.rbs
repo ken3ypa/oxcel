@@ -15,6 +15,10 @@ module Oxcel
     def read: () -> String
   end
 
+  interface _Callable
+    def call: (*untyped) -> untyped
+  end
+
   class Error < StandardError
   end
 
@@ -288,6 +292,8 @@ module Oxcel
         ?formula_differences: Array[CellDiff],
         ?merged_differences: Hash[String, Hash[Symbol, Array[[Integer, Integer, Integer, Integer]]]],
         ?truncated: bool,
+        ?cell_truncated: bool?,
+        ?formula_truncated: bool?,
         ?sheets_matched: bool?,
         ?compared_sheets: Array[String]?,
         ?missing_sheets: Array[String]?,
@@ -415,7 +421,7 @@ module Oxcel
         ?aliases: untyped,
         ?type: Symbol | String,
         ?required: bool,
-        ?in: Array[untyped]?,
+        ?in: Enumerable[untyped]?,
         ?pattern: Regexp?,
         ?min: untyped,
         ?max: untyped,
@@ -427,13 +433,13 @@ module Oxcel
         ?width: Numeric?,
         ?num_format: String?,
         ?note: String?,
-        ?validate: Proc?
+        ?validate: _Callable?
       ) -> Column
       def write_template: (String | _ToPath path, ?sample_rows: Array[untyped], ?dropdown_rows: Integer?) -> (String | _ToPath)
       def template_bytes: (?sample_rows: Array[untyped], ?dropdown_rows: Integer?) -> String
       def import: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_errors: Integer?) -> Result
-      def each_valid_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: Proc?) { (Hash[Symbol, untyped], Integer) -> void } -> nil
-                        | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: Proc?) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
+      def each_valid_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?) { (Hash[Symbol, untyped], Integer) -> void } -> nil
+                        | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
     end
   end
 
@@ -500,7 +506,7 @@ module Oxcel
         def cell: (Integer row_number, Integer | String | Symbol col) -> cell_value
         def each_row_streaming: (?offset: Integer, ?max_rows: Integer?, ?pad_cells: bool) { (Array[Cell]) -> void } -> nil
                               | (?offset: Integer, ?max_rows: Integer?, ?pad_cells: bool) -> Enumerator[Array[Cell], nil]
-        def parse: (?Hash[untyped, untyped] options) -> Array[untyped]
+        def parse: (?Hash[untyped, untyped] options, **untyped kwargs) -> Array[untyped]
         def each: (?Hash[untyped, untyped]? headers) { (untyped) -> void } -> nil
                 | (?Hash[untyped, untyped]? headers) -> Enumerator[untyped, nil]
       end
@@ -520,15 +526,15 @@ module Oxcel
         def cell: (Integer row_number, Integer | String | Symbol col) -> cell_value
         def each_row_streaming: (?offset: Integer, ?max_rows: Integer?, ?pad_cells: bool) { (Array[Cell]) -> void } -> nil
                               | (?offset: Integer, ?max_rows: Integer?, ?pad_cells: bool) -> Enumerator[Array[Cell], nil]
-        def parse: (?Hash[untyped, untyped] options) -> Array[untyped]
+        def parse: (?Hash[untyped, untyped] options, **untyped kwargs) -> Array[untyped]
         def each: (?Hash[untyped, untyped]? headers) { (untyped) -> void } -> nil
                 | (?Hash[untyped, untyped]? headers) -> Enumerator[untyped, nil]
         def close: () -> nil
       end
 
       module Spreadsheet
-        def self.open: [U] (path_or_io path_or_io, ?Hash[untyped, untyped] options) { (Excelx) -> U } -> U
-                     | (path_or_io path_or_io, ?Hash[untyped, untyped] options) -> Excelx
+        def self.open: [U] (path_or_io path_or_io, ?Hash[untyped, untyped] options, **untyped kwargs) { (Excelx) -> U } -> U
+                     | (path_or_io path_or_io, ?Hash[untyped, untyped] options, **untyped kwargs) -> Excelx
       end
     end
 
@@ -565,7 +571,7 @@ module Oxcel
         def auto_filter=: (String range_str) -> String
         def sheet_view: () -> SheetView
         def add_comment: (ref: String, text: String, ?author: String?, ?width: Integer?, ?height: Integer?) -> self
-        def add_data_validation: (String range_str, ?Hash[Symbol | String, untyped] opts) -> self
+        def add_data_validation: (String range_str, ?Hash[Symbol | String, untyped] opts, **untyped kwargs) -> self
         def finalize!: (?autowidth: bool) -> void
       end
 

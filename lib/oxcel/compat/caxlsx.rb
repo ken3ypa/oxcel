@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "stringio"
-require_relative "../oxcel"
+require_relative "../../oxcel"
 
 module Oxcel
   module Compat
@@ -227,18 +227,20 @@ module Oxcel
           coerced.each_with_index do |val, col_idx|
             cell_style = style.is_a?(Array) ? style[col_idx] : style
             unwrapped_val, unwrapped_style = unwrap_cell_entry(val, cell_style)
-            entry = [unwrapped_val, unwrapped_style]
-            row_entries[col_idx] = entry
-            @written_cells[[row_idx, col_idx]] = entry if @written_cells
+            row_entries[col_idx] = [unwrapped_val, unwrapped_style]
           end
-          @last_row_idx = row_idx
-          @last_row_cells = row_entries
 
           if style.is_a?(Array)
             @oxcel_sheet.add_row(coerced, styles: style)
           else
             @oxcel_sheet.add_row(coerced, style: style)
           end
+
+          if @written_cells
+            row_entries.each { |col_idx, entry| @written_cells[[row_idx, col_idx]] = entry }
+          end
+          @last_row_idx = row_idx
+          @last_row_cells = row_entries
 
           self
         end
@@ -300,7 +302,8 @@ module Oxcel
           self
         end
 
-        def add_data_validation(range_str, opts = {})
+        def add_data_validation(range_str, opts = {}, **kwargs)
+          opts = kwargs.empty? ? opts : opts.merge(kwargs)
           r1, c1, r2, c2 = Oxcel::A1.parse_range(range_str)
           validation_type = opts[:type] || opts["type"]
           formula1 = opts[:formula1] || opts["formula1"]

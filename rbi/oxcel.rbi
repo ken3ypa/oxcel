@@ -939,6 +939,8 @@ module Oxcel
           formula_differences: T::Array[::Oxcel::Diff::CellDiff],
           merged_differences: T::Hash[::String, T::Hash[::Symbol, T::Array[[::Integer, ::Integer, ::Integer, ::Integer]]]],
           truncated: T::Boolean,
+          cell_truncated: T.nilable(T::Boolean),
+          formula_truncated: T.nilable(T::Boolean),
           sheets_matched: T.nilable(T::Boolean),
           compared_sheets: T.nilable(T::Array[::String]),
           missing_sheets: T.nilable(T::Array[::String]),
@@ -952,6 +954,8 @@ module Oxcel
         formula_differences: T.unsafe(nil),
         merged_differences: T.unsafe(nil),
         truncated: T.unsafe(nil),
+        cell_truncated: T.unsafe(nil),
+        formula_truncated: T.unsafe(nil),
         sheets_matched: T.unsafe(nil),
         compared_sheets: T.unsafe(nil),
         missing_sheets: T.unsafe(nil),
@@ -1342,7 +1346,7 @@ module Oxcel
           aliases: T.untyped,
           type: T.any(::Symbol, ::String),
           required: T::Boolean,
-          in: T.nilable(T::Array[T.untyped]),
+          in: T.nilable(T::Enumerable[T.untyped]),
           pattern: T.nilable(::Regexp),
           min: T.untyped,
           max: T.untyped,
@@ -1354,7 +1358,7 @@ module Oxcel
           width: T.nilable(::Numeric),
           num_format: T.nilable(::String),
           note: T.nilable(::String),
-          validate: T.nilable(::Proc)
+          validate: T.untyped
         ).returns(::Oxcel::Schema::Column)
       end
       def column(
@@ -1407,7 +1411,7 @@ module Oxcel
           sheet: SheetSelector,
           format: FormatOption,
           password: T.nilable(::String),
-          on_error: T.nilable(::Proc),
+          on_error: T.untyped,
           block: T.nilable(T.proc.params(row: T::Hash[::Symbol, T.untyped], line_number: ::Integer).void)
         ).returns(T.nilable(T::Enumerator[[T::Hash[::Symbol, T.untyped], ::Integer]]))
       end
@@ -1592,8 +1596,8 @@ module Oxcel
         end
         def each_row_streaming(offset: T.unsafe(nil), max_rows: T.unsafe(nil), pad_cells: T.unsafe(nil), &block); end
 
-        sig { params(options: T::Hash[T.untyped, T.untyped]).returns(T::Array[T.untyped]) }
-        def parse(options = T.unsafe(nil)); end
+        sig { params(options: T::Hash[T.untyped, T.untyped], kwargs: T.untyped).returns(T::Array[T.untyped]) }
+        def parse(options = T.unsafe(nil), **kwargs); end
 
         sig do
           params(
@@ -1664,8 +1668,8 @@ module Oxcel
         end
         def each_row_streaming(offset: T.unsafe(nil), max_rows: T.unsafe(nil), pad_cells: T.unsafe(nil), &block); end
 
-        sig { params(options: T::Hash[T.untyped, T.untyped]).returns(T::Array[T.untyped]) }
-        def parse(options = T.unsafe(nil)); end
+        sig { params(options: T::Hash[T.untyped, T.untyped], kwargs: T.untyped).returns(T::Array[T.untyped]) }
+        def parse(options = T.unsafe(nil), **kwargs); end
 
         sig do
           params(
@@ -1684,10 +1688,11 @@ module Oxcel
           params(
             path_or_io: T.untyped,
             options: T::Hash[T.untyped, T.untyped],
+            kwargs: T.untyped,
             block: T.nilable(T.proc.params(workbook: ::Oxcel::Compat::Roo::Excelx).returns(T.untyped))
           ).returns(T.untyped)
         end
-        def self.open(path_or_io, options = T.unsafe(nil), &block); end
+        def self.open(path_or_io, options = T.unsafe(nil), **kwargs, &block); end
       end
     end
 
@@ -1779,8 +1784,8 @@ module Oxcel
         end
         def add_comment(ref:, text:, author: T.unsafe(nil), width: T.unsafe(nil), height: T.unsafe(nil)); end
 
-        sig { params(range_str: ::String, opts: T::Hash[T.any(::Symbol, ::String), T.untyped]).returns(T.self_type) }
-        def add_data_validation(range_str, opts = T.unsafe(nil)); end
+        sig { params(range_str: ::String, opts: T::Hash[T.any(::Symbol, ::String), T.untyped], kwargs: T.untyped).returns(T.self_type) }
+        def add_data_validation(range_str, opts = T.unsafe(nil), **kwargs); end
 
         sig { params(autowidth: T::Boolean).void }
         def finalize!(autowidth: T.unsafe(nil)); end

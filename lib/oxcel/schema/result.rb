@@ -81,7 +81,7 @@ module Oxcel
       end
 
       def valid?
-        @errors.empty?
+        @errors.empty? && !@truncated
       end
 
       def invalid?

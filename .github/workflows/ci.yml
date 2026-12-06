@@ -92,12 +92,20 @@ jobs:
             cd "$UNPACKED_DIR/ext/oxcel"
             bundle exec --gemfile="$GITHUB_WORKSPACE/Gemfile" ruby extconf.rb
             make
-            cp oxcel.so "$UNPACKED_DIR/lib/oxcel/oxcel.so"
+            RUBY_MINOR=$(ruby -e 'print RUBY_VERSION[/\A\d+\.\d+/]')
+            mkdir -p "$UNPACKED_DIR/lib/oxcel/$RUBY_MINOR"
+            cp oxcel.so "$UNPACKED_DIR/lib/oxcel/$RUBY_MINOR/oxcel.so"
           )
           cd /tmp
           ruby -I"$UNPACKED_DIR/lib" "$UNPACKED_DIR/exe/oxcel" version
           ruby -I"$UNPACKED_DIR/lib" -roxcel -e '
             bytes = Oxcel.to_bytes { |workbook| workbook.add_sheet("Smoke") { |sheet| sheet.add_row(["ok", 1]) } }
             raise "unexpected output" unless Oxcel.open_bytes(bytes).read("Smoke", coerce_integers: true) == [["ok", 1]]
+            raise "missing Compat::Roo" unless defined?(Oxcel::Compat::Roo::Spreadsheet)
+            raise "missing Compat::Caxlsx" unless defined?(Oxcel::Compat::Caxlsx::Package)
+            raise "missing Diff" unless defined?(Oxcel::Diff::Result)
             puts "Package smoke test passed: oxcel #{Oxcel::VERSION}"
           '
+          ruby -I"$UNPACKED_DIR/lib" -roxcel/compat/roo -e 'raise unless defined?(Oxcel::Compat::Roo::Spreadsheet)'
+          ruby -I"$UNPACKED_DIR/lib" -roxcel/compat/caxlsx -e 'raise unless defined?(Oxcel::Compat::Caxlsx::Package)'
+          ruby -I"$UNPACKED_DIR/lib" -roxcel/diff -e 'raise unless defined?(Oxcel::Diff::Result)'

@@ -34,7 +34,7 @@ module Oxcel
       end
 
       def sanitize_filename(target, explicit_filename, raw_xlsx:)
-        default_name = if target.respond_to?(:to_bytes) || target.respond_to?(:to_stream) || target.respond_to?(:call) || raw_xlsx
+        default_name = if target.respond_to?(:to_bytes) || target.respond_to?(:to_stream) || target.respond_to?(:read) || target.respond_to?(:call) || raw_xlsx
                          "export"
                        else
                          (target || "export").to_s
@@ -58,6 +58,9 @@ module Oxcel
           stream = target.to_stream
           stream.rewind if stream.respond_to?(:rewind)
           stream.read
+        elsif target.respond_to?(:read)
+          target.rewind if target.respond_to?(:rewind)
+          target.read
         elsif raw_xlsx
           target.b
         elsif options[:builder].respond_to?(:call) || target.respond_to?(:call)

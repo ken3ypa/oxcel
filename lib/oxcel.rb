@@ -32,9 +32,11 @@ module Oxcel
     autoload :Caxlsx, File.expand_path("oxcel/compat/caxlsx", __dir__)
   end
 
+  @config = Configuration.new
+
   class << self
     def config
-      @config ||= Configuration.new
+      @config
     end
     alias configuration config
 
@@ -82,18 +84,17 @@ module Oxcel
 
     def each_row(path_or_io, sheet: nil, format: nil, password: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
       unless block_given?
-        return Enumerator.new do |yielder|
-          each_row(
-            path_or_io,
-            sheet: sheet,
-            format: format,
-            password: password,
-            coerce_integers: coerce_integers,
-            skip_empty: skip_empty,
-            expand_merged: expand_merged,
-            preserve_leading_empty: preserve_leading_empty
-          ) { |row| yielder << row }
-        end
+        return enum_for(
+          :each_row,
+          path_or_io,
+          sheet: sheet,
+          format: format,
+          password: password,
+          coerce_integers: coerce_integers,
+          skip_empty: skip_empty,
+          expand_merged: expand_merged,
+          preserve_leading_empty: preserve_leading_empty
+        )
       end
 
       open(path_or_io, format: format, password: password) do |reader|
@@ -110,19 +111,18 @@ module Oxcel
 
     def each_hash(path_or_io, sheet: nil, format: nil, password: nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false, &block)
       unless block_given?
-        return Enumerator.new do |yielder|
-          each_hash(
-            path_or_io,
-            sheet: sheet,
-            format: format,
-            password: password,
-            headers: headers,
-            coerce_integers: coerce_integers,
-            symbolize_keys: symbolize_keys,
-            skip_empty: skip_empty,
-            expand_merged: expand_merged
-          ) { |row| yielder << row }
-        end
+        return enum_for(
+          :each_hash,
+          path_or_io,
+          sheet: sheet,
+          format: format,
+          password: password,
+          headers: headers,
+          coerce_integers: coerce_integers,
+          symbolize_keys: symbolize_keys,
+          skip_empty: skip_empty,
+          expand_merged: expand_merged
+        )
       end
 
       open(path_or_io, format: format, password: password) do |reader|
