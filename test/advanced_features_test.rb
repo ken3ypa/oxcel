@@ -1,0 +1,646 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "bigdecimal"
+require "date"
+require "stringio"
+require "tempfile"
+require "zlib"
+require "oxcel"
+require "oxcel/cli"
+require "oxcel/compat/roo"
+require "oxcel/testing"
+
+class AdvancedFeaturesTest < Minitest::Test
+  include Oxcel::Testing::MinitestAssertions
+
+  # Valid 1x1 red PNG image generated deterministically (67 bytes)
+  TINY_PNG = [
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+    0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+    0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82
+  ].pack("C*").freeze
+
+  def teardown
+    Oxcel.reset_config!
+  end
+
+  # --- Phase 1: Sweep-line MergeTracker, leading empty rows, concurrent GVL ---
+
+  def test_leading_empty_rows_and_roo_streaming_coordinates
+    bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Offset") do |sheet|
+        sheet.write_cell(2, 0, "HeaderA")
+        sheet.write_cell(2, 1, "HeaderB")
+        sheet.write_cell(3, 0, "Val1")
+        sheet.write_cell(3, 1, 100)
+      end
+    end
+
+    # Default preserves backward-compatible behavior (starts at first populated row)
+    default_rows = Oxcel.open_bytes(bytes).each_row("Offset", coerce_integers: true).to_a
+    assert_equal [%w[HeaderA HeaderB], ["Val1", 100]], default_rows
+
+    # preserve_leading_empty: true aligns 0-based index with physical Excel row numbers
+    aligned = Oxcel.open_bytes(bytes).each_row("Offset", coerce_integers: true, preserve_leading_empty: true).to_a
+    assert_equal 4, aligned.size
+    assert_equal [], aligned[0]
+    assert_equal [], aligned[1]
+    assert_equal %w[HeaderA HeaderB], aligned[2]
+    assert_equal ["Val1", 100], aligned[3]
+
+    # Compat::Roo#each_row_streaming reports exact 1-indexed Excel coordinates
+    roo = Oxcel::Compat::Roo::Excelx.new(StringIO.new(bytes))
+    streamed = roo.sheet("Offset").each_row_streaming(offset: 2).to_a
+    assert_equal [3, 1], streamed[0][0].coordinate
+    assert_equal "HeaderA", streamed[0][0].value
+    assert_equal [4, 2], streamed[1][1].coordinate
+    assert_equal 100, streamed[1][1].value
+  end
+
+  def test_large_merged_cell_sweep_line_performance_and_correctness
+    bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("ManyMerges") do |sheet|
+        200.times do |idx|
+          base = idx * 2
+          sheet.merge_range(base, 0, base + 1, 0, "Group #{idx}")
+          sheet.write_cell(base, 1, idx * 10)
+          sheet.write_cell(base + 1, 1, idx * 10 + 1)
+        end
+      end
+    end
+
+    rows = Oxcel.open_bytes(bytes).each_row("ManyMerges", coerce_integers: true, expand_merged: true).to_a
+    assert_equal 400, rows.size
+    assert_equal ["Group 0", 0], rows[0]
+    assert_equal ["Group 0", 1], rows[1]
+    assert_equal ["Group 199", 1990], rows[398]
+    assert_equal ["Group 199", 1991], rows[399]
+  end
+
+  def test_parallel_threads_with_gvl_release_under_load
+    threads = 4.times.map do |worker_id|
+      Thread.new do
+        workbook = Oxcel::Workbook.new(constant_memory: true)
+        workbook.add_sheet("T#{worker_id}") do |sheet|
+          sheet.add_rows(Array.new(1_500) { |row_idx| [worker_id, row_idx, "Item #{row_idx}"] })
+        end
+        bytes = workbook.to_bytes
+        Oxcel.open_bytes(bytes) { |reader| reader.read("T#{worker_id}", coerce_integers: true).size }
+      end
+    end
+
+    assert_equal [1_500, 1_500, 1_500, 1_500], threads.map(&:value)
+  end
+
+  # --- Phase 2: Images, Tables, Charts, Conditional Formats, RichText, CJK Autofit, CLI ---
+
+  def test_images_tables_charts_conditional_formats_rich_text_and_cjk_autofit
+    bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      bold_red = workbook.add_style(bold: true, font_color: "#C00000")
+      red_fill = workbook.add_style(bg_color: "#FFC7CE", font_color: "#9C0006")
+
+      workbook.add_sheet("Dashboard") do |sheet|
+        sheet.add_row(%w[商品名 売上 ステータス 備考])
+        sheet.add_row(["コーヒー豆", 120_000, "OK", Oxcel.rich_text([["重要: ", bold_red], ["今月イチオシ", nil]])])
+        sheet.add_row(["抹茶ラテ", -5_000, "NG", "要確認"])
+        sheet.add_row(["ほうじ茶", 85_000, "OK", "定番"])
+
+        sheet.add_table(
+          0, 0, 3, 3,
+          name: "SalesTable",
+          headers: %w[商品名 売上 ステータス 備考],
+          style: :medium9,
+          banded_rows: true,
+          autofilter: true
+        )
+
+        sheet.add_conditional_format(1, 1, 3, 1, type: :cell, criteria: :less_than, value: 0, style: red_fill)
+        sheet.add_conditional_format(1, 2, 3, 2, type: :text, criteria: :contains, value: "NG", style: red_fill)
+        sheet.add_conditional_format(1, 1, 3, 1, type: :data_bar, bar_color: "#4F81BD")
+        sheet.add_conditional_format(1, 1, 3, 1, type: :two_color_scale, min_color: "#F8696B", max_color: "#63BE7B")
+        sheet.add_conditional_format(1, 1, 3, 1, type: :three_color_scale, min_color: "#F8696B", mid_color: "#FFEB84", max_color: "#63BE7B")
+        sheet.add_conditional_format(1, 0, 3, 0, type: :duplicate, style: red_fill)
+        sheet.add_conditional_format(1, 3, 3, 3, type: :blank, style: red_fill)
+        sheet.add_conditional_format(1, 1, 3, 1, type: :formula, formula: "=$B2<0", style: red_fill)
+
+        sheet.add_chart(
+          1, 5,
+          type: :column,
+          title: "商品別売上",
+          width: 480,
+          height: 300,
+          series: [
+            { name: "売上", categories: "=Dashboard!$A$2:$A$4", values: "=Dashboard!$B$2:$B$4" }
+          ]
+        )
+
+        sheet.insert_image(6, 0, TINY_PNG, scale_width: 2.0, scale_height: 2.0, alt_text: "Logo")
+        sheet.insert_image(7, 0, StringIO.new(TINY_PNG), fit_to_cell: true)
+        sheet.autofit(cjk: true, min_width: 10, max_width: 45)
+      end
+    end
+
+    assert_equal "PK\x03\x04".b, bytes.byteslice(0, 4)
+    assert_xlsx_sheet(bytes, "Dashboard")
+    rows = Oxcel.open_bytes(bytes).read("Dashboard", coerce_integers: true)
+    assert_equal "重要: 今月イチオシ", rows[1][3]
+    assert_equal(-5_000, rows[2][1])
+
+    # CJK autofit also works cleanly with constant_memory: true
+    cm_bytes = Oxcel.to_bytes(constant_memory: true) do |workbook|
+      workbook.add_sheet("Japanese") do |sheet|
+        sheet.add_row(["株式会社サンプル商事", "English"])
+        sheet.autofit(cjk: true)
+      end
+    end
+    assert_xlsx_rows(cm_bytes, [["株式会社サンプル商事", "English"]], sheet: "Japanese")
+  end
+
+  def test_cli_inspect_head_diff_to_csv_and_version
+    Tempfile.create(["cli_left", ".xlsx"]) do |left|
+      Tempfile.create(["cli_right", ".xlsx"]) do |right|
+        Oxcel.write(left.path) do |workbook|
+          workbook.add_sheet("Orders") do |sheet|
+            sheet.add_row(%w[ID Name Amount])
+            sheet.add_row([1, "Coffee", 500])
+            sheet.add_row([2, "Total", Oxcel.formula("=SUM(C2:C2)")])
+          end
+        end
+        Oxcel.write(right.path) do |workbook|
+          workbook.add_sheet("Orders") do |sheet|
+            sheet.add_row(%w[ID Name Amount])
+            sheet.add_row([1, "Coffee", 600])
+            sheet.add_row([2, "Total", Oxcel.formula("=SUM(C2:C2)")])
+          end
+        end
+
+        out = StringIO.new
+        err = StringIO.new
+        assert_equal 0, Oxcel::CLI.run(["version"], stdout: out, stderr: err)
+        assert_includes out.string, Oxcel::VERSION
+
+        out = StringIO.new
+        assert_equal 0, Oxcel::CLI.run(["inspect", left.path], stdout: out, stderr: err)
+        assert_includes out.string, "Orders"
+        assert_includes out.string, "formulas=1"
+
+        out = StringIO.new
+        assert_equal 0, Oxcel::CLI.run(["head", "-n", "2", left.path], stdout: out, stderr: err)
+        assert_includes out.string, "Coffee"
+        refute_includes out.string, "Total"
+
+        out = StringIO.new
+        assert_equal 0, Oxcel::CLI.run(["to-csv", left.path], stdout: out, stderr: err)
+        assert_includes out.string, "1,Coffee,500"
+
+        out = StringIO.new
+        assert_equal 1, Oxcel::CLI.run(["diff", left.path, right.path], stdout: out, stderr: err)
+        assert_includes out.string, "Orders!C2"
+
+        out = StringIO.new
+        assert_equal 0, Oxcel::CLI.run(["diff", left.path, left.path, "--formulas", "--merged"], stdout: out, stderr: err)
+        assert_includes out.string, "Identical"
+      end
+    end
+  end
+
+  # --- Phase 3: Bidirectional Oxcel::Schema ---
+
+  def test_bidirectional_schema_template_generation_and_import_validation
+    schema_class = Class.new do
+      include Oxcel::Schema
+
+      sheet_name "Orders"
+      header_row :auto
+      expand_merged true
+
+      column :order_code, header: "注文番号", aliases: ["Order Code"], required: true, format: /\AORD-\d+\z/, width: 18, note: "Format: ORD-0001"
+      column :status, header: "ステータス", required: true, in: %w[未処理 確定 キャンセル], width: 14
+      column :amount, header: "金額", type: :integer, required: true, min: 0, strip_commas: true, normalize_zenkaku: true, num_format: "#,##0", width: 14
+      column :ordered_on, header: "注文日", type: :date, num_format: "yyyy/mm/dd", width: 14
+      column :active, header: "有効", type: :boolean, default: true, width: 10
+      column :memo, header: "備考", validate: ->(val) { "too long" if val.length > 20 }
+    end
+
+    # 1) Template generation roundtrips cleanly
+    template = schema_class.template_bytes(
+      sample_rows: [
+        { order_code: "ORD-0001", status: "確定", amount: 12_000, ordered_on: Date.new(2026, 12, 6), active: true, memo: "Sample" }
+      ]
+    )
+    template_result = schema_class.import(StringIO.new(template))
+    assert template_result.valid?, template_result.to_s
+    assert_equal 1, template_result.header_row_number
+    assert_equal 1, template_result.rows.size
+    assert_equal "ORD-0001", template_result.rows[0][:order_code]
+    assert_equal 12_000, template_result.rows[0][:amount]
+    assert_equal Date.new(2026, 12, 6), template_result.rows[0][:ordered_on]
+    assert_equal true, template_result.rows[0][:active]
+
+    # 2) Messy real-world upload: title banner on rows 1-2, parenthetical headers on row 3,
+    #    full-width digits, comma-formatted currency, Japanese boolean, and invalid cells
+    messy_bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Upload") do |sheet|
+        sheet.add_row(["2026年12月 注文データインポート"])
+        sheet.add_row(["※必須項目を入力してください"])
+        sheet.add_row(["注文番号（必須）", "ステータス(必須)", "金額\n(税込)", "注文日", "有効", "備考"])
+        sheet.add_row(["ORD-0010", "確定", "¥１２，５００", "2026/12/06", "はい", ""])
+        sheet.add_row(["BAD-CODE", "不明", -500, "not-a-date", "maybe", "x" * 25])
+      end
+    end
+
+    result = schema_class.import(StringIO.new(messy_bytes))
+    assert result.invalid?
+    assert_equal 3, result.header_row_number
+    assert_equal 2, result.total_rows
+    assert_equal 1, result.valid_count
+    assert_equal(
+      {
+        order_code: "ORD-0010",
+        status: "確定",
+        amount: 12_500,
+        ordered_on: Date.new(2026, 12, 6),
+        active: true,
+        memo: nil
+      },
+      result.rows[0]
+    )
+
+    error_cells = result.errors.map { |err| [err.cell, err.column] }
+    assert_includes error_cells, ["A5", :order_code]
+    assert_includes error_cells, ["B5", :status]
+    assert_includes error_cells, ["C5", :amount]
+    assert_includes error_cells, ["D5", :ordered_on]
+    assert_includes error_cells, ["E5", :active]
+    assert_includes error_cells, ["F5", :memo]
+
+    # Streaming valid-only iterator
+    valid_lines = []
+    error_lines = []
+    schema_class.each_valid_row(
+      StringIO.new(messy_bytes),
+      on_error: ->(errs, line) { error_lines << [line, errs.size] }
+    ) do |row, line|
+      valid_lines << [line, row[:order_code]]
+    end
+    assert_equal [[4, "ORD-0010"]], valid_lines
+    assert_equal [[5, 6]], error_lines
+  end
+
+  # --- Phase 4: Oxcel::Template (existing .xlsx fill engine) ---
+
+  def test_xlsx_template_fill_scalars_repeating_rows_merged_shift_and_escape
+    template_bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      title_style = workbook.add_style(bold: true, font_size: 14, bg_color: "#1F4E78", font_color: "#FFFFFF")
+      money_style = workbook.add_style(num_format: "#,##0", align: :right)
+
+      workbook.add_sheet("Invoice") do |sheet|
+        sheet.merge_range(0, 0, 0, 2, "請求書: {{customer.name}} 御中", style: title_style)
+        sheet.add_row(["発行日", "{{issued_on}}", nil])
+        sheet.add_row(%w[品目 数量 金額])
+        sheet.add_row(["{{items.name}}", "{{items.qty}}", "{{items.amount}}"], styles: [nil, nil, money_style])
+        sheet.merge_range(4, 0, 4, 1, "合計")
+        sheet.write_cell(4, 2, "{{total}}", style: money_style)
+      end
+    end
+
+    filled_bytes = Oxcel::Template.render_bytes(
+      template_bytes,
+      {
+        customer: { name: "株式会社サンプル" },
+        issued_on: Date.new(2026, 12, 6),
+        items: [
+          { name: "サーバー保守", qty: 1, amount: 50_000 },
+          { name: "SSL更新", qty: 2, amount: 12_000 },
+          { name: "=DANGEROUS()", qty: 1, amount: 0 }
+        ],
+        total: 62_000
+      },
+      escape_formulas: true
+    )
+
+    Oxcel.open_bytes(filled_bytes) do |reader|
+      rows = reader.read("Invoice", coerce_integers: true)
+      assert_equal "請求書: 株式会社サンプル 御中", rows[0][0]
+      assert_equal ["発行日", "2026-12-06", nil], rows[1]
+      assert_equal %w[品目 数量 金額], rows[2]
+      assert_equal ["サーバー保守", 1, 50_000], rows[3]
+      assert_equal ["SSL更新", 2, 12_000], rows[4]
+      assert_equal ["'=DANGEROUS()", 1, 0], rows[5]
+      assert_equal ["合計", nil, 62_000], rows[6]
+
+      # Footer merged cell shifted from row 4 (A5:B5) to row 6 (A7:B7)
+      assert_equal [[0, 0, 0, 2], [6, 0, 6, 1]], reader.merged_regions("Invoice")
+    end
+  end
+
+  # --- Phase 5: Structural diff, AR fast_pluck, and Testing helpers ---
+
+  def test_structural_diff_checks_formulas_and_merged_regions
+    left = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Report") do |sheet|
+        sheet.merge_range(0, 0, 0, 1, "Title")
+        sheet.add_row([10, Oxcel.formula("=A2*2")])
+      end
+    end
+    right = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Report") do |sheet|
+        sheet.add_row(["Title", nil])
+        sheet.add_row([10, Oxcel.formula("=A2*3")])
+      end
+    end
+
+    # Value-only diff sees them as identical (uncached formulas read as nil)
+    val_diff = Oxcel.diff(StringIO.new(left), StringIO.new(right))
+    assert val_diff.identical?
+
+    # Structural diff catches both formula and merged-region divergence
+    struct_diff = Oxcel.diff(StringIO.new(left), StringIO.new(right), check_formulas: true, check_merged: true)
+    assert struct_diff.different?
+    assert_equal 1, struct_diff.formula_differences.size
+    assert_includes struct_diff.merged_differences.keys, "Report"
+    assert_includes struct_diff.to_s, "[formula]"
+    assert_includes struct_diff.to_s, "[merged]"
+  end
+
+  def test_resource_fast_pluck_skips_model_instantiation
+    fake_relation_class = Class.new do
+      attr_reader :each_called, :pluck_calls
+
+      def initialize(rows)
+        @rows = rows
+        @each_called = false
+        @pluck_calls = []
+      end
+
+      def each
+        @each_called = true
+        raise "Model instantiation path should not be called when fast_pluck is active"
+      end
+
+      def in_batches(of: 1000)
+        @rows.each_slice(of) do |slice|
+          batch = Struct.new(:slice, :calls) do
+            def pluck(*cols)
+              calls << cols
+              slice.map { |row| cols.size == 1 ? row[cols[0]] : cols.map { |c| row[c] } }
+            end
+          end.new(slice, @pluck_calls)
+          yield batch
+        end
+      end
+
+      def pluck(*cols)
+        @pluck_calls << cols
+        @rows.map { |row| cols.map { |c| row[c] } }
+      end
+    end
+
+    exporter_class = Class.new do
+      include Oxcel::Resource
+
+      sheet_name "FastOrders"
+      fast_pluck true
+      columns :id, :name, :amount
+    end
+
+    relation = fake_relation_class.new([
+      { id: 1, name: "Alpha", amount: 100 },
+      { id: 2, name: "Beta", amount: 250 }
+    ])
+
+    bytes = exporter_class.new(relation).to_bytes
+    refute relation.each_called
+    assert_equal [[:id, :name, :amount]], relation.pluck_calls
+    assert_xlsx_rows(
+      bytes,
+      [%w[id name amount], [1, "Alpha", 100], [2, "Beta", 250]],
+      sheet: "FastOrders"
+    )
+    assert_xlsx_equal(bytes, bytes, check_formulas: true, check_merged: true)
+
+    matcher = Object.new.extend(Oxcel::Testing::RSpecMatchers).have_sheet("FastOrders").with_rows(
+      [%w[id name amount], [1, "Alpha", 100], [2, "Beta", 250]]
+    )
+    assert matcher.matches?(bytes), matcher.failure_message
+  end
+
+  def test_template_edge_cases_missing_keys_zero_items_non_finite_and_row_formulas
+    template_bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Calc") do |sheet|
+        sheet.add_row(%w[Name Qty Price Subtotal Note])
+        sheet.add_row(["{{items.name}}", "{{items.qty}}", "{{items.price}}", Oxcel.formula("=B2*C2+$A$1+C$2"), "{{items.note}}"])
+        sheet.add_row(["Timestamp", "{{ts}}", "{{nan_val}}", "{{inf_val}}", nil])
+      end
+    end
+
+    filled = Oxcel::Template.render_bytes(
+      template_bytes,
+      {
+        ts: DateTime.new(2026, 12, 6, 14, 30, 45),
+        nan_val: Float::NAN,
+        inf_val: Float::INFINITY,
+        items: [
+          { name: "Widget", qty: 2, price: 100 },
+          { name: "Gadget", qty: 3, price: 200, note: "Express" }
+        ]
+      }
+    )
+
+    Oxcel.open_bytes(filled) do |reader|
+      rows = reader.read("Calc", coerce_integers: true)
+      assert_equal ["Widget", 2, 100, nil, nil], rows[1]
+      assert_equal ["Gadget", 3, 200, nil, "Express"], rows[2]
+      assert_equal ["Timestamp", "2026-12-06 14:30:45", nil, nil, nil], rows[3]
+
+      formulas = reader.formulas("Calc")
+      assert_equal "B2*C2+$A$1+C$2", formulas[[1, 3]]
+      assert_equal "B3*C3+$A$1+C$2", formulas[[2, 3]]
+    end
+
+    zero_template = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Zero") do |sheet|
+        sheet.merge_range(0, 0, 2, 0, "Sidebar")
+        sheet.write_cell(0, 1, "Header")
+        sheet.write_cell(1, 1, "{{items.name}}")
+        sheet.merge_range(2, 1, 2, 2, "Footer")
+      end
+    end
+
+    zero_filled = Oxcel::Template.render_bytes(zero_template, { items: [] })
+    Oxcel.open_bytes(zero_filled) do |reader|
+      rows = reader.read("Zero", coerce_integers: true)
+      assert_equal 2, rows.size
+      assert_equal [[0, 0, 1, 0], [1, 1, 1, 2]], reader.merged_regions("Zero")
+    end
+  end
+
+  def test_cross_workbook_style_guard_for_inline_cell_write_cell_and_rich_text
+    other_workbook = Oxcel::Workbook.new(constant_memory: false)
+    foreign_style = other_workbook.add_style(bold: true)
+
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes(constant_memory: false) do |workbook|
+        workbook.add_sheet("S1") do |sheet|
+          sheet.add_row([Oxcel.cell("bad", style: foreign_style)])
+        end
+      end
+    end
+
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes(constant_memory: false) do |workbook|
+        workbook.add_sheet("S1") do |sheet|
+          sheet.write_cell(0, 0, Oxcel.cell("bad", style: foreign_style))
+        end
+      end
+    end
+
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes(constant_memory: false) do |workbook|
+        workbook.add_sheet("S1") do |sheet|
+          sheet.add_row([Oxcel.rich_text([["bad", foreign_style]])])
+        end
+      end
+    end
+
+    bytes = Oxcel.to_bytes(constant_memory: false, escape_formulas: true) do |workbook|
+      own_style = workbook.add_style(bold: true)
+      workbook.add_sheet("OK") do |sheet|
+        sheet.write_cell(0, 0, Oxcel.cell("styled", style: own_style))
+        sheet.add_row([Oxcel.rich_text([["", nil], ["=1+1", own_style]])])
+        sheet.add_row([Oxcel.rich_text([["", own_style]])])
+      end
+    end
+
+    rows = Oxcel.open_bytes(bytes).read("OK")
+    assert_equal "styled", rows[0][0]
+    assert_equal "'=1+1", rows[1][0]
+    assert_nil rows[2] || rows[2]&.first
+  end
+
+  def test_string_cell_conditional_format_and_numeric_cjk_autofit
+    bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      ok_style = workbook.add_style(bg_color: "#C6EFCE", font_color: "#006100")
+      workbook.add_sheet("Metrics") do |sheet|
+        sheet.merge_range(0, 0, 1, 0, "ステータス")
+        sheet.write_cell(0, 1, 123_456_789.25)
+        sheet.write_cell(0, 2, Time.new(2026, 12, 6, 10, 20, 30))
+        sheet.write_cell(0, 3, true)
+        sheet.write_cell(0, 4, Oxcel.link("https://example.com", "リンク先テキスト"))
+        sheet.write_cell(2, 0, "OK")
+        sheet.add_conditional_format(2, 0, 2, 0, type: :cell, criteria: :equal_to, value: "OK", style: ok_style)
+        sheet.autofit(cjk: true, min_width: 8, max_width: 40)
+      end
+    end
+
+    assert_xlsx_sheet(bytes, "Metrics")
+    rows = Oxcel.open_bytes(bytes).read("Metrics", coerce_integers: true)
+    assert_equal "OK", rows[2][0]
+  end
+
+  def test_schema_missing_headers_japanese_dates_unicode_minus_and_offset_columns
+    schema_class = Class.new do
+      include Oxcel::Schema
+
+      column :amount, header: "金額", type: :integer, required: true, normalize_zenkaku: true, strip_commas: true
+      column :issued_on, header: "発行日", type: :date, required: true
+      column :logged_at, header: "記録日時", type: :datetime
+    end
+
+    wrong_headers = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Sheet1") do |sheet|
+        sheet.add_row(%w[Foo Bar])
+        sheet.add_row([1, 2])
+      end
+    end
+    missing_result = schema_class.import(StringIO.new(wrong_headers))
+    assert missing_result.invalid?
+    assert_equal 0, missing_result.total_rows
+    assert_equal 2, missing_result.errors.size
+
+    offset_bytes = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("Sheet1") do |sheet|
+        sheet.write_cell(1, 1, "金額")
+        sheet.write_cell(1, 2, "発行日")
+        sheet.write_cell(1, 3, "記録日時")
+        sheet.write_cell(2, 1, "−１，２５０")
+        sheet.write_cell(2, 2, "2026年12月6日")
+        sheet.write_cell(2, 3, "2026年12月6日 14:30:00")
+        sheet.write_cell(3, 1, "bad")
+        sheet.write_cell(3, 2, "2026年12月6日")
+      end
+    end
+
+    offset_result = schema_class.import(StringIO.new(offset_bytes))
+    assert offset_result.invalid?
+    assert_equal 2, offset_result.header_row_number
+    assert_equal 2, offset_result.total_rows
+    assert_equal 1, offset_result.valid_count
+    assert_equal(-1_250, offset_result.rows[0][:amount])
+    assert_equal Date.new(2026, 12, 6), offset_result.rows[0][:issued_on]
+    assert_equal Time.new(2026, 12, 6, 14, 30, 0), offset_result.rows[0][:logged_at]
+    assert_equal "B4", offset_result.errors[0].cell
+  end
+
+  def test_diff_detects_leading_row_and_column_shifts
+    left = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("S1") { |sheet| sheet.write_cell(0, 0, "hello") }
+    end
+    right = Oxcel.to_bytes(constant_memory: false) do |workbook|
+      workbook.add_sheet("S1") { |sheet| sheet.write_cell(4, 2, "hello") }
+    end
+
+    result = Oxcel.diff(StringIO.new(left), StringIO.new(right))
+    assert result.different?
+    assert_equal %w[A1 C5], result.differences.map(&:cell_ref)
+  end
+
+  def test_cli_cjk_alignment_and_negative_rows_guard
+    Tempfile.create(["cli_cjk", ".xlsx"]) do |file|
+      Oxcel.write(file.path) do |workbook|
+        workbook.add_sheet("Sheet1") do |sheet|
+          sheet.add_row(%w[商品名 価格])
+          sheet.add_row(["茶", 100])
+        end
+      end
+
+      out = StringIO.new
+      err = StringIO.new
+      assert_equal 2, Oxcel::CLI.run(["head", "-n", "-1", file.path], stdout: out, stderr: err)
+      assert_includes err.string, "must be >= 0"
+
+      out = StringIO.new
+      err = StringIO.new
+      assert_equal 0, Oxcel::CLI.run(["head", file.path], stdout: out, stderr: err)
+      lines = out.string.lines.map(&:chomp)
+      assert_equal "商品名 | 価格", lines[0]
+      assert_equal "-------+-----", lines[1]
+      assert_equal "茶     | 100 ", lines[2]
+    end
+  end
+
+  def test_testing_helpers_xls_binary_bytes_and_extensionless_tempfiles
+    xls_bytes = File.binread(File.expand_path("fixtures/sample.xls", __dir__))
+    assert_xlsx_sheet(xls_bytes, "Legacy")
+
+    %w[sample.ods sample.xlsb].each do |fixture_name|
+      fixture_bytes = File.binread(File.expand_path("fixtures/#{fixture_name}", __dir__))
+      Tempfile.create("no_ext_fixture") do |tmp|
+        tmp.binmode
+        tmp.write(fixture_bytes)
+        tmp.flush
+        Oxcel.open(tmp.path) do |reader|
+          refute_empty reader.sheet_names
+          refute_empty reader.read
+        end
+      end
+    end
+  end
+end

@@ -5,12 +5,14 @@
 [![Ruby](https://img.shields.io/badge/Ruby-%3E%3D%203.3-CC342D)](https://www.ruby-lang.org/)
 [![License: MIT](https://img.shields.io/github/license/ken3ypa/oxcel)](LICENSE.txt)
 
-Fast, low-memory Excel reader and writer for Ruby, backed by Rust (`calamine` and `rust_xlsxwriter`).
+Fast, low-memory Excel reader, writer, template engine, and importer for Ruby, backed by Rust (`calamine` and `rust_xlsxwriter`).
 
-- Reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` with constant-memory streaming for `.xlsx` and `.xlsb`.
-- Writes `.xlsx` in constant memory (~30 MB peak RSS at 100k rows).
-- Releases Ruby's GVL during file open, workbook serialization, and full-sheet reads so Puma and Sidekiq threads keep running.
-- Supports formula-injection escaping (`escape_formulas: true`) and merged-cell value expansion (`expand_merged: true`).
+- **Streaming read**: Reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` with constant-memory streaming for `.xlsx` and `.xlsb`, O(1) `dimensions`, and sweep-line merged-cell expansion (`expand_merged: true`).
+- **Constant-memory write**: Writes `.xlsx` in flat ~30 MB RSS at 100k rows with images, charts, tables, conditional formats, rich text, CJK-aware `autofit`, and formula-injection escaping (`escape_formulas: true`).
+- **Bidirectional schemas (`Oxcel::Schema`)**: Define a schema once to generate formatted `.xlsx` upload templates (with dropdowns and notes) and stream-validate user uploads with A1-coordinate errors.
+- **Template fill (`Oxcel::Template`)**: Fill existing `.xlsx` templates (`{{scalar}}`, `{{nested.key}}`, repeating `{{items.col}}` rows) in Rust without losing styles, logos, borders, or merged ranges.
+- **Multi-thread safe**: Releases Ruby's GVL during file open, serialization, template rendering, and full-sheet reads so Puma and Sidekiq threads keep running.
+- **Built-in CLI & test helpers**: Ships the `oxcel` CLI (`inspect`, `head`, `diff`, `to-csv`) and `oxcel/testing` assertions/matchers for Minitest and RSpec.
 
 Early `v0.1` release. The public API may change before `1.0`.
 
@@ -57,13 +59,65 @@ end
 
 Notes on reading types:
 
-- Pure Excel dates return `Date`. Datetimes return UTC `Time` (Excel stores wall-clock timestamps without a timezone offset).
+- Pure Excel dates return `Date`. Datetimes return UTC `Time` with millisecond precision (Excel stores wall-clock timestamps without a timezone offset).
 - Excel formula error cells (`#DIV/0!`, `#N/A`, `#REF!`, etc.) return `Oxcel::CellError` so they remain distinct from plain strings.
 - `Reader#dimensions` reads the sheet dimension header in O(1) for `.xlsx` and `.xlsb`, falling back to a sheet scan only when the header is missing or ambiguous, or for `.xls` / `.ods`.
 
-### Declarative exports
+### Bidirectional schemas (`Oxcel::Schema`)
 
-Use `Oxcel::Resource` to define reusable, streaming Excel exporters:
+Define columns once to generate ready-to-fill upload templates and stream-validate user uploads with A1 error coordinates:
+
+```ruby
+class OrderImportSchema
+  include Oxcel::Schema
+
+  sheet_name "Orders"
+  header_row :auto
+  expand_merged true
+
+  column :order_code, header: "Order Code", required: true, format: /\AORD-\d+\z/, width: 18
+  column :status, header: "Status", required: true, in: %w[Open Paid Hold], width: 14
+  column :amount, header: "Amount", type: :integer, required: true, min: 0, strip_commas: true, normalize_zenkaku: true, num_format: "#,##0", width: 14
+  column :ordered_on, header: "Order Date", type: :date, num_format: "yyyy/mm/dd", width: 14
+end
+
+# Generate a formatted template with dropdowns and header notes
+template_bytes = OrderImportSchema.template_bytes
+
+# Stream-validate an uploaded spreadsheet
+result = OrderImportSchema.import(uploaded_file, max_errors: 100)
+if result.valid?
+  Order.insert_all(result.rows)
+else
+  result.errors.each { |error| puts "#{error.cell} (#{error.column}): #{error.message}" }
+end
+```
+
+### Filling existing `.xlsx` templates (`Oxcel::Template`)
+
+Populate styled `.xlsx` templates (preserving logos, borders, print settings, and merged cells) with automatic repeating-row expansion and merge shifting:
+
+```ruby
+filled_bytes = Oxcel::Template.render_bytes(
+  "templates/invoice.xlsx",
+  {
+    customer: { name: "Acme Corp" },
+    issued_on: Date.new(2026, 12, 6),
+    items: [
+      { name: "Support Plan", qty: 1, amount: 50_000 },
+      { name: "SSL Renewal", qty: 2, amount: 12_000 }
+    ],
+    total: 62_000
+  },
+  escape_formulas: true
+)
+```
+
+Placeholders use `{{key}}` / `{{nested.key}}` for scalars and `{{items.field}}` inside a repeating template row.
+
+### Declarative exports (`Oxcel::Resource`)
+
+Use `Oxcel::Resource` for reusable, streaming Excel exporters. Set `fast_pluck true` when exporting plain ActiveRecord columns to skip model instantiation via `in_batches` + `pluck`:
 
 ```ruby
 class OrderExporter
@@ -112,47 +166,44 @@ Oxcel.write("monthly_report.xlsx", constant_memory: true, escape_formulas: true)
 end
 ```
 
-### Procedural writing
+### Procedural writing, visuals, and CJK autofit
 
-For custom layouts with merged cells, notes, dropdowns, and sheet protection:
+For custom reports with merged cells, rich text, tables, charts, conditional formats, images, notes, dropdowns, and CJK-aware `autofit`:
 
 ```ruby
-Oxcel.write("invoice.xlsx", escape_formulas: true) do |workbook|
-  header_style = workbook.add_style(
-    bold: true,
-    bg_color: "#1F4E78",
-    font_color: "#FFFFFF",
-    border_bottom: :double
-  )
+Oxcel.write("dashboard.xlsx", constant_memory: false, escape_formulas: true) do |workbook|
+  header_style = workbook.add_style(bold: true, bg_color: "#1F4E78", font_color: "#FFFFFF")
+  alert_style = workbook.add_style(bg_color: "#FFC7CE", font_color: "#9C0006")
+  bold_red = workbook.add_style(bold: true, font_color: "#C00000")
   money_style = workbook.add_style(num_format: "#,##0", align: :right)
 
-  workbook.add_sheet("Invoice") do |sheet|
+  workbook.add_sheet("Summary") do |sheet|
     sheet.tab_color("#1F4E78")
-    sheet.page_setup(
-      orientation: :landscape,
-      paper_size: :a4,
-      fit_to_pages: [1, 0],
-      header: "&CInvoice",
-      footer: "&R&P / &N"
-    )
-    sheet.merge_range(0, 0, 0, 3, "Invoice - Dec 2026", style: header_style)
-    sheet.add_row(%w[Item Status Amount Link], style: header_style)
+    sheet.add_row(%w[Product Revenue Status Note], style: header_style)
     sheet.add_row(
-      ["Support", "Unpaid", 50_000, Oxcel.link("https://example.com", "Details")],
-      styles: [nil, nil, money_style, nil]
+      ["Coffee Beans", 120_000, "OK", Oxcel.rich_text([["Top: ", bold_red], ["Q4 leader", nil]])],
+      styles: [nil, money_style, nil, nil]
     )
-    sheet.add_row(
-      ["Total", nil, Oxcel.formula("=SUM(C3:C3)"), nil],
-      styles: [nil, nil, money_style, nil]
+    sheet.add_row(["Matcha Latte", -5_000, "NG", "Review pricing"], styles: [nil, money_style, nil, nil])
+
+    sheet.add_table(0, 0, 2, 3, name: "RevenueTable", style: :medium9, banded_rows: true)
+    sheet.add_conditional_format(1, 1, 2, 1, type: :cell, criteria: :less_than, value: 0, style: alert_style)
+    sheet.add_conditional_format(1, 1, 2, 1, type: :data_bar, bar_color: "#4F81BD")
+    sheet.add_chart(
+      1, 5,
+      type: :column,
+      title: "Revenue by Product",
+      series: [{ name: "Revenue", categories: "=Summary!$A$2:$A$3", values: "=Summary!$B$2:$B$3" }]
     )
-    sheet.add_note(2, 0, "Net 30", author: "Billing", width: 200, height: 100)
-    sheet.add_dropdown(2, 1, 20, 1, %w[Unpaid Paid Hold])
-    sheet.protect(password: "secret")
+    sheet.add_note(2, 1, "Negative margin", author: "Finance", width: 200, height: 90)
+    sheet.add_dropdown(1, 2, 20, 2, %w[OK NG Hold])
+    sheet.insert_image(5, 0, "assets/logo.png", scale_width: 0.5, scale_height: 0.5)
+    sheet.autofit(cjk: true, min_width: 10, max_width: 45)
   end
 end
 ```
 
-`sheet.add_dropdown` also accepts a formula range reference such as `Oxcel.formula("=Lists!$A$1:$A$100")` when the list exceeds Excel's 255-character inline limit.
+`sheet.autofit(cjk: true)` tracks CJK full-width character widths during writes, so it also works with `constant_memory: true`. `sheet.add_dropdown` also accepts a formula range reference such as `Oxcel.formula("=Lists!$A$1:$A$100")`.
 
 ### Rails and configuration
 
@@ -173,7 +224,7 @@ class OrdersController < ApplicationController
 end
 ```
 
-`render xlsx:` calls `to_bytes` and sends the compressed workbook via `send_data`. For very large exports (hundreds of thousands of rows or multi-megabyte archives), generate the file in a background job with `save(path)` and upload it to object storage instead of buffering the download in a web worker.
+`render xlsx:` calls `to_bytes` and sends the compressed workbook via `send_data`. For very large exports, generate the file in a background job with `save(path)` and upload it to object storage instead of buffering the download in a web worker.
 
 Global defaults can be configured in `config/initializers/oxcel.rb`:
 
@@ -184,6 +235,32 @@ Oxcel.configure do |config|
   config.default_date_format = "yyyy/mm/dd"
   config.default_datetime_format = "yyyy/mm/dd hh:mm:ss"
 end
+```
+
+### CLI & testing helpers
+
+Inspect, preview, diff, or convert spreadsheets directly from the terminal:
+
+```bash
+oxcel inspect report.xlsx
+oxcel head -n 20 --expand-merged report.xlsx
+oxcel diff --formulas --merged legacy.xlsx migrated.xlsx
+oxcel to-csv report.xlsx > report.csv
+```
+
+Use `oxcel/testing` in Minitest or RSpec suites:
+
+```ruby
+require "oxcel/testing"
+
+# Minitest
+include Oxcel::Testing::MinitestAssertions
+assert_xlsx_sheet(bytes, "Orders")
+assert_xlsx_rows(bytes, [%w[ID Name], [1, "Alice"]], sheet: "Orders")
+assert_xlsx_equal(expected_bytes, actual_bytes, check_formulas: true, check_merged: true)
+
+# RSpec
+expect(bytes).to have_sheet("Orders").with_rows([%w[ID Name], [1, "Alice"]])
 ```
 
 ## Benchmarks
@@ -207,7 +284,7 @@ end
 
 ## Migrating from caxlsx or roo
 
-Opt-in compatibility adapters (`oxcel/compat/caxlsx`, `oxcel/compat/roo`) and a streaming value-level workbook diff (`Oxcel.diff`) are included for incremental migration:
+Opt-in compatibility adapters (`oxcel/compat/caxlsx`, `oxcel/compat/roo`) and a streaming workbook diff (`Oxcel.diff`, with optional `check_formulas: true` and `check_merged: true`) are included for incremental migration:
 
 - [Migrating from caxlsx](docs/MIGRATING_FROM_CAXLSX.md)
 - [Migrating from roo](docs/MIGRATING_FROM_ROO.md)
@@ -224,6 +301,7 @@ Type signatures are bundled in the gem with no runtime dependency on `sorbet-run
 ```bash
 bundle install
 bundle exec rake test
+cargo fmt --all -- --check
 cargo clippy --manifest-path ext/oxcel/Cargo.toml -- -D warnings
 rbs -r date -r time -I sig validate
 ```

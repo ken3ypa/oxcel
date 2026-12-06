@@ -17,9 +17,11 @@ require_relative "oxcel/reader"
 require_relative "oxcel/sheet"
 require_relative "oxcel/workbook"
 require_relative "oxcel/resource"
+require_relative "oxcel/schema"
+require_relative "oxcel/template"
 
 module Oxcel
-  private_constant :NativeReader, :NativeWriter
+  private_constant :NativeReader, :NativeWriter, :NativeTemplate
 
   autoload :Diff, File.expand_path("oxcel/diff", __dir__)
   autoload :CellDiff, File.expand_path("oxcel/diff", __dir__)
@@ -78,7 +80,7 @@ module Oxcel
       end
     end
 
-    def each_row(path_or_io, sheet: nil, format: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, &block)
+    def each_row(path_or_io, sheet: nil, format: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
       if block_given?
         open(path_or_io, format: format) do |reader|
           reader.each_row(
@@ -86,6 +88,7 @@ module Oxcel
             coerce_integers: coerce_integers,
             skip_empty: skip_empty,
             expand_merged: expand_merged,
+            preserve_leading_empty: preserve_leading_empty,
             &block
           )
         end
@@ -96,7 +99,8 @@ module Oxcel
               sheet,
               coerce_integers: coerce_integers,
               skip_empty: skip_empty,
-              expand_merged: expand_merged
+              expand_merged: expand_merged,
+              preserve_leading_empty: preserve_leading_empty
             ) { |row| yielder << row }
           end
         end
@@ -157,6 +161,10 @@ module Oxcel
       Cell.new(value, style: style)
     end
 
+    def rich_text(segments)
+      RichText.new(segments)
+    end
+
     def diff(
       left,
       right,
@@ -166,7 +174,9 @@ module Oxcel
       tolerance: 0.0,
       ignore_trailing_nils: true,
       coerce_integers: true,
-      max_diffs: 100
+      max_diffs: 100,
+      check_formulas: false,
+      check_merged: false
     )
       Diff.compare(
         left,
@@ -177,7 +187,9 @@ module Oxcel
         tolerance: tolerance,
         ignore_trailing_nils: ignore_trailing_nils,
         coerce_integers: coerce_integers,
-        max_diffs: max_diffs
+        max_diffs: max_diffs,
+        check_formulas: check_formulas,
+        check_merged: check_merged
       )
     end
   end

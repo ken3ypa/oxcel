@@ -88,8 +88,88 @@ module Oxcel
       self
     end
 
-    def autofit
-      @native.autofit(@index)
+    def autofit(cjk: false, min_width: nil, max_width: nil)
+      if cjk || !min_width.nil? || !max_width.nil?
+        @native.autofit_cjk(@index, min_width&.to_f, max_width&.to_f)
+      else
+        @native.autofit(@index)
+      end
+      self
+    end
+
+    def insert_image(row, col, path_or_bytes, bytes: nil, scale_width: nil, scale_height: nil, alt_text: nil, fit_to_cell: false)
+      is_bytes = if !bytes.nil?
+                   !!bytes
+                 elsif path_or_bytes.respond_to?(:read)
+                   true
+                 else
+                   path_or_bytes.is_a?(String) && path_or_bytes.encoding == Encoding::BINARY
+                 end
+      source = if path_or_bytes.respond_to?(:read)
+                 path_or_bytes.read.b
+               elsif is_bytes
+                 path_or_bytes.b
+               else
+                 path_or_bytes.to_s
+               end
+
+      options = {}
+      options["scale_width"] = scale_width.to_f unless scale_width.nil?
+      options["scale_height"] = scale_height.to_f unless scale_height.nil?
+      options["alt_text"] = alt_text.to_s unless alt_text.nil?
+      options["fit_to_cell"] = true if fit_to_cell
+      @native.insert_image(@index, row, col, source, is_bytes, options)
+      self
+    end
+
+    def add_table(first_row, first_col, last_row, last_col, name: nil, headers: nil, style: nil, total_row: nil, banded_rows: nil, autofilter: nil, header_row: nil)
+      options = {}
+      options["name"] = name.to_s unless name.nil?
+      options["headers"] = headers.map(&:to_s) unless headers.nil?
+      options["style"] = style.to_s unless style.nil?
+      options["total_row"] = !!total_row unless total_row.nil?
+      options["banded_rows"] = !!banded_rows unless banded_rows.nil?
+      options["autofilter"] = !!autofilter unless autofilter.nil?
+      options["header_row"] = !!header_row unless header_row.nil?
+      @native.add_table(@index, first_row, first_col, last_row, last_col, options)
+      self
+    end
+
+    def add_chart(row, col, type:, series:, title: nil, width: nil, height: nil)
+      normalized_series = series.map do |entry|
+        item = {}
+        item["values"] = entry[:values] || entry["values"]
+        categories = entry[:categories] || entry["categories"]
+        name = entry[:name] || entry["name"]
+        item["categories"] = categories.to_s unless categories.nil?
+        item["name"] = name.to_s unless name.nil?
+        item["values"] = item["values"].to_s unless item["values"].nil?
+        item
+      end
+      options = {
+        "type" => type.to_s,
+        "series" => normalized_series
+      }
+      options["title"] = title.to_s unless title.nil?
+      options["width"] = width.to_i unless width.nil?
+      options["height"] = height.to_i unless height.nil?
+      @native.insert_chart(@index, row, col, options)
+      self
+    end
+
+    def add_conditional_format(first_row, first_col, last_row, last_col, type:, criteria: nil, value: nil, min_value: nil, max_value: nil, formula: nil, style: nil, bar_color: nil, min_color: nil, mid_color: nil, max_color: nil)
+      options = { "type" => type.to_s }
+      options["criteria"] = criteria.to_s unless criteria.nil?
+      options["value"] = value unless value.nil?
+      options["min_value"] = min_value.to_f unless min_value.nil?
+      options["max_value"] = max_value.to_f unless max_value.nil?
+      options["formula"] = formula.to_s unless formula.nil?
+      options["format_id"] = resolve_style_id(style) unless style.nil?
+      options["bar_color"] = bar_color.to_s unless bar_color.nil?
+      options["min_color"] = min_color.to_s unless min_color.nil?
+      options["mid_color"] = mid_color.to_s unless mid_color.nil?
+      options["max_color"] = max_color.to_s unless max_color.nil?
+      @native.add_conditional_format(@index, first_row, first_col, last_row, last_col, options)
       self
     end
 

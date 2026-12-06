@@ -12,8 +12,10 @@ crate-type = ["cdylib"]
 calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false }
 magnus = "0.9"
+quick-xml = "0.42"
 rb-sys = "0.9"
 rust_xlsxwriter = { version = "0.105", features = ["constant_memory"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

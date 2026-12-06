@@ -3,8 +3,10 @@
 require "minitest/autorun"
 require "ripper"
 require "oxcel"
+require "oxcel/cli"
 require "oxcel/rails"
 require "oxcel/diff"
+require "oxcel/testing"
 require "oxcel/compat/roo"
 require "oxcel/compat/caxlsx"
 
@@ -22,12 +24,24 @@ class TypesTest < Minitest::Test
     Oxcel::Cell,
     Oxcel::Style,
     Oxcel::CellError,
+    Oxcel::RichText,
     Oxcel::Reader,
     Oxcel::Sheet,
     Oxcel::Workbook,
     Oxcel::Resource,
     Oxcel::Resource::Config,
     Oxcel::Resource::ClassMethods,
+    Oxcel::ImportError,
+    Oxcel::ImportResult,
+    Oxcel::Schema,
+    Oxcel::Schema::Config,
+    Oxcel::Schema::ClassMethods,
+    Oxcel::Template,
+    Oxcel::CLI,
+    Oxcel::Testing::Helpers,
+    Oxcel::Testing::MinitestAssertions,
+    Oxcel::Testing::SheetMatcher,
+    Oxcel::Testing::RSpecMatchers,
     Oxcel::CellDiff,
     Oxcel::DiffResult,
     Oxcel::Diff,
