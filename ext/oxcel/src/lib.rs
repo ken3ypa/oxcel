@@ -34,6 +34,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
 
     let writer_cls = module.define_class("NativeWriter", ruby.class_object())?;
     writer_cls.define_singleton_method("new", function!(NativeWriter::new, 3))?;
+    writer_cls.define_method("set_workbook_id", method!(NativeWriter::set_workbook_id, 1))?;
     writer_cls.define_method("closed?", method!(NativeWriter::is_closed, 0))?;
     writer_cls.define_method("add_format", method!(NativeWriter::add_format, 1))?;
     writer_cls.define_method("add_sheet", method!(NativeWriter::add_sheet, 2))?;

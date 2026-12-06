@@ -174,8 +174,8 @@ module Oxcel
         common_sheets.each do |sheet_name|
           break if truncated
 
-          left_enum = left_reader.each_row(sheet_name, coerce_integers: coerce_integers)
-          right_enum = right_reader.each_row(sheet_name, coerce_integers: coerce_integers)
+          left_enum = left_reader.each_row(sheet_name, coerce_integers: coerce_integers, preserve_leading_empty: true)
+          right_enum = right_reader.each_row(sheet_name, coerce_integers: coerce_integers, preserve_leading_empty: true)
 
           row_idx = 0
           loop do

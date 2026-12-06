@@ -31,6 +31,7 @@ fn escape_formula_str(s: &str) -> Cow<'_, str> {
 
 struct WriterState {
     workbook: Option<Workbook>,
+    workbook_id: u64,
     formats: Vec<Format>,
     sheet_col_widths: Vec<Vec<f64>>,
     default_date_format: Format,
@@ -47,12 +48,29 @@ pub struct NativeWriter {
 struct WriteCtx<'a> {
     ruby: &'a Ruby,
     ws: &'a mut rust_xlsxwriter::Worksheet,
+    workbook_id: u64,
     formats: &'a [Format],
     col_widths: &'a mut Vec<f64>,
     default_date_fmt: &'a Format,
     default_datetime_fmt: &'a Format,
     default_plain_fmt: &'a Format,
     escape_formulas: bool,
+}
+
+fn number_display_width(num: f64) -> f64 {
+    if !num.is_finite() {
+        return 0.0;
+    }
+    let abs = num.abs();
+    let int_digits = if abs < 1.0 {
+        1.0
+    } else {
+        abs.log10().floor() + 1.0
+    };
+    let sign = if num.is_sign_negative() { 1.0 } else { 0.0 };
+    let commas = ((int_digits - 1.0) / 3.0).floor().max(0.0);
+    let frac = if num.fract() == 0.0 { 0.0 } else { 3.0 };
+    (int_digits + sign + commas + frac).min(24.0)
 }
 
 impl<'a> WriteCtx<'a> {
@@ -120,9 +138,22 @@ impl<'a> WriteCtx<'a> {
             })
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
         let use_fmt = fmt.unwrap_or(self.default_datetime_fmt);
+        self.record_width(col, 19.0);
         self.ws
             .write_datetime_with_format(row, col, &dt, use_fmt)
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+        Ok(())
+    }
+
+    fn verify_style_owner(&self, style_wb_id: Option<u64>) -> Result<(), Error> {
+        if let Some(owner) = style_wb_id {
+            if self.workbook_id != 0 && owner != self.workbook_id {
+                return Err(Error::new(
+                    self.ruby.exception_arg_error(),
+                    "Oxcel::Style belongs to a different Oxcel::Workbook",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -130,10 +161,27 @@ impl<'a> WriteCtx<'a> {
         &mut self,
         row: u32,
         col: u16,
-        val: Value,
-        fmt: Option<&Format>,
+        mut val: Value,
+        mut fmt: Option<&'a Format>,
     ) -> Result<(), Error> {
         let ruby = self.ruby;
+        if val.respond_to("_oxcel_cell_value", false)? {
+            let inner_val: Value = val.funcall("_oxcel_cell_value", ())?;
+            let inner_fmt_id: Option<usize> = val.funcall("_oxcel_cell_style_id", ())?;
+            if val.respond_to("_oxcel_cell_workbook_id", false)? {
+                let style_wb_id: Option<u64> = val.funcall("_oxcel_cell_workbook_id", ())?;
+                self.verify_style_owner(style_wb_id)?;
+            }
+            val = inner_val;
+            if let Some(id) = inner_fmt_id {
+                fmt = Some(self.formats.get(id).ok_or_else(|| {
+                    Error::new(
+                        ruby.exception_arg_error(),
+                        format!("invalid format_id: {id}"),
+                    )
+                })?);
+            }
+        }
         if val.is_nil() {
             if let Some(f) = fmt {
                 self.ws
@@ -144,6 +192,7 @@ impl<'a> WriteCtx<'a> {
         }
 
         if val.is_kind_of(ruby.class_true_class()) {
+            self.record_width(col, 5.0);
             match fmt {
                 Some(f) => self.ws.write_boolean_with_format(row, col, true, f),
                 None => self.ws.write_boolean(row, col, true),
@@ -153,6 +202,7 @@ impl<'a> WriteCtx<'a> {
         }
 
         if val.is_kind_of(ruby.class_false_class()) {
+            self.record_width(col, 5.0);
             match fmt {
                 Some(f) => self.ws.write_boolean_with_format(row, col, false, f),
                 None => self.ws.write_boolean(row, col, false),
@@ -166,6 +216,7 @@ impl<'a> WriteCtx<'a> {
                 Ok(i) => i as f64,
                 Err(_) => val.funcall("to_f", ())?,
             };
+            self.record_width(col, number_display_width(num));
             match fmt {
                 Some(f) => self.ws.write_number_with_format(row, col, num, f),
                 None => self.ws.write_number(row, col, num),
@@ -176,6 +227,7 @@ impl<'a> WriteCtx<'a> {
 
         if let Some(flt_val) = Float::from_value(val) {
             let num = flt_val.to_f64();
+            self.record_width(col, number_display_width(num));
             match fmt {
                 Some(f) => self.ws.write_number_with_format(row, col, num, f),
                 None => self.ws.write_number(row, col, num),
@@ -209,7 +261,8 @@ impl<'a> WriteCtx<'a> {
             })?;
             let mut owned: Vec<(Option<usize>, String)> = Vec::with_capacity(segs_arr.len());
             let mut combined_width = 0.0_f64;
-            for (idx, item) in segs_arr.into_iter().enumerate() {
+            let mut checked_leading = false;
+            for item in segs_arr.into_iter() {
                 let pair = RArray::from_value(item).ok_or_else(|| {
                     Error::new(
                         ruby.exception_type_error(),
@@ -217,12 +270,25 @@ impl<'a> WriteCtx<'a> {
                     )
                 })?;
                 let mut text: String = pair.entry(0)?;
-                if idx == 0 && self.escape_formulas {
-                    text = escape_formula_str(&text).into_owned();
-                }
                 let style_id: Option<usize> = pair.entry(1)?;
+                if pair.len() >= 3 {
+                    let style_wb_id: Option<u64> = pair.entry(2)?;
+                    self.verify_style_owner(style_wb_id)?;
+                }
+                if text.is_empty() {
+                    continue;
+                }
+                if !checked_leading {
+                    checked_leading = true;
+                    if self.escape_formulas {
+                        text = escape_formula_str(&text).into_owned();
+                    }
+                }
                 combined_width += cjk_display_width(&text);
                 owned.push((style_id, text));
+            }
+            if owned.is_empty() {
+                return self.write_string_value(row, col, "", fmt);
             }
             self.record_width(col, combined_width);
             let mut rich_refs: Vec<(&Format, &str)> = Vec::with_capacity(owned.len());
@@ -263,6 +329,8 @@ impl<'a> WriteCtx<'a> {
         if val.respond_to("_oxcel_url", false)? {
             let url_str: String = val.funcall("_oxcel_url", ())?;
             let text_opt: Option<String> = val.funcall("_oxcel_text", ())?;
+            let display = text_opt.as_deref().unwrap_or(url_str.as_str());
+            self.record_width(col, cjk_display_width(display));
             let mut link = Url::new(&url_str);
             if let Some(ref t) = text_opt {
                 link = link.set_text(t);
@@ -300,6 +368,7 @@ impl<'a> WriteCtx<'a> {
 
         if val.is_kind_of(ruby.class_numeric()) {
             let num: f64 = val.funcall("to_f", ())?;
+            self.record_width(col, number_display_width(num));
             match fmt {
                 Some(f) => self.ws.write_number_with_format(row, col, num, f),
                 None => self.ws.write_number(row, col, num),
@@ -316,7 +385,7 @@ impl<'a> WriteCtx<'a> {
         &mut self,
         row_idx: u32,
         values: RArray,
-        row_fmt: Option<&Format>,
+        row_fmt: Option<&'a Format>,
         col_fmt_ids: &[Option<usize>],
     ) -> Result<(), Error> {
         let ruby = self.ruby;
@@ -333,7 +402,7 @@ impl<'a> WriteCtx<'a> {
                     format!("column index {col_idx} exceeds Excel maximum ({EXCEL_MAX_COL})"),
                 )
             })?;
-            let mut val = raw_val;
+            let val = raw_val;
             let mut cell_fmt = row_fmt;
 
             if let Some(Some(id)) = col_fmt_ids.get(col_idx) {
@@ -343,20 +412,6 @@ impl<'a> WriteCtx<'a> {
                         format!("invalid format_id: {id}"),
                     )
                 })?);
-            }
-
-            if val.respond_to("_oxcel_cell_value", false)? {
-                let inner_val: Value = val.funcall("_oxcel_cell_value", ())?;
-                let inner_fmt_id: Option<usize> = val.funcall("_oxcel_cell_style_id", ())?;
-                val = inner_val;
-                if let Some(id) = inner_fmt_id {
-                    cell_fmt = Some(self.formats.get(id).ok_or_else(|| {
-                        Error::new(
-                            ruby.exception_arg_error(),
-                            format!("invalid format_id: {id}"),
-                        )
-                    })?);
-                }
             }
 
             self.write_cell(row_idx, col, val, cell_fmt)?;
@@ -400,6 +455,7 @@ impl NativeWriter {
         Self {
             state: RefCell::new(WriterState {
                 workbook: Some(Workbook::new()),
+                workbook_id: 0,
                 formats: Vec::new(),
                 sheet_col_widths: Vec::new(),
                 default_date_format: Format::new().set_num_format(&df),
@@ -408,6 +464,12 @@ impl NativeWriter {
                 escape_formulas,
             }),
         }
+    }
+
+    pub fn set_workbook_id(ruby: &Ruby, rb_self: &Self, id: u64) -> Result<(), Error> {
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        st.workbook_id = id;
+        Ok(())
     }
 
     pub fn is_closed(&self) -> bool {
@@ -483,6 +545,7 @@ impl NativeWriter {
         let mut st = rb_self.borrow_state_mut(ruby)?;
         let WriterState {
             workbook,
+            workbook_id,
             formats,
             sheet_col_widths,
             default_date_format,
@@ -515,6 +578,7 @@ impl NativeWriter {
         let mut ctx = WriteCtx {
             ruby,
             ws,
+            workbook_id: *workbook_id,
             formats,
             col_widths,
             default_date_fmt: default_date_format,
@@ -538,6 +602,7 @@ impl NativeWriter {
         let mut st = rb_self.borrow_state_mut(ruby)?;
         let WriterState {
             workbook,
+            workbook_id,
             formats,
             sheet_col_widths,
             default_date_format,
@@ -570,6 +635,7 @@ impl NativeWriter {
         let mut ctx = WriteCtx {
             ruby,
             ws,
+            workbook_id: *workbook_id,
             formats,
             col_widths,
             default_date_fmt: default_date_format,
@@ -618,6 +684,7 @@ impl NativeWriter {
         let mut st = rb_self.borrow_state_mut(ruby)?;
         let WriterState {
             workbook,
+            workbook_id,
             formats,
             sheet_col_widths,
             default_date_format,
@@ -650,6 +717,7 @@ impl NativeWriter {
         let mut ctx = WriteCtx {
             ruby,
             ws,
+            workbook_id: *workbook_id,
             formats,
             col_widths,
             default_date_fmt: default_date_format,
@@ -679,6 +747,7 @@ impl NativeWriter {
         let WriterState {
             workbook,
             formats,
+            sheet_col_widths,
             default_plain_format,
             escape_formulas,
             ..
@@ -703,6 +772,18 @@ impl NativeWriter {
         } else {
             Cow::Borrowed(text.as_str())
         };
+        if first_col == last_col {
+            if let Some(col_widths) = sheet_col_widths.get_mut(sheet_idx) {
+                let idx = usize::from(first_col);
+                if idx >= col_widths.len() {
+                    col_widths.resize(idx + 1, 0.0);
+                }
+                let width = cjk_display_width(sanitized.as_ref());
+                if width > col_widths[idx] {
+                    col_widths[idx] = width;
+                }
+            }
+        }
         ws.merge_range(
             first_row,
             first_col,

@@ -289,8 +289,8 @@ module Oxcel
         truncated = false
         limit = max_errors && max_errors > 0 ? max_errors : nil
 
-        header_line = stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors|
-          total_rows += 1
+        header_line = stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors, _line, is_header_error|
+          total_rows += 1 unless is_header_error
           if row_errors.empty?
             rows << record
           else
@@ -319,7 +319,7 @@ module Oxcel
           return enum_for(:each_valid_row, path_or_io, sheet: sheet, format: format, on_error: on_error)
         end
 
-        stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors, line_number|
+        stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors, line_number, _is_header_error|
           if row_errors.empty?
             yield record, line_number
           elsif on_error.respond_to?(:call)
@@ -427,7 +427,7 @@ module Oxcel
                 message: "required header #{col.header.inspect} not found"
               )
             end
-            yield({}, missing_errors, header_line || 1)
+            yield({}, missing_errors, header_line || 1, true)
             return header_line
           end
 
@@ -446,7 +446,7 @@ module Oxcel
             next if raw_row.all? { |cell| cell.nil? || (cell.is_a?(String) && cell.strip.empty?) }
 
             record, row_errors = parse_and_validate_row(raw_row, line_num, cols, col_map)
-            yield record, row_errors, line_num
+            yield record, row_errors, line_num, false
           end
 
           header_line
@@ -513,7 +513,6 @@ module Oxcel
         return "" if val.nil?
 
         text = val.to_s.tr("　", " ").gsub(/[\r\n]+/, " ").strip
-        # Strip common parenthetical suffixes such as "(必須)", "（任意）", "(Required)"
         text = text.sub(/\s*[（(][^）)]*[）)]\s*\z/, "")
         text.gsub(/\s+/, " ").strip.downcase
       end
@@ -653,7 +652,12 @@ module Oxcel
         return [val, nil] if val.is_a?(Date) && !val.is_a?(DateTime)
         return [val.to_date, nil] if val.respond_to?(:to_date)
 
-        [Date.parse(val.to_s), nil]
+        str = val.to_s.strip
+        if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日\z/.match(str))
+          return [Date.new(match[1].to_i, match[2].to_i, match[3].to_i), nil]
+        end
+
+        [Date.parse(str), nil]
       rescue Date::Error, ArgumentError
         [nil, "must be a valid date"]
       end
@@ -662,7 +666,22 @@ module Oxcel
         return [val, nil] if val.is_a?(Time)
         return [val.to_time, nil] if val.respond_to?(:to_time)
 
-        [Time.parse(val.to_s), nil]
+        str = val.to_s.strip
+        if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/.match(str))
+          return [
+            Time.new(
+              match[1].to_i,
+              match[2].to_i,
+              match[3].to_i,
+              match[4].to_i,
+              match[5].to_i,
+              match[6].to_i
+            ),
+            nil
+          ]
+        end
+
+        [Time.parse(str), nil]
       rescue ArgumentError
         [nil, "must be a valid datetime"]
       end
@@ -704,8 +723,8 @@ module Oxcel
 
       def to_hankaku(str)
         str.tr(
-          "０-９Ａ-Ｚａ-ｚ　，．＋－／：＿＠",
-          "0-9A-Za-z ,.+-/:_@"
+          "０-９Ａ-Ｚａ-ｚ　，．＋－−／：＿＠",
+          "0-9A-Za-z ,.+--/:_@"
         )
       end
     end

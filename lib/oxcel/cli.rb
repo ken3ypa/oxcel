@@ -101,6 +101,8 @@ module Oxcel
         opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
       end
       parser.parse!(args)
+      raise ArgumentError, "rows count must be >= 0" if limit < 0
+
       path = args.shift
       raise ArgumentError, "file path is required" if path.nil?
 
@@ -122,14 +124,14 @@ module Oxcel
       widths = Array.new(col_count, 0)
       formatted.each do |row|
         row.each_with_index do |text, col_idx|
-          len = text.length
-          widths[col_idx] = len if len > widths[col_idx]
+          w = display_width(text)
+          widths[col_idx] = w if w > widths[col_idx]
         end
       end
 
       formatted.each_with_index do |row, row_idx|
         line = widths.each_with_index.map do |width, col_idx|
-          (row[col_idx] || "").ljust(width)
+          pad_display(row[col_idx] || "", width)
         end.join(" | ")
         @stdout.puts(line)
         if row_idx == 0 && formatted.size > 1
@@ -198,6 +200,31 @@ module Oxcel
       return val.to_i if val.match?(/\A\d+\z/)
 
       val
+    end
+
+    def display_width(text)
+      width = 0
+      text.each_codepoint do |cp|
+        width += wide_codepoint?(cp) ? 2 : 1
+      end
+      width
+    end
+
+    def pad_display(text, target_width)
+      pad = target_width - display_width(text)
+      pad > 0 ? "#{text}#{' ' * pad}" : text
+    end
+
+    def wide_codepoint?(cp)
+      (cp >= 0x1100 && cp <= 0x115F) ||
+        (cp >= 0x2E80 && cp <= 0x303E) ||
+        (cp >= 0x3041 && cp <= 0x33FF) ||
+        (cp >= 0x3400 && cp <= 0x4DBF) ||
+        (cp >= 0x4E00 && cp <= 0x9FFF) ||
+        (cp >= 0xAC00 && cp <= 0xD7A3) ||
+        (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFF01 && cp <= 0xFF60) ||
+        (cp >= 0xFFE0 && cp <= 0xFFE6)
     end
   end
 end

@@ -75,6 +75,7 @@ module Oxcel
     def initialize: (untyped value, ?style: Style?) -> void
     def _oxcel_cell_value: () -> untyped
     def _oxcel_cell_style_id: () -> Integer?
+    def _oxcel_cell_workbook_id: () -> Integer?
     def ==: (untyped other) -> bool
     alias eql? ==
     def hash: () -> Integer
@@ -107,7 +108,7 @@ module Oxcel
     attr_reader segments: Array[[String, Style?]]
 
     def initialize: (Array[untyped] segments) -> void
-    def _oxcel_rich_segments: () -> Array[[String, Integer?]]
+    def _oxcel_rich_segments: () -> Array[[String, Integer?, Integer?]]
     def to_s: () -> String
     def ==: (untyped other) -> bool
     alias eql? ==

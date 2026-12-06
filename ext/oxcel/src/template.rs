@@ -29,11 +29,11 @@ impl TemplateVal {
                 if n.is_finite()
                     && n.fract() == 0.0
                     && *n >= (i64::MIN as f64)
-                    && *n <= (i64::MAX as f64)
+                    && *n < (i64::MAX as f64)
                 {
                     #[allow(
                         clippy::cast_possible_truncation,
-                        reason = "Value is verified finite, integral, and within i64 bounds"
+                        reason = "Value is verified finite, integral, and strictly within i64 bounds"
                     )]
                     let int_val = *n as i64;
                     int_val.to_string()
@@ -67,14 +67,27 @@ fn value_to_template_val(ruby: &Ruby, val: Value) -> Result<TemplateVal, Error> 
             Ok(i) => i as f64,
             Err(_) => val.funcall("to_f", ())?,
         };
-        return Ok(TemplateVal::Num(num));
+        return Ok(if num.is_finite() {
+            TemplateVal::Num(num)
+        } else {
+            TemplateVal::Empty
+        });
     }
     if let Some(flt_val) = Float::from_value(val) {
-        return Ok(TemplateVal::Num(flt_val.to_f64()));
+        let num = flt_val.to_f64();
+        return Ok(if num.is_finite() {
+            TemplateVal::Num(num)
+        } else {
+            TemplateVal::Empty
+        });
     }
     if val.is_kind_of(ruby.class_numeric()) {
         let num: f64 = val.funcall("to_f", ())?;
-        return Ok(TemplateVal::Num(num));
+        return Ok(if num.is_finite() {
+            TemplateVal::Num(num)
+        } else {
+            TemplateVal::Empty
+        });
     }
     let s: String = val.funcall("to_s", ())?;
     Ok(TemplateVal::Str(s))
@@ -344,6 +357,8 @@ fn render_cell_with_value(
     }
 }
 
+const EMPTY_VAL: TemplateVal = TemplateVal::Empty;
+
 fn resolve_key<'a>(
     key: &str,
     scalars: &'a HashMap<String, TemplateVal>,
@@ -352,9 +367,7 @@ fn resolve_key<'a>(
     if let Some((table_name, row_map)) = row_scope {
         let prefix = format!("{table_name}.");
         if let Some(col_key) = key.strip_prefix(&prefix) {
-            if let Some(v) = row_map.get(col_key) {
-                return Some(v);
-            }
+            return Some(row_map.get(col_key).unwrap_or(&EMPTY_VAL));
         }
         if let Some(v) = row_map.get(key) {
             return Some(v);
@@ -363,8 +376,164 @@ fn resolve_key<'a>(
     scalars.get(key)
 }
 
+fn remove_attr(tag: &str, attr_name: &str) -> String {
+    let needle = format!("{attr_name}=\"");
+    let bytes = tag.as_bytes();
+    let mut search_from = 0;
+    while let Some(pos) = tag[search_from..].find(&needle) {
+        let abs = search_from + pos;
+        let valid_boundary = abs > 0 && bytes.get(abs - 1).is_some_and(|b| b.is_ascii_whitespace());
+        if valid_boundary {
+            let val_start = abs + needle.len();
+            if let Some(end_rel) = tag[val_start..].find('"') {
+                let mut out = String::with_capacity(tag.len());
+                out.push_str(&tag[..abs - 1]);
+                out.push_str(&tag[val_start + end_rel + 1..]);
+                return out;
+            }
+        }
+        search_from = abs + 1;
+    }
+    tag.to_string()
+}
+
+fn rewrite_formula_row_refs(formula: &str, orig_row: u32, new_row: u32) -> String {
+    let orig_str = orig_row.to_string();
+    let new_str = new_row.to_string();
+    let bytes = formula.as_bytes();
+    let mut out = String::with_capacity(formula.len() + 8);
+    let mut i = 0;
+    let mut in_quotes = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            in_quotes = !in_quotes;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if in_quotes {
+            if let Some(ch) = formula[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+            continue;
+        }
+        if b.is_ascii_uppercase() {
+            let prev_ok = i == 0
+                || !bytes[i - 1].is_ascii_alphanumeric()
+                    && bytes[i - 1] != b'_'
+                    && bytes[i - 1] != b'.';
+            if prev_ok {
+                let col_start = i;
+                while i < bytes.len() && bytes[i].is_ascii_uppercase() {
+                    i += 1;
+                }
+                let col_len = i - col_start;
+                if col_len <= 3
+                    && i < bytes.len()
+                    && bytes[i].is_ascii_digit()
+                    && formula[i..].starts_with(&orig_str)
+                {
+                    let after_digits = i + orig_str.len();
+                    let next_ok = after_digits >= bytes.len()
+                        || (!bytes[after_digits].is_ascii_alphanumeric()
+                            && bytes[after_digits] != b'_'
+                            && bytes[after_digits] != b'('
+                            && bytes[after_digits] != b'!');
+                    if next_ok {
+                        out.push_str(&formula[col_start..i]);
+                        out.push_str(&new_str);
+                        i = after_digits;
+                        continue;
+                    }
+                }
+                out.push_str(&formula[col_start..i]);
+                continue;
+            }
+        }
+        if let Some(ch) = formula[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn rewrite_formula_tag_body(inner_xml: &str, orig_row: u32, new_row: u32) -> String {
+    let Some(f_start) = inner_xml.find("<f") else {
+        return inner_xml.to_string();
+    };
+    let next_byte = inner_xml.as_bytes().get(f_start + 2).copied();
+    if !matches!(next_byte, Some(b'>' | b' ' | b'/')) {
+        return inner_xml.to_string();
+    }
+    let Some(f_open_end_rel) = inner_xml[f_start..].find('>') else {
+        return inner_xml.to_string();
+    };
+    let f_body_start = f_start + f_open_end_rel + 1;
+    if inner_xml.as_bytes().get(f_body_start.saturating_sub(2)) == Some(&b'/') {
+        return inner_xml.to_string();
+    }
+    let Some(f_close_rel) = inner_xml[f_body_start..].find("</f>") else {
+        return inner_xml.to_string();
+    };
+    let f_body_end = f_body_start + f_close_rel;
+    let updated_formula =
+        rewrite_formula_row_refs(&inner_xml[f_body_start..f_body_end], orig_row, new_row);
+    let mut out = String::with_capacity(inner_xml.len() + 8);
+    out.push_str(&inner_xml[..f_body_start]);
+    out.push_str(&updated_formula);
+    out.push_str(&inner_xml[f_body_end..]);
+    out
+}
+
+fn strip_formula_cached_value(inner_xml: &str) -> String {
+    if !inner_xml.contains("<f") {
+        return inner_xml.to_string();
+    }
+    let Some(v_start) = inner_xml.find("<v") else {
+        return inner_xml.to_string();
+    };
+    if let Some(v_end_rel) = inner_xml[v_start..].find("</v>") {
+        let mut out = String::with_capacity(inner_xml.len());
+        out.push_str(&inner_xml[..v_start]);
+        out.push_str(&inner_xml[v_start + v_end_rel + "</v>".len()..]);
+        return out;
+    }
+    inner_xml.to_string()
+}
+
+fn strip_xml_element_containing(xml: &str, tag_name: &str, needle: &str) -> String {
+    let open_prefix = format!("<{tag_name} ");
+    let mut out = String::with_capacity(xml.len());
+    let mut pos = 0;
+    while let Some(rel) = xml[pos..].find(&open_prefix) {
+        let start = pos + rel;
+        let Some(end_rel) = xml[start..].find("/>") else {
+            break;
+        };
+        let end = start + end_rel + 2;
+        let elem = &xml[start..end];
+        if elem.contains(needle) {
+            out.push_str(&xml[pos..start]);
+        } else {
+            out.push_str(&xml[pos..end]);
+        }
+        pos = end;
+    }
+    out.push_str(&xml[pos..]);
+    out
+}
+
 fn render_cell_xml(
     cell_xml: &str,
+    orig_row: u32,
     new_row: u32,
     shared_strings: &[String],
     scalars: &HashMap<String, TemplateVal>,
@@ -425,10 +594,23 @@ fn render_cell_xml(
     }
 
     let new_ref = format!("{col}{new_row}");
-    let updated_open = replace_attr_r(open_tag, &new_ref);
-    let mut out = String::with_capacity(cell_xml.len() + 8);
+    let rest = &cell_xml[open_end + 1..];
+    let has_formula = rest.contains("<f>") || rest.contains("<f ");
+    let mut updated_open = replace_attr_r(open_tag, &new_ref);
+    let body = if has_formula {
+        updated_open = remove_attr(&updated_open, "t");
+        let stripped = strip_formula_cached_value(rest);
+        if row_scope.is_some() && new_row != orig_row {
+            rewrite_formula_tag_body(&stripped, orig_row, new_row)
+        } else {
+            stripped
+        }
+    } else {
+        rest.to_string()
+    };
+    let mut out = String::with_capacity(updated_open.len() + body.len());
     out.push_str(&updated_open);
-    out.push_str(&cell_xml[open_end + 1..]);
+    out.push_str(&body);
     out
 }
 
@@ -472,6 +654,28 @@ fn detect_table_for_row<'a>(
     None
 }
 
+fn map_range_start(r: u32, row_map: &HashMap<u32, (u32, u32)>) -> Option<u32> {
+    if let Some(&(first, _)) = row_map.get(&r) {
+        return Some(first);
+    }
+    row_map
+        .iter()
+        .filter(|(&orig, _)| orig > r)
+        .min_by_key(|(&orig, _)| orig)
+        .map(|(_, &(first, _))| first)
+}
+
+fn map_range_end(r: u32, row_map: &HashMap<u32, (u32, u32)>) -> Option<u32> {
+    if let Some(&(_, last)) = row_map.get(&r) {
+        return Some(last);
+    }
+    row_map
+        .iter()
+        .filter(|(&orig, _)| orig < r)
+        .max_by_key(|(&orig, _)| orig)
+        .map(|(_, &(_, last))| last)
+}
+
 fn rewrite_merge_cells(tail_xml: &str, row_map: &HashMap<u32, (u32, u32)>) -> String {
     let Some(mc_start) = tail_xml.find("<mergeCells") else {
         return tail_xml.to_string();
@@ -504,9 +708,9 @@ fn rewrite_merge_cells(tail_xml: &str, row_map: &HashMap<u32, (u32, u32)>) -> St
                     new_merges.push(format!("<mergeCell ref=\"{c1}{r}:{c2}{r}\"/>"));
                 }
             }
-        } else {
-            let new_r1 = row_map.get(&r1).map(|(f, _)| *f).unwrap_or(r1);
-            let new_r2 = row_map.get(&r2).map(|(_, l)| *l).unwrap_or(r2);
+        } else if let (Some(new_r1), Some(new_r2)) =
+            (map_range_start(r1, row_map), map_range_end(r2, row_map))
+        {
             if new_r2 >= new_r1 {
                 new_merges.push(format!("<mergeCell ref=\"{c1}{new_r1}:{c2}{new_r2}\"/>"));
             }
@@ -569,10 +773,17 @@ fn transform_worksheet_xml(
     tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
     escape_formulas: bool,
 ) -> String {
-    let Some(sd_open_start) = xml.find("<sheetData>") else {
+    let Some(sd_open_start) = xml.find("<sheetData") else {
         return xml.to_string();
     };
-    let sd_body_start = sd_open_start + "<sheetData>".len();
+    let Some(sd_open_end_rel) = xml[sd_open_start..].find('>') else {
+        return xml.to_string();
+    };
+    let sd_open_tag = &xml[sd_open_start..=sd_open_start + sd_open_end_rel];
+    if sd_open_tag.ends_with("/>") {
+        return xml.to_string();
+    }
+    let sd_body_start = sd_open_start + sd_open_end_rel + 1;
     let Some(sd_close_rel) = xml[sd_body_start..].find("</sheetData>") else {
         return xml.to_string();
     };
@@ -633,6 +844,7 @@ fn transform_worksheet_xml(
                 for cell in &cells {
                     new_body.push_str(&render_cell_xml(
                         cell,
+                        orig_row,
                         cur_row,
                         shared_strings,
                         scalars,
@@ -653,6 +865,7 @@ fn transform_worksheet_xml(
             for cell in &cells {
                 new_body.push_str(&render_cell_xml(
                     cell,
+                    orig_row,
                     cur_row,
                     shared_strings,
                     scalars,
@@ -669,7 +882,7 @@ fn transform_worksheet_xml(
 
     let mut out = String::with_capacity(new_head.len() + new_body.len() + new_tail.len() + 32);
     out.push_str(&new_head);
-    out.push_str("<sheetData>");
+    out.push_str(sd_open_tag);
     out.push_str(&new_body);
     out.push_str("</sheetData>");
     out.push_str(&new_tail);
@@ -726,6 +939,40 @@ fn render_template_pure(
                 writer
                     .add_directory(&name, options)
                     .map_err(|e| format!("Failed writing directory {name}: {e}"))?;
+                continue;
+            }
+
+            if name == "xl/calcChain.xml" {
+                continue;
+            }
+
+            if name == "[Content_Types].xml" {
+                let mut xml = String::new();
+                entry
+                    .read_to_string(&mut xml)
+                    .map_err(|e| format!("Failed reading {name}: {e}"))?;
+                let cleaned = strip_xml_element_containing(&xml, "Override", "calcChain.xml");
+                writer
+                    .start_file(&name, options)
+                    .map_err(|e| format!("Failed starting {name}: {e}"))?;
+                writer
+                    .write_all(cleaned.as_bytes())
+                    .map_err(|e| format!("Failed writing {name}: {e}"))?;
+                continue;
+            }
+
+            if name == "xl/_rels/workbook.xml.rels" {
+                let mut xml = String::new();
+                entry
+                    .read_to_string(&mut xml)
+                    .map_err(|e| format!("Failed reading {name}: {e}"))?;
+                let cleaned = strip_xml_element_containing(&xml, "Relationship", "calcChain.xml");
+                writer
+                    .start_file(&name, options)
+                    .map_err(|e| format!("Failed starting {name}: {e}"))?;
+                writer
+                    .write_all(cleaned.as_bytes())
+                    .map_err(|e| format!("Failed writing {name}: {e}"))?;
                 continue;
             }
 

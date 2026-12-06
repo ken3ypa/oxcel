@@ -141,6 +141,9 @@ module Oxcel
     sig { returns(T.nilable(::Integer)) }
     def _oxcel_cell_style_id; end
 
+    sig { returns(T.nilable(::Integer)) }
+    def _oxcel_cell_workbook_id; end
+
     sig { params(other: T.untyped).returns(T::Boolean) }
     def ==(other); end
 
@@ -207,7 +210,7 @@ module Oxcel
     sig { returns(T::Array[[::String, T.nilable(::Oxcel::Style)]]) }
     def segments; end
 
-    sig { returns(T::Array[[::String, T.nilable(::Integer)]]) }
+    sig { returns(T::Array[[::String, T.nilable(::Integer), T.nilable(::Integer)]]) }
     def _oxcel_rich_segments; end
 
     sig { returns(::String) }

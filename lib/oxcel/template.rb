@@ -76,11 +76,12 @@ module Oxcel
     private_class_method :flatten_row_hash
 
     def normalize_scalar(value)
-      case value
-      when Date
-        value.strftime("%Y-%m-%d")
-      when Time
+      if defined?(DateTime) && value.is_a?(DateTime)
         value.strftime("%Y-%m-%d %H:%M:%S")
+      elsif value.is_a?(Time)
+        value.strftime("%Y-%m-%d %H:%M:%S")
+      elsif value.is_a?(Date)
+        value.strftime("%Y-%m-%d")
       else
         value
       end

@@ -87,6 +87,10 @@ module Oxcel
       @style&.id
     end
 
+    def _oxcel_cell_workbook_id
+      @style&.workbook&.object_id
+    end
+
     def ==(other)
       other.is_a?(Cell) && @value == other.value && @style == other.style
     end
@@ -177,7 +181,7 @@ module Oxcel
     end
 
     def _oxcel_rich_segments
-      @segments.map { |text, style| [text, style&.id] }
+      @segments.map { |text, style| [text, style&.id, style&.workbook&.object_id] }
     end
 
     def to_s

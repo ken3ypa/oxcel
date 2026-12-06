@@ -379,9 +379,15 @@ where
     E: std::fmt::Display,
 {
     let has_valid_dims = dims.end >= dims.start && (dims.start != (0, 0) || dims.end != (0, 0));
-    let mut start_col = if has_valid_dims { dims.start.1 } else { 0 };
+    let mut start_col = if opts.preserve_leading_empty {
+        0
+    } else if has_valid_dims {
+        dims.start.1
+    } else {
+        0
+    };
     let initial_capa = if has_valid_dims {
-        ((dims.end.1 - dims.start.1 + 1) as usize).min(STREAM_INITIAL_CAPA_LIMIT)
+        ((dims.end.1.saturating_sub(start_col) + 1) as usize).min(STREAM_INITIAL_CAPA_LIMIT)
     } else {
         16
     };
@@ -1013,6 +1019,12 @@ impl NativeReader {
                 expand_range_merged(&mut range, &merged);
             }
 
+            let leading_cols = if preserve_leading_empty {
+                range.start().map(|(_, c)| c as usize).unwrap_or(0)
+            } else {
+                0
+            };
+
             if preserve_leading_empty && !skip_empty {
                 if let Some((start_r, _)) = range.start() {
                     for _ in 0..start_r {
@@ -1025,7 +1037,10 @@ impl NativeReader {
                 if skip_empty && row.iter().all(|c| matches!(c, Data::Empty)) {
                     continue;
                 }
-                let rb_row = ruby.ary_new_capa(row.len());
+                let rb_row = ruby.ary_new_capa(leading_cols + row.len());
+                for _ in 0..leading_cols {
+                    rb_row.push(ruby.qnil())?;
+                }
                 for cell in row {
                     rb_row.push(data_to_ruby(ruby, cell, coerce_integers)?)?;
                 }

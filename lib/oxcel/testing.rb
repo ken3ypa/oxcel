@@ -23,7 +23,8 @@ module Oxcel
       def open_source(source)
         return source if source.is_a?(Oxcel::Reader)
 
-        if source.is_a?(String) && source.encoding == Encoding::BINARY && source.start_with?("PK\x03\x04".b)
+        if source.is_a?(String) && source.encoding == Encoding::BINARY &&
+           (source.start_with?("PK\x03\x04".b) || source.start_with?("\xD0\xCF\x11\xE0".b))
           Oxcel::Reader.from_bytes(source)
         else
           Oxcel::Reader.new(source)
