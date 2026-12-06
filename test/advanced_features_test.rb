@@ -1308,6 +1308,64 @@ class AdvancedFeaturesTest < Minitest::Test
     end
   end
 
+  def test_post_audit_template_deleted_row_ref_multi_table_empty_array_and_missing_cell_r
+    empty_tbl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Inv") do |s|
+        s.add_row(%w[Item Price])
+        s.add_row(["{{items.name}}", "{{items.price}}"])
+        s.add_row(["Total", Oxcel.formula("=SUM(B2:B2)")])
+      end
+    end
+    out_empty = Oxcel::Template.render_bytes(empty_tbl, { items: [] })
+    Oxcel.open_bytes(out_empty) do |reader|
+      assert_equal "SUM(#REF!)", reader.formulas("Inv")[[1, 1]]
+    end
+
+    two_tbl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Two") do |s|
+        s.add_row(["Table1"])
+        s.add_row(["{{t1.name}}", "{{t1.val}}"])
+        s.add_row(["Discount", 0.1])
+        s.add_row(["{{t2.name}}", "{{t2.val}}", Oxcel.formula("=B4*(1-$B$3)"), Oxcel.formula("=SUM(B$4:B4)")])
+      end
+    end
+    out_two = Oxcel::Template.render_bytes(
+      two_tbl,
+      {
+        t1: [{ name: "A", val: 1 }, { name: "B", val: 2 }, { name: "C", val: 3 }],
+        t2: [{ name: "X", val: 100 }, { name: "Y", val: 200 }]
+      }
+    )
+    Oxcel.open_bytes(out_two) do |reader|
+      formulas = reader.formulas("Two")
+      assert_equal "B6*(1-$B$5)", formulas[[5, 2]]
+      assert_equal "SUM(B$6:B6)", formulas[[5, 3]]
+      assert_equal "B7*(1-$B$5)", formulas[[6, 2]]
+      assert_equal "SUM(B$6:B7)", formulas[[6, 3]]
+    end
+
+    scalar_arr_tmpl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") { |s| s.add_row(["Tags: {{tags}}", "{{tags}}"]) }
+    end
+    out_tags = Oxcel::Template.render_bytes(scalar_arr_tmpl, { tags: [] })
+    assert_equal [["Tags: ", ""]], Oxcel.read(StringIO.new(out_tags))
+
+    no_r_xml = <<~XML
+      <?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c t="inlineStr"><is><t>{{a}}</t></is></c>
+            <c t="inlineStr"><is><t>{{b}}</t></is></c>
+          </row>
+        </sheetData>
+      </worksheet>
+    XML
+    no_r_tmpl = replace_zip_entry(scalar_arr_tmpl, "xl/worksheets/sheet1.xml", no_r_xml)
+    out_no_r = Oxcel::Template.render_bytes(no_r_tmpl, { a: "First", b: "Second" })
+    assert_equal [%w[First Second]], Oxcel.read(StringIO.new(out_no_r))
+  end
+
   private
 
   def build_zip_bytes(entries)
