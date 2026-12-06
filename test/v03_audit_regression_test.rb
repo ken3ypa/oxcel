@@ -402,7 +402,85 @@ class V03AuditRegressionTest < Minitest::Test
     end
   end
 
+  def test_writer_hyperlink_escape_empty_save_recovery_row_bounds_and_constant_memory
+    link_bytes = Oxcel.to_bytes(escape_formulas: true) do |wb|
+      wb.add_sheet("Links") do |s|
+        s.add_row([Oxcel.link("file:///file://=1+1")])
+      end
+    end
+    assert_equal [["'=1+1"]], Oxcel.open_bytes(link_bytes).read("Links")
+
+    wb = Oxcel::Workbook.new
+    assert_raises(Oxcel::FileError) { wb.save("/nonexistent_dir_oxcel_test/out.xlsx") }
+    wb.add_sheet("AfterErr") { |s| s.add_row(["recovered"]) }
+    recovered_bytes = wb.to_bytes
+    assert_includes Oxcel.open_bytes(recovered_bytes).sheet_names, "AfterErr"
+
+    wb2 = Oxcel::Workbook.new(constant_memory: false)
+    s2 = wb2.add_sheet("Bounds")
+    assert_raises(ArgumentError) { s2.write_cell(1_048_576, 0, nil) }
+    assert_raises(ArgumentError) { s2.write_cell(1_048_576, 0, "x") }
+
+    cm_bytes = Oxcel.to_bytes(constant_memory: true) do |cm_wb|
+      cm_wb.add_sheet("CM") do |s|
+        s.row_height(1, 24)
+        s.add_row(["r0"])
+        s.add_row(["r1"])
+      end
+    end
+    assert_equal [["r0"], ["r1"]], Oxcel.open_bytes(cm_bytes).read("CM")
+  end
+
+  def test_writer_align_valign_order_rich_text_error_value_and_unbound_style
+    wb = Oxcel::Workbook.new(constant_memory: false, escape_formulas: true)
+    assert_raises(ArgumentError) { wb.add_style(align: :top) }
+
+    st_a = wb.add_style(valign: :vcenter, align: :general)
+    st_b = wb.add_style(align: :general, valign: :vcenter)
+    bold = wb.add_style(bold: true)
+    bg = wb.add_style(bg_color: "#FFEECC")
+
+    wb.add_sheet("Fmt") do |s|
+      s.add_row(["a", "b"], styles: [st_a, st_b])
+      s.add_row([Oxcel.cell(Oxcel.rich_text([["only", bold]]), style: bg)])
+      s.add_row([Oxcel.rich_text([["\x01", nil], ["=SUM(1,2)", bold]])])
+      s.add_row([Oxcel::ErrorValue.new("#DIV/0!")])
+    end
+
+    bytes = wb.to_bytes
+    styles_xml = read_zip_entry(bytes, "xl/styles.xml")
+    assert_includes styles_xml, 'vertical="center"'
+    assert_includes styles_xml, "FFEECC"
+
+    rows = Oxcel.open_bytes(bytes).read("Fmt")
+    assert_equal "only", rows[1][0]
+    assert rows[2][0].start_with?("'"), "Expected leading apostrophe at index 0, got #{rows[2][0].inspect}"
+    assert_equal Oxcel::ErrorValue.new("#DIV/0!"), rows[3][0]
+
+    wb_err = Oxcel::Workbook.new(constant_memory: false)
+    wb_err.add_style(bold: true)
+    unbound = Oxcel::Style.new(0)
+    assert_raises(ArgumentError) do
+      wb_err.add_sheet("S") { |s| s.add_row([Oxcel.cell("x", style: unbound)]) }
+    end
+    assert_raises(ArgumentError) do
+      wb_err.add_sheet("S2") { |s| s.add_row([Oxcel.rich_text([["x", unbound]])]) }
+    end
+  end
+
   private
+
+  def read_zip_entry(zip_bytes, target_name)
+    Tempfile.create(["zip_read", ".xlsx"]) do |tmp|
+      tmp.binmode
+      tmp.write(zip_bytes)
+      tmp.flush
+      out, _err, status = Open3.capture3("unzip", "-p", tmp.path, target_name)
+      raise "Failed reading #{target_name}" unless status.success?
+
+      out
+    end
+  end
 
   def replace_zip_entry(zip_bytes, target_name, new_content)
     Tempfile.create(["zip_patch", ".xlsx"]) do |tmp|

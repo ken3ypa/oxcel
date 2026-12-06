@@ -216,7 +216,7 @@ class FuzzPropertyTest < Minitest::Test
     assert_raises(ArgumentError) { s.page_setup(footer: "😀" * 128) }
     esc_bytes = wb.to_bytes
     esc_rows = Oxcel.read(StringIO.new(esc_bytes))
-    assert_equal "\x01'=CMD()", esc_rows[0][0]
+    assert_equal "'\x01=CMD()", esc_rows[0][0]
     assert_equal "'\x01=EVIL()", esc_rows[0][1]
 
     fake_model_cls = Class.new do

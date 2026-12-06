@@ -60,9 +60,6 @@ pub fn parse_align(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
         "fill" => Ok(FormatAlign::Fill),
         "center_across" => Ok(FormatAlign::CenterAcross),
         "distributed" => Ok(FormatAlign::Distributed),
-        "vcenter" | "middle" => Ok(FormatAlign::VerticalCenter),
-        "top" => Ok(FormatAlign::Top),
-        "bottom" => Ok(FormatAlign::Bottom),
         other => Err(Error::new(
             ruby.exception_arg_error(),
             format!("unknown align: {other:?}"),
@@ -87,6 +84,8 @@ pub fn parse_valign(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
 pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<(Format, bool), Error> {
     let mut fmt = Format::new();
     let mut has_num_format = false;
+    let mut align_opt: Option<FormatAlign> = None;
+    let mut valign_opt: Option<FormatAlign> = None;
     let mut border_all: Option<FormatBorder> = None;
     let mut border_top: Option<FormatBorder> = None;
     let mut border_bottom: Option<FormatBorder> = None;
@@ -181,11 +180,13 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<(Format, bool), Error> {
             }
             "align" => {
                 let a: String = magnus::TryConvert::try_convert(v)?;
-                current.set_align(parse_align(ruby, &a)?)
+                align_opt = Some(parse_align(ruby, &a)?);
+                current
             }
             "valign" => {
                 let a: String = magnus::TryConvert::try_convert(v)?;
-                current.set_align(parse_valign(ruby, &a)?)
+                valign_opt = Some(parse_valign(ruby, &a)?);
+                current
             }
             "border" => {
                 let b: String = magnus::TryConvert::try_convert(v)?;
@@ -262,6 +263,12 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<(Format, bool), Error> {
         fmt = next;
         Ok(ForEach::Continue)
     })?;
+    if let Some(a) = align_opt {
+        fmt = fmt.set_align(a);
+    }
+    if let Some(va) = valign_opt {
+        fmt = fmt.set_align(va);
+    }
     if let Some(b) = border_all {
         fmt = fmt.set_border(b);
     }

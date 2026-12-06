@@ -5,14 +5,17 @@ module Oxcel
   class Sheet
     BATCH_SIZE = 1024
 
-    attr_reader :name, :row_count
+    attr_reader :name
 
     def initialize(native, index, name, workbook)
       @native = native
       @index = index
       @name = name
       @workbook = workbook
-      @row_count = 0
+    end
+
+    def row_count
+      @native.sheet_row_count(@index)
     end
 
     def initialize_copy(_other)
@@ -26,8 +29,7 @@ module Oxcel
     def add_row(values, style: nil, styles: nil)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
-      @native.write_row(@index, @row_count, values, format_id, col_format_ids)
-      @row_count += 1
+      @native.write_row(@index, row_count, values, format_id, col_format_ids)
       self
     end
     alias << add_row
@@ -38,8 +40,7 @@ module Oxcel
 
       if enum.is_a?(Array) && enum.size <= BATCH_SIZE
         validate_row_batch(enum)
-        written = @native.write_rows(@index, @row_count, enum, format_id, col_format_ids)
-        @row_count += written
+        @native.write_rows(@index, row_count, enum, format_id, col_format_ids)
         return self
       end
 
@@ -56,7 +57,6 @@ module Oxcel
       validate_non_negative_int(row, "row")
       validate_non_negative_int(col, "col")
       @native.write_cell(@index, row, col, value, resolve_style_id(style))
-      @row_count = row + 1 if row >= @row_count
       self
     end
 
@@ -66,7 +66,6 @@ module Oxcel
       validate_non_negative_int(last_row, "last_row")
       validate_non_negative_int(last_col, "last_col")
       @native.merge_range(@index, first_row, first_col, last_row, last_col, text.to_s, resolve_style_id(style))
-      @row_count = last_row + 1 if last_row >= @row_count
       self
     end
 
@@ -243,7 +242,7 @@ module Oxcel
     end
 
     def inspect
-      "#<#{self.class.name} name=#{@name.inspect} rows=#{@row_count}>"
+      "#<#{self.class.name} name=#{@name.inspect} rows=#{row_count}>"
     end
 
     private
@@ -256,14 +255,12 @@ module Oxcel
 
         batch << row
         if batch.size >= BATCH_SIZE
-          written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
-          @row_count += written
+          @native.write_rows(@index, row_count, batch, format_id, col_format_ids)
           batch.clear
         end
       end
       unless batch.empty?
-        written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
-        @row_count += written
+        @native.write_rows(@index, row_count, batch, format_id, col_format_ids)
       end
       self
     end
