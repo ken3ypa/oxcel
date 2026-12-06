@@ -12,7 +12,7 @@ use crate::error::{closed_err, file_err, oxcel_err};
 use crate::format::{build_format, parse_color};
 use crate::gvl::without_gvl;
 
-const EXCEL_MAX_COL: usize = 16_383; // Column XFD (16,384 columns, 0-indexed)
+const EXCEL_MAX_COL: usize = 16_383;
 
 fn escape_formula_str(s: &str) -> Cow<'_, str> {
     if matches!(

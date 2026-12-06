@@ -107,8 +107,6 @@ fn xlsx_dimensions<RS: Read + Seek>(
                 (dims.end.1 - dims.start.1 + 1) as usize,
             ));
         }
-        // `(0,0)..(0,0)` can mean either an empty sheet, a single A1 cell, or a missing/broken
-        // `<dimension>` tag. Peek at most one cell to detect truly empty sheets in O(1).
         if cells.next_cell().map_err(calamine::Error::Xlsx)?.is_none() {
             return Ok((0, 0));
         }
@@ -363,7 +361,6 @@ where
     {
         let (r, c) = cell.get_position();
         if c < start_col {
-            // Broken `<dimension>` header reported a larger start column than actual cell data.
             start_col = 0;
         }
         if let Some(ref mut tracker) = merge_tracker {
@@ -458,7 +455,6 @@ where
             let _: Value = ruby.yield_value(rb_row)?;
         }
 
-        // Emit trailing rows covered by vertical merges that extend below the last physical cell.
         if let Some(ref tracker) = merge_tracker {
             if tracker.max_end_row > last_r {
                 let blank_width = observed_max_cols.min(EXCEL_MAX_COL_COUNT);
