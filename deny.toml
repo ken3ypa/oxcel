@@ -3,7 +3,9 @@
 
 [advisories]
 yanked = "warn"
-ignore = []
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono is required by calamine 0.39's dates feature until upstream migrates" },
+]
 
 [licenses]
 allow = [
