@@ -128,7 +128,7 @@ end
 
 ## Benchmarks
 
-100,000 rows x 6 columns (mixed Japanese and ASCII text), measured in isolated child processes (OS max RSS) on Ruby 4.0.10 (arm64-darwin25). Reproduce with `ROWS=100000 bundle exec ruby -Ilib bench/benchmark.rb`.
+100,000 rows x 6 columns (mixed Japanese and ASCII text), measured in isolated child processes (OS max RSS) on Ruby 4.0 (arm64-darwin). Reproduce with `ROWS=100000 bundle exec ruby -Ilib bench/benchmark.rb`.
 
 ### Write
 
