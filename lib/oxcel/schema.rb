@@ -382,8 +382,11 @@ module Oxcel
               sheet.add_dropdown(
                 1, col_idx, dropdown_rows, col_idx,
                 dropdown_source,
-                input_title: col.header,
-                input_message: "Select one of: #{col.allowed_values.first(5).join(', ')}#{col.allowed_values.size > 5 ? ', ...' : ''}"
+                input_title: truncate_excel_text(col.header, 32),
+                input_message: truncate_excel_text(
+                  "Select one of: #{col.allowed_values.first(5).join(', ')}#{col.allowed_values.size > 5 ? ', ...' : ''}",
+                  255
+                )
               )
             end
           end
@@ -413,6 +416,14 @@ module Oxcel
           end
           workbook.instance_variable_get(:@native).set_sheet_hidden(list_sheet.instance_variable_get(:@index), true)
         end
+      end
+
+      def truncate_excel_text(str, max_len)
+        s = str.to_s
+        return s if s.length <= max_len
+        return s.slice(0, max_len) if max_len <= 3
+
+        "#{s.slice(0, max_len - 3)}..."
       end
 
       def build_column_note(col)

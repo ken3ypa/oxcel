@@ -230,6 +230,10 @@ module Oxcel
 
         def merge_cells(range_str, text = nil, style: nil)
           r1, c1, r2, c2 = A1Ref.parse_range(range_str)
+          if r1 == r2 && c1 == c2
+            @oxcel_sheet.write_cell(r1, c1, text.to_s, style: style) unless text.nil?
+            return self
+          end
           if text.nil?
             cached = @written_cells&.dig([r1, c1])
             resolved_text = cached ? cached[0].to_s : ""

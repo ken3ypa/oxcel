@@ -1366,6 +1366,92 @@ class AdvancedFeaturesTest < Minitest::Test
     assert_equal [%w[First Second]], Oxcel.read(StringIO.new(out_no_r))
   end
 
+  def test_adversarial_edge_cases_across_writer_schema_diff_template_and_caxlsx
+    require "oxcel/compat/caxlsx"
+
+    wb = Oxcel::Workbook.new(constant_memory: false)
+    assert_raises(ArgumentError) { wb.add_sheet("Bad/Name") }
+    assert_raises(ArgumentError) { wb.add_sheet("'Leading") }
+    assert_raises(ArgumentError) { wb.add_sheet("A" * 32) }
+    good = wb.add_sheet("Good")
+    assert_raises(ArgumentError) { wb.add_sheet("good") }
+    good.add_row(["ok"])
+    wb_bytes = wb.to_bytes
+    assert_equal ["Good"], Oxcel.sheet_names(StringIO.new(wb_bytes))
+    assert_equal [["ok"]], Oxcel.read(StringIO.new(wb_bytes), sheet: "Good")
+
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |w| w.add_style(rotation: 200) } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |w| w.add_style(rotation: -91) } }
+    rot_ok = Oxcel.to_bytes do |w|
+      s1 = w.add_style(rotation: 45)
+      s2 = w.add_style(rotation: 270)
+      w.add_sheet("R") { |sh| sh.add_row(["a", "b"], styles: [s1, s2]) }
+    end
+    assert_xlsx_sheet(rot_ok, "R")
+
+    long_schema = Class.new do
+      include Oxcel::Schema
+
+      column :status,
+             header: "これは三十二文字を確実に超えるとてもとても長いヘッダー名称ですテスト",
+             in: (1..6).map { |i| "非常に長いステータス選択肢の説明文サンプルテキスト項目番号#{i}" * 3 }
+    end
+    long_tpl = long_schema.template_bytes
+    assert long_tpl.bytesize > 0
+
+    d1 = Oxcel.to_bytes(constant_memory: false) do |w|
+      w.add_sheet("S") do |s|
+        s.add_row([1, 2, Oxcel.formula("=A1+B1")])
+        s.add_row([3, 4, Oxcel.formula("=A2+B2")])
+        s.add_row([5, 6, Oxcel.formula("=A3+B3")])
+      end
+    end
+    d2 = Oxcel.to_bytes(constant_memory: false) do |w|
+      w.add_sheet("S") do |s|
+        s.add_row([10, 20, Oxcel.formula("=A1*B1")])
+        s.add_row([30, 40, Oxcel.formula("=A2*B2")])
+        s.add_row([50, 60, Oxcel.formula("=A3*B3")])
+      end
+    end
+    Oxcel.open_bytes(d1) do |r1|
+      Oxcel.open_bytes(d2) do |r2|
+        diff = Oxcel.diff(r1, r2, max_diffs: 1, check_formulas: true, check_merged: true)
+        assert diff.truncated?
+        assert_equal 1, diff.differences.size
+        assert_equal 3, diff.formula_differences.size
+        assert_equal 3, r1.read("S").size
+        assert_equal 3, r2.read("S").size
+      end
+      same_diff = Oxcel.diff(r1, r1)
+      assert same_diff.identical?
+    end
+
+    base = Oxcel.to_bytes(constant_memory: false) { |w| w.add_sheet("S") { |s| s.add_row(["x"]) } }
+    sq_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" \
+             "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" \
+             "<sheetData><row r='1'><c r='A1' t='inlineStr'><is><t>{{name}}</t></is></c></row></sheetData></worksheet>"
+    sq_tmpl = replace_zip_entry(base, "xl/worksheets/sheet1.xml", sq_xml)
+    sq_out = Oxcel::Template.render_bytes(sq_tmpl, { name: "SingleQuote" })
+    assert_equal [["SingleQuote"]], Oxcel.read(StringIO.new(sq_out))
+
+    oob_name_tmpl = Oxcel.to_bytes(constant_memory: false) do |w|
+      w.add_sheet("S") do |s|
+        s.add_row(["{{items.name}}", "{{items.v}}"])
+        s.add_row(["Total", Oxcel.formula("=SUM(B1:B1)+ZZZ2")])
+      end
+    end
+    oob_out = Oxcel::Template.render_bytes(oob_name_tmpl, { items: [{ name: "A", v: 1 }, { name: "B", v: 2 }] })
+    assert_equal "SUM(B1:B2)+ZZZ2", Oxcel.open_bytes(oob_out) { |r| r.formulas("S") }[[2, 1]]
+
+    pkg = Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)
+    pkg.workbook.add_worksheet(name: "S") do |sh|
+      sh.add_row(["Only"])
+      sh.merge_cells("A1")
+      sh.merge_cells("A1:A1")
+    end
+    assert_equal [["Only"]], Oxcel.read(StringIO.new(pkg.to_stream.read))
+  end
+
   private
 
   def build_zip_bytes(entries)

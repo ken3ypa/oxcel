@@ -206,6 +206,12 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
             }
             "rotation" => {
                 let rot: i16 = magnus::TryConvert::try_convert(v)?;
+                if !((-90..=90).contains(&rot) || rot == 270) {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        format!("rotation must be in -90..=90 or 270, got {rot}"),
+                    ));
+                }
                 current.set_rotation(rot)
             }
             other => {

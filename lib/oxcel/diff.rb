@@ -167,6 +167,19 @@ module Oxcel
           common_sheets = left_names & right_names
         end
 
+        if left_reader.equal?(right_reader)
+          return DiffResult.new(
+            left_sheets: left_names,
+            right_sheets: right_names,
+            differences: [],
+            formula_differences: [],
+            merged_differences: {},
+            truncated: false,
+            sheet_names_matched: sheet_names_matched,
+            compared_sheets: common_sheets
+          )
+        end
+
         differences = []
         formula_differences = []
         merged_differences = {}
@@ -176,41 +189,46 @@ module Oxcel
         common_sheets.each do |sheet_name|
           break if truncated
 
-          left_enum = left_reader.each_row(sheet_name, coerce_integers: coerce_integers, preserve_leading_empty: true)
-          right_enum = right_reader.each_row(sheet_name, coerce_integers: coerce_integers, preserve_leading_empty: true)
+          left_fib = row_stream_fiber(left_reader, sheet_name, coerce_integers: coerce_integers)
+          right_fib = row_stream_fiber(right_reader, sheet_name, coerce_integers: coerce_integers)
 
-          row_idx = 0
-          loop do
-            left_row, left_done = next_or_done(left_enum)
-            right_row, right_done = next_or_done(right_enum)
-            break if left_done && right_done
+          begin
+            row_idx = 0
+            loop do
+              left_row, left_done = next_from_fiber(left_fib)
+              right_row, right_done = next_from_fiber(right_fib)
+              break if left_done && right_done
 
-            l_cells = normalize_row(left_row || [], ignore_trailing_nils: ignore_trailing_nils)
-            r_cells = normalize_row(right_row || [], ignore_trailing_nils: ignore_trailing_nils)
-            max_cols = l_cells.size >= r_cells.size ? l_cells.size : r_cells.size
+              l_cells = normalize_row(left_row || [], ignore_trailing_nils: ignore_trailing_nils)
+              r_cells = normalize_row(right_row || [], ignore_trailing_nils: ignore_trailing_nils)
+              max_cols = l_cells.size >= r_cells.size ? l_cells.size : r_cells.size
 
-            col_idx = 0
-            while col_idx < max_cols
-              l_val = l_cells[col_idx]
-              r_val = r_cells[col_idx]
-              unless values_equal?(l_val, r_val, tolerance: tolerance)
-                if limit && differences.size >= limit
-                  truncated = true
-                  break
+              col_idx = 0
+              while col_idx < max_cols
+                l_val = l_cells[col_idx]
+                r_val = r_cells[col_idx]
+                unless values_equal?(l_val, r_val, tolerance: tolerance)
+                  if limit && differences.size >= limit
+                    truncated = true
+                    break
+                  end
+                  differences << CellDiff.new(
+                    sheet: sheet_name,
+                    row: row_idx,
+                    col: col_idx,
+                    left: l_val,
+                    right: r_val
+                  )
                 end
-                differences << CellDiff.new(
-                  sheet: sheet_name,
-                  row: row_idx,
-                  col: col_idx,
-                  left: l_val,
-                  right: r_val
-                )
+                col_idx += 1
               end
-              col_idx += 1
-            end
 
-            break if truncated
-            row_idx += 1
+              break if truncated
+              row_idx += 1
+            end
+          ensure
+            left_fib.kill if left_fib&.alive?
+            right_fib.kill if right_fib&.alive?
           end
 
           if check_formulas
@@ -258,12 +276,26 @@ module Oxcel
       A1.col_to_letters(index)
     end
 
-    def next_or_done(enum)
-      [enum.next, false]
-    rescue StopIteration
-      [nil, true]
+    EOF_SENTINEL = Object.new.freeze
+    private_constant :EOF_SENTINEL
+
+    def row_stream_fiber(reader, sheet_name, coerce_integers:)
+      Fiber.new do
+        reader.each_row(sheet_name, coerce_integers: coerce_integers, preserve_leading_empty: true) do |row|
+          Fiber.yield(row)
+        end
+        EOF_SENTINEL
+      end
     end
-    private_class_method :next_or_done
+    private_class_method :row_stream_fiber
+
+    def next_from_fiber(fib)
+      return [nil, true] unless fib.alive?
+
+      val = fib.resume
+      val.equal?(EOF_SENTINEL) ? [nil, true] : [val, false]
+    end
+    private_class_method :next_from_fiber
 
     def normalize_row(row, ignore_trailing_nils:)
       return row unless ignore_trailing_nils

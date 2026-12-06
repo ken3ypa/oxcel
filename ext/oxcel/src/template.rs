@@ -377,24 +377,34 @@ fn split_cell_ref(cell_ref: &str) -> Option<(&str, u32)> {
     Some((col, row))
 }
 
-fn extract_attr<'a>(tag: &'a str, attr_name: &str) -> Option<&'a str> {
-    let needle = format!("{attr_name}=\"");
+fn find_attr_span(tag: &str, attr_name: &str) -> Option<(usize, usize, usize)> {
     let bytes = tag.as_bytes();
+    let name_bytes = attr_name.as_bytes();
     let mut search_from = 0;
-    while let Some(pos) = tag[search_from..].find(&needle) {
+    while let Some(pos) = tag[search_from..].find(attr_name) {
         let abs = search_from + pos;
         let valid_boundary =
             abs == 0 || bytes.get(abs - 1).is_some_and(|b| b.is_ascii_whitespace());
-        if valid_boundary {
-            let val_start = abs + needle.len();
-            if let Some(end_rel) = tag[val_start..].find('"') {
-                return Some(&tag[val_start..val_start + end_rel]);
+        let after_name = abs + name_bytes.len();
+        if valid_boundary && bytes.get(after_name) == Some(&b'=') {
+            if let Some(&quote) = bytes.get(after_name + 1) {
+                if quote == b'"' || quote == b'\'' {
+                    let val_start = after_name + 2;
+                    if let Some(end_rel) = tag[val_start..].find(char::from(quote)) {
+                        return Some((abs, val_start, val_start + end_rel));
+                    }
+                    return None;
+                }
             }
-            return None;
         }
         search_from = abs + 1;
     }
     None
+}
+
+fn extract_attr<'a>(tag: &'a str, attr_name: &str) -> Option<&'a str> {
+    let (_, val_start, val_end) = find_attr_span(tag, attr_name)?;
+    Some(&tag[val_start..val_end])
 }
 
 fn extract_tag_inner<'a>(xml: &'a str, open_tag: &str, close_tag: &str) -> Option<&'a str> {
@@ -484,26 +494,7 @@ fn extract_placeholders(text: &str) -> Vec<&str> {
 }
 
 fn replace_attr_r(tag: &str, new_r: &str) -> String {
-    let needle = "r=\"";
-    let bytes = tag.as_bytes();
-    let mut search_from = 0;
-    while let Some(pos) = tag[search_from..].find(needle) {
-        let abs = search_from + pos;
-        let valid_boundary =
-            abs == 0 || bytes.get(abs - 1).is_some_and(|b| b.is_ascii_whitespace());
-        if valid_boundary {
-            let val_start = abs + needle.len();
-            if let Some(end_rel) = tag[val_start..].find('"') {
-                let mut out = String::with_capacity(tag.len() + 8);
-                out.push_str(&tag[..val_start]);
-                out.push_str(new_r);
-                out.push_str(&tag[val_start + end_rel..]);
-                return out;
-            }
-        }
-        search_from = abs + 1;
-    }
-    tag.to_string()
+    replace_attr_value(tag, "r", new_r)
 }
 
 fn split_elements<'a>(body: &'a str, tag_name: &str) -> Vec<&'a str> {
@@ -603,22 +594,21 @@ fn resolve_key<'a>(
 }
 
 fn remove_attr(tag: &str, attr_name: &str) -> String {
-    let needle = format!("{attr_name}=\"");
-    let bytes = tag.as_bytes();
-    let mut search_from = 0;
-    while let Some(pos) = tag[search_from..].find(&needle) {
-        let abs = search_from + pos;
-        let valid_boundary = abs > 0 && bytes.get(abs - 1).is_some_and(|b| b.is_ascii_whitespace());
-        if valid_boundary {
-            let val_start = abs + needle.len();
-            if let Some(end_rel) = tag[val_start..].find('"') {
-                let mut out = String::with_capacity(tag.len());
-                out.push_str(&tag[..abs - 1]);
-                out.push_str(&tag[val_start + end_rel + 1..]);
-                return out;
-            }
-        }
-        search_from = abs + 1;
+    if let Some((attr_start, _, val_end)) = find_attr_span(tag, attr_name) {
+        let trim_start = if attr_start > 0
+            && tag
+                .as_bytes()
+                .get(attr_start - 1)
+                .is_some_and(|b| b.is_ascii_whitespace())
+        {
+            attr_start - 1
+        } else {
+            attr_start
+        };
+        let mut out = String::with_capacity(tag.len());
+        out.push_str(&tag[..trim_start]);
+        out.push_str(&tag[val_end + 1..]);
+        return out;
     }
     tag.to_string()
 }
@@ -662,6 +652,9 @@ fn try_parse_cell_ref_at(formula: &str, start: usize) -> Option<(bool, &str, boo
         return None;
     }
     let col = &formula[col_start..i];
+    if col_letters_to_index(col) >= 16_384 {
+        return None;
+    }
     let row_abs = if bytes.get(i) == Some(&b'$') {
         i += 1;
         true
@@ -684,7 +677,7 @@ fn try_parse_cell_ref_at(formula: &str, start: usize) -> Option<(bool, &str, boo
         return None;
     }
     let row = formula[row_start..i].parse::<u32>().ok()?;
-    if row == 0 {
+    if row == 0 || row > 1_048_576 {
         return None;
     }
     Some((col_abs, col, row_abs, row, i))
@@ -1355,24 +1348,12 @@ fn shift_a1_range(range_str: &str, row_map: &RowTransformMap) -> Option<String> 
 }
 
 fn replace_attr_value(tag: &str, attr_name: &str, new_val: &str) -> String {
-    let needle = format!("{attr_name}=\"");
-    let bytes = tag.as_bytes();
-    let mut search_from = 0;
-    while let Some(pos) = tag[search_from..].find(&needle) {
-        let abs = search_from + pos;
-        let valid_boundary =
-            abs == 0 || bytes.get(abs - 1).is_some_and(|b| b.is_ascii_whitespace());
-        if valid_boundary {
-            let val_start = abs + needle.len();
-            if let Some(end_rel) = tag[val_start..].find('"') {
-                let mut out = String::with_capacity(tag.len() + new_val.len());
-                out.push_str(&tag[..val_start]);
-                out.push_str(new_val);
-                out.push_str(&tag[val_start + end_rel..]);
-                return out;
-            }
-        }
-        search_from = abs + 1;
+    if let Some((_, val_start, val_end)) = find_attr_span(tag, attr_name) {
+        let mut out = String::with_capacity(tag.len() + new_val.len());
+        out.push_str(&tag[..val_start]);
+        out.push_str(new_val);
+        out.push_str(&tag[val_end..]);
+        return out;
     }
     tag.to_string()
 }
