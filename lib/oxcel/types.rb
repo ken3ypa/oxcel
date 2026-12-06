@@ -6,7 +6,10 @@ module Oxcel
     attr_reader :expression
 
     def initialize(expression)
-      @expression = expression.to_s
+      expr = expression.to_s.dup.freeze
+      raise ArgumentError, "formula expression cannot be empty" if expr.strip.empty?
+
+      @expression = expr
     end
 
     def _oxcel_formula
@@ -36,8 +39,15 @@ module Oxcel
     attr_reader :url, :text
 
     def initialize(url, text = nil)
-      @url = url.to_s
-      @text = text&.to_s
+      raw_url = url.to_s.dup.freeze
+      raise ArgumentError, "hyperlink url cannot be empty" if raw_url.strip.empty?
+
+      @url = raw_url
+      @text = text.nil? ? nil : text.to_s.dup.freeze
+    end
+
+    def to_s
+      @text || @url
     end
 
     def _oxcel_url
@@ -91,10 +101,17 @@ module Oxcel
       @style&.workbook&.object_id
     end
 
+    def to_s
+      @value.to_s
+    end
+
     def ==(other)
       other.is_a?(Cell) && @value == other.value && @style == other.style
     end
-    alias eql? ==
+
+    def eql?(other)
+      other.is_a?(Cell) && @value.eql?(other.value) && @style.eql?(other.style)
+    end
 
     def hash
       [Cell, @value, @style].hash
@@ -114,6 +131,8 @@ module Oxcel
     attr_reader :id, :workbook
 
     def initialize(id, workbook = nil)
+      raise ArgumentError, "style id must be an Integer >= 0" unless id.is_a?(Integer) && id >= 0
+
       @id = id
       @workbook = workbook
     end
@@ -121,7 +140,10 @@ module Oxcel
     def ==(other)
       other.is_a?(Style) && @id == other.id && @workbook.equal?(other.workbook)
     end
-    alias eql? ==
+
+    def eql?(other)
+      other.is_a?(Style) && @id.eql?(other.id) && @workbook.equal?(other.workbook)
+    end
 
     def hash
       [Style, @id, @workbook&.object_id].hash
@@ -138,7 +160,7 @@ module Oxcel
     attr_reader :code
 
     def initialize(code)
-      @code = code.to_s
+      @code = code.to_s.dup.freeze
     end
 
     def to_s
@@ -165,7 +187,9 @@ module Oxcel
     attr_reader :segments
 
     def initialize(segments)
-      raise ArgumentError, "rich_text requires at least one segment" if segments.nil? || segments.empty?
+      unless segments.is_a?(Array) && !segments.empty?
+        raise ArgumentError, "rich_text requires a non-empty Array of segments"
+      end
 
       @segments = segments.map do |entry|
         if entry.is_a?(Array)
@@ -173,9 +197,9 @@ module Oxcel
           if !style.nil? && !style.is_a?(Style)
             raise ArgumentError, "rich_text segment style must be an Oxcel::Style or nil"
           end
-          [text.to_s, style]
+          [text.to_s.dup.freeze, style].freeze
         else
-          [entry.to_s, nil]
+          [entry.to_s.dup.freeze, nil].freeze
         end
       end.freeze
     end

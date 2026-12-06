@@ -40,6 +40,10 @@ module Oxcel
         @stderr.puts("Run `oxcel help` for available commands.")
         2
       end
+    rescue Interrupt
+      130
+    rescue Errno::EPIPE
+      0
     rescue Oxcel::Error, OptionParser::ParseError, ArgumentError, IndexError => error
       @stderr.puts("Error: #{error.message}")
       2
@@ -80,6 +84,7 @@ module Oxcel
       end
       path = args.shift
       raise ArgumentError, "file path is required" if path.nil?
+      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
 
       Oxcel.open(path, format: format, password: resolve_password_env(password_env)) do |reader|
         metadata = reader.sheets_metadata
@@ -114,7 +119,7 @@ module Oxcel
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: oxcel head [options] <file>"
         opts.on("-n", "--rows COUNT", Integer, "Number of rows to preview (default: 20)") { |val| limit = val }
-        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
+        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = val }
         opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
         opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
         opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
@@ -129,15 +134,19 @@ module Oxcel
 
       path = args.shift
       raise ArgumentError, "file path is required" if path.nil?
+      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
 
-      rows = Oxcel.each_row(
-        path,
-        sheet: sheet,
-        format: format,
-        password: resolve_password_env(password_env),
-        coerce_integers: true,
-        expand_merged: expand_merged
-      ).first(limit)
+      rows = Oxcel.open(path, format: format, password: resolve_password_env(password_env)) do |reader|
+        resolved_sheet = resolve_cli_sheet(reader, sheet)
+        validate_cli_sheet!(reader, resolved_sheet)
+        return 0 if limit == 0
+
+        reader.each_row(
+          resolved_sheet,
+          coerce_integers: true,
+          expand_merged: expand_merged
+        ).first(limit)
+      end
 
       if rows.empty?
         @stdout.puts("(empty sheet)")
@@ -148,7 +157,7 @@ module Oxcel
         row.map { |cell| cell.nil? ? "" : sanitize_preview_cell(cell.to_s) }
       end
       col_count = formatted.map(&:size).max || 0
-      widths = Array.new(col_count, 0)
+      widths = Array.new(col_count, 1)
       formatted.each do |row|
         row.each_with_index do |text, col_idx|
           w = display_width(text)
@@ -191,9 +200,11 @@ module Oxcel
       if !tolerance.finite? || tolerance < 0.0
         raise ArgumentError, "tolerance must be a finite number >= 0"
       end
+      raise ArgumentError, "max-diffs must be >= 0" if max_diffs < 0
       left = args.shift
       right = args.shift
       raise ArgumentError, "two file paths are required" if left.nil? || right.nil?
+      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
 
       result = Oxcel.diff(
         left,
@@ -216,7 +227,7 @@ module Oxcel
 
       parser = OptionParser.new do |opts|
         opts.banner = "Usage: oxcel to-csv [options] <file>"
-        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
+        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = val }
         opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
         opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
         opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
@@ -229,24 +240,41 @@ module Oxcel
       end
       path = args.shift
       raise ArgumentError, "file path is required" if path.nil?
+      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
 
-      Oxcel.each_row(
-        path,
-        sheet: sheet,
-        format: format,
-        password: resolve_password_env(password_env),
-        coerce_integers: true,
-        expand_merged: expand_merged
-      ) do |row|
-        @stdout.write(CSV.generate_line(row.map { |cell| cell.is_a?(CellError) ? cell.code : cell }))
+      Oxcel.open(path, format: format, password: resolve_password_env(password_env)) do |reader|
+        resolved_sheet = resolve_cli_sheet(reader, sheet)
+        reader.each_row(
+          resolved_sheet,
+          coerce_integers: true,
+          expand_merged: expand_merged
+        ) do |row|
+          @stdout.write(CSV.generate_line(row.map { |cell| cell.is_a?(CellError) ? cell.code : cell }))
+        end
       end
       0
     end
 
-    def parse_sheet_arg(val)
-      return val.to_i if val.match?(/\A\d+\z/)
+    def resolve_cli_sheet(reader, raw)
+      return nil if raw.nil?
+      return raw if reader.sheet_names.include?(raw)
+      return raw.to_i if raw.match?(/\A\d+\z/)
 
-      val
+      raw
+    end
+
+    def validate_cli_sheet!(reader, resolved)
+      names = reader.sheet_names
+      if resolved.nil?
+        raise Oxcel::Error, "workbook has no sheets" if names.empty?
+
+        return
+      end
+      if resolved.is_a?(Integer)
+        names.fetch(resolved)
+      elsif !names.include?(resolved)
+        raise IndexError, "sheet #{resolved.inspect} not found"
+      end
     end
 
     def resolve_password_env(var_name)
@@ -259,13 +287,21 @@ module Oxcel
     end
 
     def sanitize_preview_cell(text)
-      text.gsub("\r\n", '\n').gsub("\n", '\n').gsub("\r", '\r').gsub("\t", '\t')
+      text
+        .gsub("\r\n", '\n')
+        .gsub("\n", '\n')
+        .gsub("\r", '\r')
+        .gsub("\t", '\t')
+        .gsub(/[\u0000-\u001f\u007f-\u009f]/) { |ch| format('\x%02x', ch.ord) }
+        .gsub(/[\u2028\u2029\u202a-\u202e\u2066-\u2069]/) { |ch| format('\u%04x', ch.ord) }
     end
 
     def display_width(text)
       width = 0
-      text.each_codepoint do |cp|
-        width += wide_codepoint?(cp) ? 2 : 1
+      text.each_char do |ch|
+        next if ch.match?(/\A[\p{Mn}\p{Me}\p{Cf}]\z/)
+
+        width += wide_codepoint?(ch.ord) ? 2 : 1
       end
       width
     end
@@ -277,6 +313,11 @@ module Oxcel
 
     def wide_codepoint?(cp)
       (cp >= 0x1100 && cp <= 0x115F) ||
+        (cp >= 0x231A && cp <= 0x231B) ||
+        (cp >= 0x23E9 && cp <= 0x23F3) ||
+        (cp >= 0x2600 && cp <= 0x27BF) ||
+        cp == 0x2B50 ||
+        cp == 0x2B55 ||
         (cp >= 0x2E80 && cp <= 0x303E) ||
         (cp >= 0x3041 && cp <= 0x33FF) ||
         (cp >= 0x3400 && cp <= 0x4DBF) ||
@@ -284,7 +325,9 @@ module Oxcel
         (cp >= 0xAC00 && cp <= 0xD7A3) ||
         (cp >= 0xF900 && cp <= 0xFAFF) ||
         (cp >= 0xFF01 && cp <= 0xFF60) ||
-        (cp >= 0xFFE0 && cp <= 0xFFE6)
+        (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+        (cp >= 0x1F300 && cp <= 0x1FAFF) ||
+        (cp >= 0x20000 && cp <= 0x3FFFD)
     end
   end
 end

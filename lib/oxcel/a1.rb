@@ -13,7 +13,7 @@ module Oxcel
     module_function
 
     def col_to_letters(index)
-      raise ArgumentError, "column index must be an Integer >= 0" unless index.is_a?(Integer) && index >= 0
+      raise ArgumentError, "column index must be an Integer in 0..16383" unless index.is_a?(Integer) && index >= 0 && index < 16_384
 
       letters = +""
       n = index + 1
@@ -25,42 +25,58 @@ module Oxcel
     end
 
     def letters_to_col(letters)
-      s = letters.to_s.strip.upcase
+      s = encode_ascii_compat(letters.to_s).strip.upcase
       raise ArgumentError, "invalid column letter: #{letters.inspect}" unless s.match?(/\A[A-Z]+\z/)
 
       idx = 0
       s.each_byte { |b| idx = idx * 26 + (b - 64) }
-      idx - 1
+      col = idx - 1
+      raise ArgumentError, "column letter out of Excel bounds: #{letters.inspect}" if col >= 16_384
+
+      col
     end
 
     def format_cell(row, col)
-      raise ArgumentError, "row must be an Integer >= 0" unless row.is_a?(Integer) && row >= 0
+      raise ArgumentError, "row must be an Integer in 0..1048575" unless row.is_a?(Integer) && row >= 0 && row < 1_048_576
 
       "#{col_to_letters(col)}#{row + 1}"
     end
 
     def parse_cell(ref)
-      m = /\A\$?([A-Za-z]+)\$?(\d+)\z/.match(ref.to_s.strip)
+      raw = encode_ascii_compat(ref.to_s).strip
+      m = /\A\$?([A-Za-z]+)\$?([1-9]\d*)\z/.match(raw)
       raise ArgumentError, "invalid A1 cell reference: #{ref.inspect}" unless m
 
       row = m[2].to_i - 1
-      raise ArgumentError, "row must be >= 1 in #{ref.inspect}" if row < 0
+      col = letters_to_col(m[1])
+      if row < 0 || row >= 1_048_576 || col >= 16_384
+        raise ArgumentError, "A1 cell reference out of Excel bounds: #{ref.inspect}"
+      end
 
-      [row, letters_to_col(m[1])]
+      [row, col]
     end
 
     def parse_range(range_str)
-      parts = range_str.to_s.split(":")
+      parts = encode_ascii_compat(range_str.to_s).split(":", -1)
       if parts.size == 1
         r, c = parse_cell(parts[0])
         [r, c, r, c]
       elsif parts.size == 2
         r1, c1 = parse_cell(parts[0])
         r2, c2 = parse_cell(parts[1])
-        [r1, c1, r2, c2]
+        [r1 <= r2 ? r1 : r2, c1 <= c2 ? c1 : c2, r1 <= r2 ? r2 : r1, c1 <= c2 ? c2 : c1]
       else
         raise ArgumentError, "invalid A1 range: #{range_str.inspect}"
       end
     end
+
+    def encode_ascii_compat(str)
+      return str if str.encoding.ascii_compatible?
+
+      str.encode(Encoding::UTF_8)
+    rescue EncodingError
+      raise ArgumentError, "invalid encoding in A1 reference"
+    end
+    private_class_method :encode_ascii_compat
   end
 end

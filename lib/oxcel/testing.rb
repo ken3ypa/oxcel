@@ -23,15 +23,21 @@ module Oxcel
       def open_source(source)
         return source if source.is_a?(Oxcel::Reader)
 
-        if source.is_a?(String) && source.encoding == Encoding::BINARY &&
-           (source.start_with?("PK\x03\x04".b) || source.start_with?("\xD0\xCF\x11\xE0".b))
-          Oxcel::Reader.from_bytes(source)
-        else
-          if source.respond_to?(:read) && source.respond_to?(:eof?) && source.respond_to?(:rewind) && source.eof?
-            source.rewind
+        if source.is_a?(String)
+          raw = source.b
+          if raw.start_with?("PK\x03\x04".b) || raw.start_with?("\xD0\xCF\x11\xE0".b)
+            return Oxcel::Reader.from_bytes(raw)
           end
-          Oxcel::Reader.new(source)
         end
+
+        if source.respond_to?(:read) && source.respond_to?(:rewind)
+          begin
+            source.rewind if !source.respond_to?(:pos) || source.pos > 0
+          rescue Errno::ESPIPE, IOError
+            nil
+          end
+        end
+        Oxcel::Reader.new(source)
       end
 
       def with_reader(source)
@@ -91,6 +97,7 @@ module Oxcel
       end
 
       def matches?(actual)
+        @failure_message = nil
         Helpers.with_reader(actual) do |reader|
           unless reader.sheet_names.include?(@sheet_name)
             @failure_message = "expected workbook to have sheet #{@sheet_name.inspect}, got #{reader.sheet_names.inspect}"
@@ -114,7 +121,11 @@ module Oxcel
       end
 
       def failure_message_when_negated
-        "expected workbook not to have sheet #{@sheet_name.inspect}"
+        if @expected_rows
+          "expected workbook not to have sheet #{@sheet_name.inspect} with rows #{@expected_rows.inspect}"
+        else
+          "expected workbook not to have sheet #{@sheet_name.inspect}"
+        end
       end
     end
 

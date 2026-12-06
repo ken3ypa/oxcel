@@ -16,6 +16,7 @@ Gem::Specification.new do |spec|
     "exe/*",
     "lib/**/*.rb",
     "sig/**/*.rbs",
+    "sig/manifest.yaml",
     "rbi/**/*.rbi",
     "docs/**/*.md",
     "skills/**/*.md",
@@ -38,5 +39,7 @@ Gem::Specification.new do |spec|
     "rubygems_mfa_required" => "true"
   }
 
+  spec.add_dependency "bigdecimal"
+  spec.add_dependency "csv"
   spec.add_dependency "rb_sys", "~> 0.9"
 end

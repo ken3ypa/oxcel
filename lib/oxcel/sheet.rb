@@ -15,6 +15,10 @@ module Oxcel
       @row_count = 0
     end
 
+    def initialize_copy(_other)
+      raise TypeError, "Oxcel::Sheet cannot be duplicated"
+    end
+
     # Append a row. Supports:
     # - `style:` single Oxcel::Style or Hash applied to the whole row
     # - `styles:` Array of Oxcel::Style / Hash / nil applied per column
@@ -28,12 +32,12 @@ module Oxcel
     end
     alias << add_row
 
-    # Bulk-write rows in batched Rust FFI calls for high throughput
     def add_rows(enum, style: nil, styles: nil)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
 
       if enum.is_a?(Array) && enum.size <= BATCH_SIZE
+        validate_row_batch(enum)
         written = @native.write_rows(@index, @row_count, enum, format_id, col_format_ids)
         @row_count += written
         return self
@@ -42,7 +46,6 @@ module Oxcel
       write_batched(enum, format_id, col_format_ids)
     end
 
-    # Stream an ActiveRecord relation / Enumerable directly into batched rows
     def stream(enum, style: nil, styles: nil, &block)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
@@ -50,12 +53,18 @@ module Oxcel
     end
 
     def write_cell(row, col, value, style: nil)
+      validate_non_negative_int(row, "row")
+      validate_non_negative_int(col, "col")
       @native.write_cell(@index, row, col, value, resolve_style_id(style))
       @row_count = row + 1 if row >= @row_count
       self
     end
 
     def merge_range(first_row, first_col, last_row, last_col, text = "", style: nil)
+      validate_non_negative_int(first_row, "first_row")
+      validate_non_negative_int(first_col, "first_col")
+      validate_non_negative_int(last_row, "last_row")
+      validate_non_negative_int(last_col, "last_col")
       @native.merge_range(@index, first_row, first_col, last_row, last_col, text.to_s, resolve_style_id(style))
       @row_count = last_row + 1 if last_row >= @row_count
       self
@@ -67,19 +76,20 @@ module Oxcel
     end
 
     def column_width(col, width)
-      @native.set_column_width(@index, col, width.to_f)
+      @native.set_column_width(@index, col, coerce_strict_float(width, "column width"))
       self
     end
 
     def column_widths(*widths)
-      widths.each_with_index do |w, col|
-        @native.set_column_width(@index, col, w.to_f) unless w.nil?
+      list = widths.size == 1 && widths[0].is_a?(Array) ? widths[0] : widths
+      list.each_with_index do |w, col|
+        @native.set_column_width(@index, col, coerce_strict_float(w, "column width")) unless w.nil?
       end
       self
     end
 
     def row_height(row, height)
-      @native.set_row_height(@index, row, height.to_f)
+      @native.set_row_height(@index, row, coerce_strict_float(height, "row height"))
       self
     end
 
@@ -90,7 +100,9 @@ module Oxcel
 
     def autofit(cjk: false, min_width: nil, max_width: nil)
       if cjk || !min_width.nil? || !max_width.nil?
-        @native.autofit_cjk(@index, min_width&.to_f, max_width&.to_f)
+        min_w = min_width.nil? ? nil : coerce_strict_float(min_width, "min_width")
+        max_w = max_width.nil? ? nil : coerce_strict_float(max_width, "max_width")
+        @native.autofit_cjk(@index, min_w, max_w)
       else
         @native.autofit(@index)
       end
@@ -98,6 +110,10 @@ module Oxcel
     end
 
     def insert_image(row, col, path_or_bytes, bytes: nil, scale_width: nil, scale_height: nil, alt_text: nil, fit_to_cell: false)
+      if path_or_bytes.respond_to?(:closed?) && path_or_bytes.closed?
+        raise IOError, "closed stream"
+      end
+
       is_pathname = path_or_bytes.respond_to?(:to_path) && !path_or_bytes.is_a?(String) && !path_or_bytes.respond_to?(:pos)
       is_bytes = if !bytes.nil?
                    !!bytes
@@ -106,21 +122,43 @@ module Oxcel
                  elsif path_or_bytes.respond_to?(:read)
                    true
                  else
-                   path_or_bytes.is_a?(String) && path_or_bytes.encoding == Encoding::BINARY
+                   image_bytes_string?(path_or_bytes)
                  end
-      source = if is_pathname
+      source = if is_bytes
+                 if path_or_bytes.respond_to?(:read)
+                   if path_or_bytes.respond_to?(:flush)
+                     path_or_bytes.flush
+                   end
+                   if path_or_bytes.respond_to?(:rewind) && path_or_bytes.respond_to?(:pos) && path_or_bytes.pos > 0
+                     begin
+                       path_or_bytes.rewind
+                     rescue Errno::ESPIPE, IOError
+                       nil
+                     end
+                   end
+                   data = path_or_bytes.read
+                   raise FileError, "failed to read image bytes from IO" unless data.is_a?(String)
+
+                   data.b
+                 elsif is_pathname
+                   begin
+                     File.binread(path_or_bytes.to_path.to_s)
+                   rescue SystemCallError => error
+                     raise FileError, "Failed to read image #{path_or_bytes}: #{error.message}"
+                   end
+                 else
+                   path_or_bytes.to_s.b
+                 end
+               elsif path_or_bytes.respond_to?(:to_path)
+                 path_or_bytes.flush if path_or_bytes.respond_to?(:flush)
                  path_or_bytes.to_path.to_s
-               elsif path_or_bytes.respond_to?(:read)
-                 path_or_bytes.read.b
-               elsif is_bytes
-                 path_or_bytes.b
                else
                  path_or_bytes.to_s
                end
 
       options = {}
-      options["scale_width"] = scale_width.to_f unless scale_width.nil?
-      options["scale_height"] = scale_height.to_f unless scale_height.nil?
+      options["scale_width"] = coerce_strict_float(scale_width, "scale_width") unless scale_width.nil?
+      options["scale_height"] = coerce_strict_float(scale_height, "scale_height") unless scale_height.nil?
       options["alt_text"] = alt_text.to_s unless alt_text.nil?
       options["fit_to_cell"] = true if fit_to_cell
       @native.insert_image(@index, row, col, source, is_bytes, options)
@@ -128,6 +166,10 @@ module Oxcel
     end
 
     def add_table(first_row, first_col, last_row, last_col, name: nil, headers: nil, style: nil, total_row: nil, banded_rows: nil, autofilter: nil, header_row: nil)
+      if !headers.nil? && !headers.is_a?(Array)
+        raise TypeError, "table headers must be an Array"
+      end
+
       options = {}
       options["name"] = name.to_s unless name.nil?
       options["headers"] = headers.map(&:to_s) unless headers.nil?
@@ -141,14 +183,18 @@ module Oxcel
     end
 
     def add_chart(row, col, type:, series:, title: nil, width: nil, height: nil)
+      raise TypeError, "chart :series must be an Array" unless series.is_a?(Array)
+
       normalized_series = series.map do |entry|
+        raise TypeError, "each chart series must be a Hash" unless entry.is_a?(Hash)
+
         item = {}
-        item["values"] = entry[:values] || entry["values"]
-        categories = entry[:categories] || entry["categories"]
-        name = entry[:name] || entry["name"]
+        raw_values = entry.key?(:values) ? entry[:values] : entry["values"]
+        categories = entry.key?(:categories) ? entry[:categories] : entry["categories"]
+        name = entry.key?(:name) ? entry[:name] : entry["name"]
         item["categories"] = categories.to_s unless categories.nil?
         item["name"] = name.to_s unless name.nil?
-        item["values"] = item["values"].to_s unless item["values"].nil?
+        item["values"] = raw_values.to_s unless raw_values.nil?
         item
       end
       options = {
@@ -156,8 +202,8 @@ module Oxcel
         "series" => normalized_series
       }
       options["title"] = title.to_s unless title.nil?
-      options["width"] = width.to_i unless width.nil?
-      options["height"] = height.to_i unless height.nil?
+      options["width"] = validate_positive_int(width, "chart :width") unless width.nil?
+      options["height"] = validate_positive_int(height, "chart :height") unless height.nil?
       @native.insert_chart(@index, row, col, options)
       self
     end
@@ -166,14 +212,14 @@ module Oxcel
       options = { "type" => type.to_s }
       options["criteria"] = criteria.to_s unless criteria.nil?
       options["value"] = value.is_a?(Symbol) ? value.to_s : value unless value.nil?
-      options["min_value"] = min_value.to_f unless min_value.nil?
-      options["max_value"] = max_value.to_f unless max_value.nil?
+      options["min_value"] = coerce_strict_float(min_value, "min_value") unless min_value.nil?
+      options["max_value"] = coerce_strict_float(max_value, "max_value") unless max_value.nil?
       options["formula"] = formula.to_s unless formula.nil?
-      options["format_id"] = resolve_style_id(style) unless style.nil?
       options["bar_color"] = bar_color.to_s unless bar_color.nil?
       options["min_color"] = min_color.to_s unless min_color.nil?
       options["mid_color"] = mid_color.to_s unless mid_color.nil?
       options["max_color"] = max_color.to_s unless max_color.nil?
+      options["format_id"] = resolve_style_id(style) unless style.nil?
       @native.add_conditional_format(@index, first_row, first_col, last_row, last_col, options)
       self
     end
@@ -189,20 +235,22 @@ module Oxcel
     end
 
     def protect(password: nil)
-      @native.protect(@index, password&.to_s)
+      if !password.nil? && !password.is_a?(String)
+        raise TypeError, "password must be a String or nil"
+      end
+
+      @native.protect(@index, password)
       self
     end
 
     def add_note(row, col, text, author: nil, width: nil, height: nil)
-      @native.insert_note(
-        @index,
-        row,
-        col,
-        text.to_s,
-        author&.to_s,
-        width&.to_i,
-        height&.to_i
-      )
+      if !author.nil? && !author.is_a?(String)
+        raise TypeError, "author must be a String or nil"
+      end
+
+      w = width.nil? ? nil : validate_positive_int(width, "note width")
+      h = height.nil? ? nil : validate_positive_int(height, "note height")
+      @native.insert_note(@index, row, col, text.to_s, author, w, h)
       self
     end
 
@@ -242,7 +290,10 @@ module Oxcel
     def write_batched(enum, format_id, col_format_ids)
       batch = []
       enum.each do |item|
-        batch << (block_given? ? yield(item) : item)
+        row = block_given? ? yield(item) : item
+        raise TypeError, "each row must be an Array" unless row.is_a?(Array)
+
+        batch << row
         if batch.size >= BATCH_SIZE
           written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
           @row_count += written
@@ -256,18 +307,73 @@ module Oxcel
       self
     end
 
+    def validate_row_batch(rows)
+      rows.each do |row|
+        raise TypeError, "each row must be an Array" unless row.is_a?(Array)
+      end
+    end
+
+    def validate_non_negative_int(val, label)
+      unless val.is_a?(Integer) && val >= 0
+        raise ArgumentError, "#{label} must be an Integer >= 0, got #{val.inspect}"
+      end
+
+      val
+    end
+
+    def validate_positive_int(val, label)
+      unless val.is_a?(Integer) && val > 0
+        raise ArgumentError, "#{label} must be an Integer > 0, got #{val.inspect}"
+      end
+
+      val
+    end
+
+    def coerce_strict_float(val, label)
+      if val.is_a?(Numeric) && !val.is_a?(Complex)
+        val.to_f
+      elsif val.is_a?(String)
+        Float(val)
+      else
+        raise ArgumentError, "#{label} must be a number, got #{val.inspect}"
+      end
+    rescue ArgumentError
+      raise ArgumentError, "#{label} must be a number, got #{val.inspect}"
+    end
+
+    def image_bytes_string?(val)
+      return false unless val.is_a?(String)
+
+      bin = val.b
+      return true if bin.start_with?("\x89PNG\r\n\x1A\n".b, "\xFF\xD8\xFF".b)
+      return true if bin.bytesize >= 14 && bin.start_with?("GIF87a".b, "GIF89a".b) && (bin.include?("\x00".b) || bin.end_with?(";".b))
+      return true if bin.bytesize >= 26 && bin.start_with?("BM".b) && bin.byteslice(6, 4) == "\x00\x00\x00\x00".b
+
+      false
+    end
+
     def resolve_style_id(style)
       case style
       when nil
         nil
       when Style
-        if style.workbook && !style.workbook.equal?(@workbook)
+        if style.workbook.nil?
+          raise ArgumentError, "Oxcel::Style is not bound to an Oxcel::Workbook"
+        end
+        if !style.workbook.equal?(@workbook)
           raise ArgumentError, "Oxcel::Style belongs to a different Oxcel::Workbook"
         end
 
         style.id
       when Hash
-        @workbook.add_style(**style).id
+        symbolized = style.each_with_object({}) do |(k, v), acc|
+          unless k.is_a?(Symbol) || k.is_a?(String)
+            raise ArgumentError, "style option key must be a Symbol or String, got #{k.inspect}"
+          end
+
+          acc[k.to_sym] = v
+        end
+        @workbook.add_style(**symbolized).id
       else
         raise ArgumentError, "style must be an Oxcel::Style, Hash, or nil"
       end

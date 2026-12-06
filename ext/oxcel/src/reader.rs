@@ -1,15 +1,18 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use calamine::{
     open_workbook_auto, open_workbook_auto_from_rs, open_workbook_from_rs, Data, DataRef,
     Dimensions, ExcelDateTime, Ods, Range, Reader, SheetType, SheetVisible, Sheets, Xls, Xlsb,
     Xlsx,
 };
-use chrono::{Datelike, Timelike};
-use magnus::{prelude::*, Error, RArray, RHash, RString, Ruby, Value};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
+use magnus::{prelude::*, DataTypeFunctions, Error, RArray, RClass, RHash, RString, Ruby, Value};
+use zeroize::Zeroizing;
 
 use crate::crypto::{maybe_decrypt, DecryptOutcome};
 use crate::error::{cell_error_value, closed_err, file_err, oxcel_err};
@@ -17,64 +20,87 @@ use crate::gvl::without_gvl;
 
 const STREAM_INITIAL_CAPA_LIMIT: usize = 256;
 const EXCEL_MAX_COL_COUNT: usize = 16_384;
+const EXCEL_MAX_ROW_COUNT: u32 = 1_048_576;
 const MAX_EXPANDED_MERGE_CELLS: u64 = 10_000_000;
 
 enum WorkbookSource {
     File(Sheets<BufReader<File>>),
-    Memory(Sheets<Cursor<Vec<u8>>>),
+    Memory(Sheets<Cursor<Arc<[u8]>>>, usize),
 }
 
 impl WorkbookSource {
+    fn mem_bytes(&self) -> usize {
+        match self {
+            WorkbookSource::File(_) => 0,
+            WorkbookSource::Memory(_, len) => *len,
+        }
+    }
+
     fn sheet_names(&self) -> Vec<String> {
         match self {
             WorkbookSource::File(s) => s.sheet_names().to_vec(),
-            WorkbookSource::Memory(s) => s.sheet_names().to_vec(),
+            WorkbookSource::Memory(s, _) => s.sheet_names().to_vec(),
         }
     }
 
     fn sheets_metadata(&self) -> &[calamine::Sheet] {
         match self {
             WorkbookSource::File(s) => s.sheets_metadata(),
-            WorkbookSource::Memory(s) => s.sheets_metadata(),
+            WorkbookSource::Memory(s, _) => s.sheets_metadata(),
         }
     }
 
     fn worksheet_range(&mut self, name: &str) -> Result<Range<Data>, calamine::Error> {
         match self {
             WorkbookSource::File(s) => s.worksheet_range(name),
-            WorkbookSource::Memory(s) => s.worksheet_range(name),
+            WorkbookSource::Memory(s, _) => s.worksheet_range(name),
         }
     }
 
     fn worksheet_formula(&mut self, name: &str) -> Result<Range<String>, calamine::Error> {
         match self {
             WorkbookSource::File(s) => s.worksheet_formula(name),
-            WorkbookSource::Memory(s) => s.worksheet_formula(name),
+            WorkbookSource::Memory(s, _) => s.worksheet_formula(name),
         }
     }
 
     fn merged_regions_raw(&mut self, name: &str) -> Result<Vec<Dimensions>, calamine::Error> {
-        match self {
+        let mut regions = match self {
             WorkbookSource::File(Sheets::Xlsx(x)) => x
                 .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsx),
-            WorkbookSource::Memory(Sheets::Xlsx(x)) => x
+                .map_err(calamine::Error::Xlsx)?,
+            WorkbookSource::Memory(Sheets::Xlsx(x), _) => x
                 .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsx),
+                .map_err(calamine::Error::Xlsx)?,
             WorkbookSource::File(Sheets::Xlsb(x)) => x
                 .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsb),
-            WorkbookSource::Memory(Sheets::Xlsb(x)) => x
+                .map_err(calamine::Error::Xlsb)?,
+            WorkbookSource::Memory(Sheets::Xlsb(x), _) => x
                 .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsb),
+                .map_err(calamine::Error::Xlsb)?,
             WorkbookSource::File(Sheets::Xls(x)) => x
                 .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xls),
-            WorkbookSource::Memory(Sheets::Xls(x)) => x
+                .map_err(calamine::Error::Xls)?,
+            WorkbookSource::Memory(Sheets::Xls(x), _) => x
                 .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xls),
-            _ => Ok(Vec::new()),
+                .map_err(calamine::Error::Xls)?,
+            _ => {
+                if self.sheet_names().iter().any(|s| s == name) {
+                    Vec::new()
+                } else {
+                    return Err(calamine::Error::Msg("Worksheet not found"));
+                }
+            }
+        };
+        for d in &mut regions {
+            if d.start.0 > d.end.0 {
+                std::mem::swap(&mut d.start.0, &mut d.end.0);
+            }
+            if d.start.1 > d.end.1 {
+                std::mem::swap(&mut d.start.1, &mut d.end.1);
+            }
         }
+        Ok(regions)
     }
 
     /// Computes `(rows, cols)` in O(1) time/memory for XLSX and XLSB sheets that declare
@@ -83,9 +109,9 @@ impl WorkbookSource {
     fn dimensions(&mut self, name: &str) -> Result<(usize, usize), calamine::Error> {
         match self {
             WorkbookSource::File(Sheets::Xlsx(x)) => xlsx_dimensions(x, name),
-            WorkbookSource::Memory(Sheets::Xlsx(x)) => xlsx_dimensions(x, name),
+            WorkbookSource::Memory(Sheets::Xlsx(x), _) => xlsx_dimensions(x, name),
             WorkbookSource::File(Sheets::Xlsb(x)) => xlsb_dimensions(x, name),
-            WorkbookSource::Memory(Sheets::Xlsb(x)) => xlsb_dimensions(x, name),
+            WorkbookSource::Memory(Sheets::Xlsb(x), _) => xlsb_dimensions(x, name),
             _ => {
                 let range = self.worksheet_range(name)?;
                 Ok((range.height(), range.width()))
@@ -98,6 +124,8 @@ fn dims_valid(dims: Dimensions) -> bool {
     dims.end.0 >= dims.start.0
         && dims.end.1 >= dims.start.1
         && (dims.start != (0, 0) || dims.end != (0, 0))
+        && dims.end.0 < EXCEL_MAX_ROW_COUNT
+        && (dims.end.1 as usize) < EXCEL_MAX_COL_COUNT
 }
 
 fn xlsx_dimensions<RS: Read + Seek>(
@@ -105,15 +133,16 @@ fn xlsx_dimensions<RS: Read + Seek>(
     name: &str,
 ) -> Result<(usize, usize), calamine::Error> {
     {
-        let mut cells = xlsx
-            .worksheet_cells_reader(name)
-            .map_err(calamine::Error::Xlsx)?;
+        let mut cells = match xlsx.worksheet_cells_reader(name) {
+            Ok(reader) => reader,
+            Err(calamine::XlsxError::NotAWorksheet(_)) => return Ok((0, 0)),
+            Err(e) => return Err(calamine::Error::Xlsx(e)),
+        };
         let dims = cells.dimensions();
         if dims_valid(dims) {
-            return Ok((
-                (dims.end.0 - dims.start.0).saturating_add(1) as usize,
-                (dims.end.1 - dims.start.1).saturating_add(1) as usize,
-            ));
+            let rows = usize::try_from(u64::from(dims.end.0 - dims.start.0) + 1).unwrap_or(0);
+            let cols = usize::try_from(u64::from(dims.end.1 - dims.start.1) + 1).unwrap_or(0);
+            return Ok((rows, cols));
         }
         if cells.next_cell().map_err(calamine::Error::Xlsx)?.is_none() {
             return Ok((0, 0));
@@ -123,20 +152,29 @@ fn xlsx_dimensions<RS: Read + Seek>(
     Ok((range.height(), range.width()))
 }
 
+fn is_non_worksheet(metadata: &[calamine::Sheet], name: &str) -> bool {
+    metadata
+        .iter()
+        .find(|s| s.name == name)
+        .is_some_and(|s| s.typ != SheetType::WorkSheet)
+}
+
 fn xlsb_dimensions<RS: Read + Seek>(
     xlsb: &mut Xlsb<RS>,
     name: &str,
 ) -> Result<(usize, usize), calamine::Error> {
+    if is_non_worksheet(xlsb.sheets_metadata(), name) {
+        return Ok((0, 0));
+    }
     {
         let mut cells = xlsb
             .worksheet_cells_reader(name)
             .map_err(calamine::Error::Xlsb)?;
         let dims = cells.dimensions();
         if dims_valid(dims) {
-            return Ok((
-                (dims.end.0 - dims.start.0).saturating_add(1) as usize,
-                (dims.end.1 - dims.start.1).saturating_add(1) as usize,
-            ));
+            let rows = usize::try_from(u64::from(dims.end.0 - dims.start.0) + 1).unwrap_or(0);
+            let cols = usize::try_from(u64::from(dims.end.1 - dims.start.1) + 1).unwrap_or(0);
+            return Ok((rows, cols));
         }
         if cells.next_cell().map_err(calamine::Error::Xlsb)?.is_none() {
             return Ok((0, 0));
@@ -154,59 +192,110 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
-#[magnus::wrap(class = "Oxcel::NativeReader", free_immediately, size)]
+#[derive(magnus::TypedData)]
+#[magnus(class = "Oxcel::NativeReader", free_immediately, size)]
 pub struct NativeReader {
     cached_sheet_names: Vec<String>,
+    mem_bytes: Cell<usize>,
     closed: Cell<bool>,
     busy: Cell<bool>,
     source: RefCell<Option<WorkbookSource>>,
 }
 
+impl DataTypeFunctions for NativeReader {
+    fn size(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.mem_bytes.get()
+            + self
+                .cached_sheet_names
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+    }
+}
+
+fn ndt_to_ruby(ruby: &Ruby, ndt: NaiveDateTime, is_pure_date: bool) -> Result<Value, Error> {
+    if is_pure_date {
+        if let Ok(date_cls) = ruby.class_object().const_get::<_, RClass>("Date") {
+            return date_cls.funcall("new", (ndt.year(), ndt.month(), ndt.day()));
+        }
+    }
+    let time_cls = ruby.class_time();
+    let usec = ndt.nanosecond() / 1_000;
+    if usec > 0 {
+        time_cls.funcall(
+            "utc",
+            (
+                ndt.year(),
+                ndt.month(),
+                ndt.day(),
+                ndt.hour(),
+                ndt.minute(),
+                ndt.second(),
+                usec,
+            ),
+        )
+    } else {
+        time_cls.funcall(
+            "utc",
+            (
+                ndt.year(),
+                ndt.month(),
+                ndt.day(),
+                ndt.hour(),
+                ndt.minute(),
+                ndt.second(),
+            ),
+        )
+    }
+}
+
 fn excel_datetime_to_ruby(ruby: &Ruby, dt: &ExcelDateTime) -> Result<Value, Error> {
+    let serial = dt.as_f64();
+    if dt.is_duration() || !serial.is_finite() || !(-1_462.0..2_958_466.0).contains(&serial) {
+        return Ok(ruby.float_from_f64(serial).as_value());
+    }
     if let Some(ndt) = dt.as_datetime() {
-        let serial = dt.as_f64();
-        let is_pure_date = (serial - serial.round()).abs() < 1e-9
+        if !(1899..=9999).contains(&ndt.year()) {
+            return Ok(ruby.float_from_f64(serial).as_value());
+        }
+        let is_pure_date = ndt.year() >= 1900
+            && serial.fract() == 0.0
             && ndt.hour() == 0
             && ndt.minute() == 0
             && ndt.second() == 0
             && ndt.nanosecond() == 0;
+        ndt_to_ruby(ruby, ndt, is_pure_date)
+    } else {
+        Ok(ruby.float_from_f64(serial).as_value())
+    }
+}
 
-        if is_pure_date {
-            if let Ok(date_cls) = ruby.class_object().const_get::<_, Value>("Date") {
-                return date_cls.funcall("new", (ndt.year(), ndt.month(), ndt.day()));
+fn iso_datetime_to_ruby(ruby: &Ruby, raw: &str) -> Result<Value, Error> {
+    let trimmed = raw.trim();
+    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        if (1..=9999).contains(&d.year()) {
+            if let Ok(date_cls) = ruby.class_object().const_get::<_, RClass>("Date") {
+                return date_cls.funcall("new", (d.year(), d.month(), d.day()));
             }
         }
-        let time_cls = ruby.class_time();
-        let usec = ndt.nanosecond() / 1_000;
-        if usec > 0 {
-            time_cls.funcall(
-                "utc",
-                (
-                    ndt.year(),
-                    ndt.month(),
-                    ndt.day(),
-                    ndt.hour(),
-                    ndt.minute(),
-                    ndt.second(),
-                    usec,
-                ),
-            )
-        } else {
-            time_cls.funcall(
-                "utc",
-                (
-                    ndt.year(),
-                    ndt.month(),
-                    ndt.day(),
-                    ndt.hour(),
-                    ndt.minute(),
-                    ndt.second(),
-                ),
-            )
-        }
-    } else {
-        Ok(ruby.float_from_f64(dt.as_f64()).as_value())
     }
+    let clean = trimmed.strip_suffix('Z').unwrap_or(trimmed);
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d %H:%M",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(clean, fmt) {
+            if (1..=9999).contains(&ndt.year()) {
+                return ndt_to_ruby(ruby, ndt, false);
+            }
+        }
+    }
+    Ok(ruby.str_new(raw).as_value())
 }
 
 #[expect(
@@ -238,7 +327,8 @@ fn data_to_ruby(ruby: &Ruby, cell: &Data, coerce_integers: bool) -> Result<Value
             ruby.qfalse().as_value()
         }),
         Data::DateTime(dt) => excel_datetime_to_ruby(ruby, dt),
-        Data::DateTimeIso(s) | Data::DurationIso(s) => Ok(ruby.str_new(s).as_value()),
+        Data::DateTimeIso(s) => iso_datetime_to_ruby(ruby, s),
+        Data::DurationIso(s) => Ok(ruby.str_new(s).as_value()),
         Data::Error(e) => cell_error_value(ruby, &e.to_string()),
     }
 }
@@ -260,7 +350,8 @@ fn data_ref_to_ruby(
             ruby.qfalse().as_value()
         }),
         DataRef::DateTime(dt) => excel_datetime_to_ruby(ruby, dt),
-        DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => Ok(ruby.str_new(s).as_value()),
+        DataRef::DateTimeIso(s) => iso_datetime_to_ruby(ruby, s),
+        DataRef::DurationIso(s) => Ok(ruby.str_new(s).as_value()),
         DataRef::Error(e) => cell_error_value(ruby, &e.to_string()),
     }
 }
@@ -268,39 +359,50 @@ fn data_ref_to_ruby(
 /// Tracks merged-cell anchor values using owned Rust `Data` (never Ruby `Value`s) so
 /// merged-range expansion stays 100% GC-safe under streaming and `GC.stress = true`.
 /// Uses a row-ordered sweep line (`O(1)` anchor lookup, `O(active)` per row) and prunes
-/// completed merge anchors as streaming advances.
+/// completed merge anchors in O(1) via reference counts as streaming advances.
 struct MergeTracker {
     regions: Vec<Dimensions>,
     anchor_coords: HashSet<(u32, u32)>,
+    anchor_refcounts: HashMap<(u32, u32), usize>,
     anchors: HashMap<(u32, u32), Data>,
     active: Vec<Dimensions>,
     next_region_idx: usize,
-    max_end_row: u32,
 }
 
 impl MergeTracker {
     fn new(mut regions: Vec<Dimensions>) -> Result<Self, String> {
-        regions.retain(|d| d.end.0 >= d.start.0 && d.end.1 >= d.start.1);
+        for d in &mut regions {
+            if d.start.0 > d.end.0 {
+                std::mem::swap(&mut d.start.0, &mut d.end.0);
+            }
+            if d.start.1 > d.end.1 {
+                std::mem::swap(&mut d.start.1, &mut d.end.1);
+            }
+        }
+        regions.sort_unstable_by_key(|d| (d.start.0, d.start.1, d.end.0, d.end.1));
+        regions.dedup();
+        let mut total_cells: u64 = 0;
+        let mut anchor_refcounts: HashMap<(u32, u32), usize> = HashMap::new();
         for d in &regions {
             let rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
             let cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
-            if rows.saturating_mul(cols) > MAX_EXPANDED_MERGE_CELLS {
+            let region_cells = rows.saturating_mul(cols);
+            total_cells = total_cells.saturating_add(region_cells);
+            if region_cells > MAX_EXPANDED_MERGE_CELLS || total_cells > MAX_EXPANDED_MERGE_CELLS {
                 return Err(format!(
-                    "merged region ({},{})..({},{}) exceeds safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)",
-                    d.start.0, d.start.1, d.end.0, d.end.1
+                    "merged regions exceed safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)"
                 ));
             }
+            *anchor_refcounts.entry(d.start).or_insert(0) += 1;
         }
-        regions.sort_unstable_by_key(|d| (d.start.0, d.start.1));
-        let anchor_coords: HashSet<(u32, u32)> = regions.iter().map(|d| d.start).collect();
-        let max_end_row = regions.iter().map(|d| d.end.0).max().unwrap_or(0);
+        let anchor_coords: HashSet<(u32, u32)> = anchor_refcounts.keys().copied().collect();
         Ok(Self {
             regions,
             anchor_coords,
+            anchor_refcounts,
             anchors: HashMap::new(),
             active: Vec::new(),
             next_region_idx: 0,
-            max_end_row,
         })
     }
 
@@ -310,12 +412,22 @@ impl MergeTracker {
         }
     }
 
+    fn decrement_anchor(&mut self, start: (u32, u32)) {
+        if let Some(count) = self.anchor_refcounts.get_mut(&start) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.anchor_refcounts.remove(&start);
+                self.anchors.remove(&start);
+            }
+        }
+    }
+
     fn advance_to_row(&mut self, row_idx: u32) {
         let mut i = 0;
         while i < self.active.len() {
             if self.active[i].end.0 < row_idx {
                 let expired = self.active.swap_remove(i);
-                self.anchors.remove(&expired.start);
+                self.decrement_anchor(expired.start);
             } else {
                 i += 1;
             }
@@ -328,9 +440,17 @@ impl MergeTracker {
             if region.end.0 >= row_idx {
                 self.active.push(region);
             } else {
-                self.anchors.remove(&region.start);
+                self.decrement_anchor(region.start);
             }
         }
+    }
+
+    fn active_max_end_row(&self) -> Option<u32> {
+        self.active
+            .iter()
+            .filter(|d| self.anchors.contains_key(&d.start))
+            .map(|d| d.end.0)
+            .max()
     }
 
     fn apply_to_row(
@@ -352,6 +472,14 @@ impl MergeTracker {
                 continue;
             }
             for col in d.start.1..=d.end.1 {
+                if (col as usize) >= EXCEL_MAX_COL_COUNT {
+                    return Err(oxcel_err(
+                        ruby,
+                        format!(
+                            "merged cell column index {col} exceeds Excel maximum ({EXCEL_MAX_COL_COUNT})"
+                        ),
+                    ));
+                }
                 if col < start_col {
                     continue;
                 }
@@ -396,21 +524,21 @@ fn stream_cells<'a, I, E>(
     mut next_cell: I,
     opts: StreamOptions,
     mut merge_tracker: Option<MergeTracker>,
+    closed: &Cell<bool>,
 ) -> Result<(), Error>
 where
     I: FnMut() -> Result<Option<calamine::Cell<DataRef<'a>>>, E>,
     E: std::fmt::Display,
 {
     let has_valid_dims = dims_valid(dims);
-    let mut start_col = if opts.preserve_leading_empty {
+    let start_col = if opts.preserve_leading_empty {
         0
-    } else if has_valid_dims {
-        dims.start.1
     } else {
-        0
+        dims.start.1
     };
     let initial_capa = if has_valid_dims {
-        ((dims.end.1.saturating_sub(start_col) + 1) as usize).min(STREAM_INITIAL_CAPA_LIMIT)
+        (dims.end.1.saturating_sub(start_col).saturating_add(1) as usize)
+            .min(STREAM_INITIAL_CAPA_LIMIT)
     } else {
         16
     };
@@ -423,19 +551,35 @@ where
     while let Some(cell) = next_cell()
         .map_err(|e| oxcel_err(ruby, format!("Failed reading cell in sheet {name:?}: {e}")))?
     {
+        if closed.get() {
+            return Err(closed_err(ruby, "reader already closed"));
+        }
+        if matches!(cell.get_value(), DataRef::Empty) {
+            continue;
+        }
         let (r, c) = cell.get_position();
-        if c < start_col {
-            start_col = 0;
+        if let Some(prev_r) = current_row_idx {
+            if r < prev_r {
+                return Err(oxcel_err(
+                    ruby,
+                    format!("out-of-order row {r} after row {prev_r} in sheet {name:?}"),
+                ));
+            }
         }
-        if let Some(ref mut tracker) = merge_tracker {
-            tracker.record_if_anchor(r, c, cell.get_value());
-        }
-        let val = data_ref_to_ruby(ruby, cell.get_value(), opts.coerce_integers)?;
 
         match current_row_idx {
             None => {
+                if r >= EXCEL_MAX_ROW_COUNT {
+                    return Err(oxcel_err(
+                        ruby,
+                        format!("cell row index {r} exceeds Excel maximum ({EXCEL_MAX_ROW_COUNT})"),
+                    ));
+                }
                 if opts.preserve_leading_empty && !opts.skip_empty && r > 0 {
                     for _ in 0..r {
+                        if closed.get() {
+                            return Err(closed_err(ruby, "reader already closed"));
+                        }
                         let _: Value = ruby.yield_value(ruby.ary_new())?;
                     }
                 }
@@ -456,36 +600,51 @@ where
                         )?;
                     }
                     if !opts.skip_empty || current_row_has_non_nil {
+                        if closed.get() {
+                            return Err(closed_err(ruby, "reader already closed"));
+                        }
                         let _: Value = ruby.yield_value(rb_row)?;
                     }
                 }
 
-                if r > prev_r + 1 {
-                    let blank_width = observed_max_cols.min(EXCEL_MAX_COL_COUNT);
-                    for gap_r in (prev_r + 1)..r {
-                        let has_merge = merge_tracker
-                            .as_mut()
-                            .is_some_and(|t| t.has_active_merge_at_row(gap_r));
-                        if opts.skip_empty && !has_merge {
-                            continue;
-                        }
-                        let blank = ruby.ary_new_capa(blank_width);
-                        for _ in 0..blank_width {
-                            blank.push(ruby.qnil())?;
-                        }
-                        let mut gap_non_nil = false;
-                        if let Some(ref mut tracker) = merge_tracker {
-                            tracker.apply_to_row(
-                                ruby,
-                                (gap_r, start_col),
-                                &blank,
-                                &mut gap_non_nil,
-                                &mut observed_max_cols,
-                                opts.coerce_integers,
-                            )?;
-                        }
-                        if !opts.skip_empty || gap_non_nil {
-                            let _: Value = ruby.yield_value(blank)?;
+                if r >= EXCEL_MAX_ROW_COUNT {
+                    return Err(oxcel_err(
+                        ruby,
+                        format!("cell row index {r} exceeds Excel maximum ({EXCEL_MAX_ROW_COUNT})"),
+                    ));
+                }
+
+                if let Some(next_r) = prev_r.checked_add(1) {
+                    if r > next_r {
+                        let blank_width = observed_max_cols.min(EXCEL_MAX_COL_COUNT);
+                        for gap_r in next_r..r {
+                            if closed.get() {
+                                return Err(closed_err(ruby, "reader already closed"));
+                            }
+                            let has_merge = merge_tracker
+                                .as_mut()
+                                .is_some_and(|t| t.has_active_merge_at_row(gap_r));
+                            if opts.skip_empty && !has_merge {
+                                continue;
+                            }
+                            let blank = ruby.ary_new_capa(blank_width);
+                            for _ in 0..blank_width {
+                                blank.push(ruby.qnil())?;
+                            }
+                            let mut gap_non_nil = false;
+                            if let Some(ref mut tracker) = merge_tracker {
+                                tracker.apply_to_row(
+                                    ruby,
+                                    (gap_r, start_col),
+                                    &blank,
+                                    &mut gap_non_nil,
+                                    &mut observed_max_cols,
+                                    opts.coerce_integers,
+                                )?;
+                            }
+                            if !opts.skip_empty || gap_non_nil {
+                                let _: Value = ruby.yield_value(blank)?;
+                            }
                         }
                     }
                 }
@@ -497,7 +656,26 @@ where
             _ => {}
         }
 
-        let rel_col = c.saturating_sub(start_col) as usize;
+        if (c as usize) >= EXCEL_MAX_COL_COUNT {
+            return Err(oxcel_err(
+                ruby,
+                format!("cell column index {c} exceeds Excel maximum ({EXCEL_MAX_COL_COUNT})"),
+            ));
+        }
+        if c < start_col {
+            return Err(oxcel_err(
+                ruby,
+                format!(
+                    "cell column index {c} precedes sheet starting column {start_col} in sheet {name:?}"
+                ),
+            ));
+        }
+        let rel_col = (c - start_col) as usize;
+        if let Some(ref mut tracker) = merge_tracker {
+            tracker.record_if_anchor(r, c, cell.get_value());
+        }
+        let val = data_ref_to_ruby(ruby, cell.get_value(), opts.coerce_integers)?;
+
         if rel_col + 1 > observed_max_cols {
             observed_max_cols = rel_col + 1;
         }
@@ -521,31 +699,42 @@ where
             )?;
         }
         if !opts.skip_empty || current_row_has_non_nil {
+            if closed.get() {
+                return Err(closed_err(ruby, "reader already closed"));
+            }
             let _: Value = ruby.yield_value(rb_row)?;
         }
 
         if let Some(ref mut tracker) = merge_tracker {
-            if tracker.max_end_row > last_r {
-                let blank_width = observed_max_cols.min(EXCEL_MAX_COL_COUNT);
-                for tail_r in (last_r + 1)..=tracker.max_end_row {
-                    if !tracker.has_active_merge_at_row(tail_r) {
-                        continue;
-                    }
-                    let tail_row = ruby.ary_new_capa(blank_width);
-                    for _ in 0..blank_width {
-                        tail_row.push(ruby.qnil())?;
-                    }
-                    let mut tail_non_nil = false;
-                    tracker.apply_to_row(
-                        ruby,
-                        (tail_r, start_col),
-                        &tail_row,
-                        &mut tail_non_nil,
-                        &mut observed_max_cols,
-                        opts.coerce_integers,
-                    )?;
-                    if !opts.skip_empty || tail_non_nil {
-                        let _: Value = ruby.yield_value(tail_row)?;
+            if let Some(tail_end) = tracker.active_max_end_row() {
+                if tail_end > last_r {
+                    let capped_tail = tail_end.min(EXCEL_MAX_ROW_COUNT - 1);
+                    let blank_width = observed_max_cols.min(EXCEL_MAX_COL_COUNT);
+                    if let Some(tail_start) = last_r.checked_add(1) {
+                        for tail_r in tail_start..=capped_tail {
+                            if closed.get() {
+                                return Err(closed_err(ruby, "reader already closed"));
+                            }
+                            if !tracker.has_active_merge_at_row(tail_r) {
+                                continue;
+                            }
+                            let tail_row = ruby.ary_new_capa(blank_width);
+                            for _ in 0..blank_width {
+                                tail_row.push(ruby.qnil())?;
+                            }
+                            let mut tail_non_nil = false;
+                            tracker.apply_to_row(
+                                ruby,
+                                (tail_r, start_col),
+                                &tail_row,
+                                &mut tail_non_nil,
+                                &mut observed_max_cols,
+                                opts.coerce_integers,
+                            )?;
+                            if !opts.skip_empty || tail_non_nil {
+                                let _: Value = ruby.yield_value(tail_row)?;
+                            }
+                        }
                     }
                 }
             }
@@ -560,7 +749,22 @@ fn stream_xlsx_rows<RS: Read + Seek>(
     xlsx: &mut Xlsx<RS>,
     name: &str,
     opts: StreamOptions,
+    closed: &Cell<bool>,
 ) -> Result<(), Error> {
+    let mut dims = {
+        let reader = match xlsx.worksheet_cells_reader(name) {
+            Ok(r) => r,
+            Err(calamine::XlsxError::NotAWorksheet(_)) => return Ok(()),
+            Err(e) => {
+                return Err(oxcel_err(
+                    ruby,
+                    format!("Failed to stream sheet {name:?}: {e}"),
+                ))
+            }
+        };
+        reader.dimensions()
+    };
+
     let merge_tracker = if opts.expand_merged {
         let regions = xlsx.merge_cells_by_sheet_name(name).map_err(|e| {
             oxcel_err(
@@ -577,21 +781,18 @@ fn stream_xlsx_rows<RS: Read + Seek>(
         None
     };
 
-    let mut dims = {
-        let reader = xlsx
-            .worksheet_cells_reader(name)
-            .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
-        reader.dimensions()
-    };
-    if !opts.preserve_leading_empty && dims_valid(dims) && dims.start.1 > 0 {
+    if !opts.preserve_leading_empty {
         let mut scan = xlsx
             .worksheet_cells_reader(name)
             .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
-        let mut min_col = dims.start.1;
+        let mut min_col = u32::MAX;
         while let Some(cell) = scan
             .next_cell()
             .map_err(|e| oxcel_err(ruby, format!("Failed reading cell in sheet {name:?}: {e}")))?
         {
+            if matches!(cell.get_value(), DataRef::Empty) {
+                continue;
+            }
             let (_, c) = cell.get_position();
             if c < min_col {
                 min_col = c;
@@ -600,14 +801,22 @@ fn stream_xlsx_rows<RS: Read + Seek>(
                 }
             }
         }
-        dims.start.1 = min_col;
+        dims.start.1 = if min_col == u32::MAX { 0 } else { min_col };
     }
 
     let mut reader = xlsx
         .worksheet_cells_reader(name)
         .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
 
-    stream_cells(ruby, name, dims, || reader.next_cell(), opts, merge_tracker)
+    stream_cells(
+        ruby,
+        name,
+        dims,
+        || reader.next_cell(),
+        opts,
+        merge_tracker,
+        closed,
+    )
 }
 
 fn stream_xlsb_rows<RS: Read + Seek>(
@@ -615,7 +824,11 @@ fn stream_xlsb_rows<RS: Read + Seek>(
     xlsb: &mut Xlsb<RS>,
     name: &str,
     opts: StreamOptions,
+    closed: &Cell<bool>,
 ) -> Result<(), Error> {
+    if is_non_worksheet(xlsb.sheets_metadata(), name) {
+        return Ok(());
+    }
     let merge_tracker = if opts.expand_merged {
         let regions = xlsb.merge_cells_by_sheet_name(name).map_err(|e| {
             oxcel_err(
@@ -638,15 +851,18 @@ fn stream_xlsb_rows<RS: Read + Seek>(
             .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
         reader.dimensions()
     };
-    if !opts.preserve_leading_empty && dims_valid(dims) && dims.start.1 > 0 {
+    if !opts.preserve_leading_empty {
         let mut scan = xlsb
             .worksheet_cells_reader(name)
             .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
-        let mut min_col = dims.start.1;
+        let mut min_col = u32::MAX;
         while let Some(cell) = scan
             .next_cell()
             .map_err(|e| oxcel_err(ruby, format!("Failed reading cell in sheet {name:?}: {e}")))?
         {
+            if matches!(cell.get_value(), DataRef::Empty) {
+                continue;
+            }
             let (_, c) = cell.get_position();
             if c < min_col {
                 min_col = c;
@@ -655,14 +871,22 @@ fn stream_xlsb_rows<RS: Read + Seek>(
                 }
             }
         }
-        dims.start.1 = min_col;
+        dims.start.1 = if min_col == u32::MAX { 0 } else { min_col };
     }
 
     let mut reader = xlsb
         .worksheet_cells_reader(name)
         .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
 
-    stream_cells(ruby, name, dims, || reader.next_cell(), opts, merge_tracker)
+    stream_cells(
+        ruby,
+        name,
+        dims,
+        || reader.next_cell(),
+        opts,
+        merge_tracker,
+        closed,
+    )
 }
 
 enum OpenError {
@@ -671,11 +895,12 @@ enum OpenError {
 }
 
 fn open_typed_rs_pure<RS: Read + Seek>(data: RS, fmt: &str) -> Result<Sheets<RS>, OpenError> {
-    let result = match fmt {
-        "xlsx" | "xlsm" => open_workbook_from_rs::<Xlsx<RS>, RS>(data)
+    let normalized = fmt.trim().trim_start_matches('.').to_ascii_lowercase();
+    let result = match normalized.as_str() {
+        "xlsx" | "xlsm" | "xlam" => open_workbook_from_rs::<Xlsx<RS>, RS>(data)
             .map(Sheets::Xlsx)
             .map_err(calamine::Error::Xlsx),
-        "xls" => open_workbook_from_rs::<Xls<RS>, RS>(data)
+        "xls" | "xla" => open_workbook_from_rs::<Xls<RS>, RS>(data)
             .map(Sheets::Xls)
             .map_err(calamine::Error::Xls),
         "xlsb" => open_workbook_from_rs::<Xlsb<RS>, RS>(data)
@@ -684,16 +909,16 @@ fn open_typed_rs_pure<RS: Read + Seek>(data: RS, fmt: &str) -> Result<Sheets<RS>
         "ods" => open_workbook_from_rs::<Ods<RS>, RS>(data)
             .map(Sheets::Ods)
             .map_err(calamine::Error::Ods),
-        other => {
+        _ => {
             return Err(OpenError::UnsupportedFormat(format!(
-                "unsupported format: {other:?} (expected :xlsx, :xlsm, :xlsb, :xls, :ods)"
+                "unsupported format: {fmt:?} (expected :xlsx, :xlsm, :xlsb, :xls, :ods)"
             )));
         }
     };
     result.map_err(|e| OpenError::IoOrFormat(format!("Failed to open workbook: {e}")))
 }
 
-fn is_ole2_encrypted_file(path: &str) -> bool {
+fn is_ole2_encrypted_file(path: &Path) -> bool {
     let Ok(mut file) = File::open(path) else {
         return false;
     };
@@ -704,21 +929,26 @@ fn is_ole2_encrypted_file(path: &str) -> bool {
     if magic != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
         return false;
     }
-    let Ok(file2) = File::open(path) else {
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let Ok(comp) = cfb::CompoundFile::open(BufReader::new(file)) else {
         return false;
     };
-    let Ok(comp) = cfb::CompoundFile::open(BufReader::new(file2)) else {
-        return false;
-    };
-    comp.exists("EncryptionInfo") && comp.exists("EncryptedPackage")
+    comp.is_stream("EncryptionInfo") && comp.is_stream("EncryptedPackage")
 }
 
 fn open_path_pure(
-    path: &str,
+    path: &Path,
     format: Option<&str>,
     password: Option<&str>,
 ) -> Result<WorkbookSource, OpenError> {
     if is_ole2_encrypted_file(path) {
+        if password.is_none() {
+            return Err(OpenError::IoOrFormat(
+                "Workbook is password-protected; pass password: to open it".to_string(),
+            ));
+        }
         let raw = std::fs::read(path)
             .map_err(|e| OpenError::IoOrFormat(format!("Failed to open file {path:?}: {e}")))?;
         return open_bytes_pure(raw, format, password);
@@ -734,32 +964,36 @@ fn open_path_pure(
     match open_workbook_auto(path) {
         Ok(sheets) => Ok(WorkbookSource::File(sheets)),
         Err(first_err) => {
+            let mut last_fallback_err: Option<String> = None;
             if let Ok(mut file) = File::open(path) {
                 let mut magic = [0u8; 8];
                 if file.read(&mut magic).is_ok() {
-                    let guessed = if magic.starts_with(b"PK\x03\x04") {
-                        Some("xlsx")
+                    let candidates: &[&str] = if magic.starts_with(b"PK\x03\x04") {
+                        &["xlsx", "xlsb", "ods"]
                     } else if magic.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-                        Some("xls")
+                        &["xls"]
                     } else {
-                        None
+                        &[]
                     };
-                    if let Some(fmt) = guessed {
+                    for &fmt in candidates {
                         if let Ok(f2) = File::open(path) {
-                            if let Ok(sheets) = open_typed_rs_pure(BufReader::new(f2), fmt) {
-                                return Ok(WorkbookSource::File(sheets));
-                            }
-                        }
-                    }
-                    let mut bytes = Vec::new();
-                    if let Ok(mut f3) = File::open(path) {
-                        if f3.read_to_end(&mut bytes).is_ok() {
-                            if let Ok(sheets) = open_workbook_auto_from_rs(Cursor::new(bytes)) {
-                                return Ok(WorkbookSource::Memory(sheets));
+                            match open_typed_rs_pure(BufReader::new(f2), fmt) {
+                                Ok(sheets) => return Ok(WorkbookSource::File(sheets)),
+                                Err(OpenError::IoOrFormat(msg)) => {
+                                    if last_fallback_err.is_none() {
+                                        last_fallback_err = Some(msg);
+                                    }
+                                }
+                                Err(OpenError::UnsupportedFormat(_)) => {}
                             }
                         }
                     }
                 }
+            }
+            if let Some(fb_err) = last_fallback_err {
+                return Err(OpenError::IoOrFormat(format!(
+                    "Failed to open workbook {path:?}: {fb_err}"
+                )));
             }
             Err(OpenError::IoOrFormat(format!(
                 "Failed to open workbook {path:?}: {first_err}"
@@ -778,13 +1012,45 @@ fn open_bytes_pure(
         Ok(DecryptOutcome::Decrypted(plain)) => plain,
         Err(msg) => return Err(OpenError::IoOrFormat(msg)),
     };
+    let mem_len = resolved_data.len();
+    let shared: Arc<[u8]> = Arc::from(resolved_data);
     let sheets = match format {
-        Some(fmt) => open_typed_rs_pure(Cursor::new(resolved_data), fmt)?,
-        None => open_workbook_auto_from_rs(Cursor::new(resolved_data)).map_err(|e| {
-            OpenError::IoOrFormat(format!("Failed to open workbook from bytes: {e}"))
-        })?,
+        Some(fmt) => open_typed_rs_pure(Cursor::new(shared), fmt)?,
+        None => {
+            let candidates: &[&str] = if shared.starts_with(b"PK\x03\x04") {
+                &["xlsx", "xlsb", "ods"]
+            } else if shared.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+                &["xls"]
+            } else {
+                &[]
+            };
+            let mut opened = None;
+            let mut first_err: Option<String> = None;
+            for &fmt in candidates {
+                match open_typed_rs_pure(Cursor::new(Arc::clone(&shared)), fmt) {
+                    Ok(s) => {
+                        opened = Some(s);
+                        break;
+                    }
+                    Err(OpenError::IoOrFormat(msg)) => {
+                        if first_err.is_none() {
+                            first_err = Some(msg);
+                        }
+                    }
+                    Err(OpenError::UnsupportedFormat(_)) => {}
+                }
+            }
+            if let Some(s) = opened {
+                s
+            } else {
+                open_workbook_auto_from_rs(Cursor::new(shared)).map_err(|e| {
+                    let msg = first_err.unwrap_or_else(|| e.to_string());
+                    OpenError::IoOrFormat(format!("Failed to open workbook from bytes: {msg}"))
+                })?
+            }
+        }
     };
-    Ok(WorkbookSource::Memory(sheets))
+    Ok(WorkbookSource::Memory(sheets, mem_len))
 }
 
 fn map_open_err(ruby: &Ruby, err: OpenError) -> Error {
@@ -805,29 +1071,46 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Result
         return Ok(());
     };
 
+    let mut unique_merged: Vec<Dimensions> = merged.to_vec();
+    for d in &mut unique_merged {
+        if d.start.0 > d.end.0 {
+            std::mem::swap(&mut d.start.0, &mut d.end.0);
+        }
+        if d.start.1 > d.end.1 {
+            std::mem::swap(&mut d.start.1, &mut d.end.1);
+        }
+    }
+    unique_merged.sort_unstable_by_key(|d| (d.start.0, d.start.1, d.end.0, d.end.1));
+    unique_merged.dedup();
+
     let mut target_end_r = end_r;
     let mut target_end_c = end_c;
-    for d in merged {
+    let mut total_expanded: u64 = 0;
+    let mut snapshot: Vec<(Dimensions, Data)> = Vec::new();
+    for d in &unique_merged {
         let Some(anchor_val) = range.get_value(d.start) else {
             continue;
         };
         if matches!(anchor_val, Data::Empty) {
             continue;
         }
-        if d.end.0 >= d.start.0 && d.end.1 >= d.start.1 {
-            let merge_rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
-            let merge_cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
-            if merge_rows.saturating_mul(merge_cols) > MAX_EXPANDED_MERGE_CELLS {
-                return Err(format!(
-                    "merged region ({},{})..({},{}) exceeds safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)",
-                    d.start.0, d.start.1, d.end.0, d.end.1
-                ));
-            }
-            let capped_r = d.end.0.min(start_r.saturating_add(1_048_575));
-            let capped_c = d.end.1.min(start_c.saturating_add(16_383));
-            target_end_r = target_end_r.max(capped_r);
-            target_end_c = target_end_c.max(capped_c);
+        let merge_rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
+        let merge_cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
+        let region_cells = merge_rows.saturating_mul(merge_cols);
+        total_expanded = total_expanded.saturating_add(region_cells);
+        if region_cells > MAX_EXPANDED_MERGE_CELLS || total_expanded > MAX_EXPANDED_MERGE_CELLS {
+            return Err(format!(
+                "merged regions exceed safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)"
+            ));
         }
+        let capped_r = d.end.0.min(EXCEL_MAX_ROW_COUNT - 1);
+        let capped_c = d
+            .end
+            .1
+            .min(u32::try_from(EXCEL_MAX_COL_COUNT - 1).unwrap_or(16_383));
+        target_end_r = target_end_r.max(capped_r);
+        target_end_c = target_end_c.max(capped_c);
+        snapshot.push((*d, anchor_val.clone()));
     }
 
     if target_end_r > end_r || target_end_c > end_c {
@@ -849,13 +1132,7 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Result
         end_c = target_end_c;
     }
 
-    for d in merged {
-        let Some(anchor_val) = range.get_value(d.start).cloned() else {
-            continue;
-        };
-        if matches!(anchor_val, Data::Empty) {
-            continue;
-        }
+    for (d, anchor_val) in snapshot {
         let r_from = d.start.0.max(start_r);
         let r_to = d.end.0.min(end_r);
         let c_from = d.start.1.max(start_c);
@@ -880,8 +1157,10 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Result
 impl NativeReader {
     fn from_source(source: WorkbookSource) -> Self {
         let cached_sheet_names = source.sheet_names();
+        let mem_bytes = source.mem_bytes();
         Self {
             cached_sheet_names,
+            mem_bytes: Cell::new(mem_bytes),
             closed: Cell::new(false),
             busy: Cell::new(false),
             source: RefCell::new(Some(source)),
@@ -912,6 +1191,18 @@ impl NativeReader {
     where
         F: FnOnce(&mut WorkbookSource) -> Result<T, Error>,
     {
+        struct CloseOnDrop<'a> {
+            closed: &'a Cell<bool>,
+            guard: std::cell::RefMut<'a, Option<WorkbookSource>>,
+        }
+        impl Drop for CloseOnDrop<'_> {
+            fn drop(&mut self) {
+                if self.closed.get() {
+                    self.guard.take();
+                }
+            }
+        }
+
         if self.closed.get() {
             return Err(closed_err(ruby, "reader already closed"));
         }
@@ -921,13 +1212,18 @@ impl NativeReader {
                 "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
             ));
         }
-        let mut guard = self.source.try_borrow_mut().map_err(|_| {
+        let guard = self.source.try_borrow_mut().map_err(|_| {
             oxcel_err(
                 ruby,
                 "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
             )
         })?;
-        let src = guard
+        let mut scoped = CloseOnDrop {
+            closed: &self.closed,
+            guard,
+        };
+        let src = scoped
+            .guard
             .as_mut()
             .ok_or_else(|| closed_err(ruby, "reader already closed"))?;
         f(src)
@@ -939,6 +1235,20 @@ impl NativeReader {
     where
         F: FnOnce(&mut WorkbookSource) -> T,
     {
+        struct UnwindCloseGuard<'a> {
+            closed: &'a Cell<bool>,
+            mem_bytes: &'a Cell<usize>,
+            restored: bool,
+        }
+        impl Drop for UnwindCloseGuard<'_> {
+            fn drop(&mut self) {
+                if !self.restored {
+                    self.closed.set(true);
+                    self.mem_bytes.set(0);
+                }
+            }
+        }
+
         if self.closed.get() {
             return Err(closed_err(ruby, "reader already closed"));
         }
@@ -959,6 +1269,11 @@ impl NativeReader {
             .ok_or_else(|| closed_err(ruby, "reader already closed"))?;
         self.busy.set(true);
         let _busy_guard = BusyGuard(&self.busy);
+        let mut unwind_guard = UnwindCloseGuard {
+            closed: &self.closed,
+            mem_bytes: &self.mem_bytes,
+            restored: false,
+        };
         drop(guard);
 
         let (src, output) = without_gvl(move || {
@@ -966,23 +1281,28 @@ impl NativeReader {
             (src, out)
         });
 
-        if !self.closed.get() {
-            if let Ok(mut restore) = self.source.try_borrow_mut() {
-                *restore = Some(src);
-            }
+        if self.closed.get() {
+            self.mem_bytes.set(0);
+            return Err(closed_err(ruby, "reader already closed"));
+        }
+        if let Ok(mut restore) = self.source.try_borrow_mut() {
+            *restore = Some(src);
+            unwind_guard.restored = true;
         }
         Ok(output)
     }
 
     pub fn open(
         ruby: &Ruby,
-        path: String,
+        path: PathBuf,
         format: Option<String>,
         password: Option<String>,
     ) -> Result<Self, Error> {
-        let source =
-            without_gvl(move || open_path_pure(&path, format.as_deref(), password.as_deref()))
-                .map_err(|e| map_open_err(ruby, e))?;
+        let pw = password.map(Zeroizing::new);
+        let source = without_gvl(move || {
+            open_path_pure(&path, format.as_deref(), pw.as_deref().map(String::as_str))
+        })
+        .map_err(|e| map_open_err(ruby, e))?;
         Ok(Self::from_source(source))
     }
 
@@ -995,14 +1315,17 @@ impl NativeReader {
         // SAFETY: `bytes` is a live Ruby String read while holding the GVL, and `.to_vec()`
         // copies the bytes immediately without calling back into Ruby or releasing the GVL.
         let data = unsafe { bytes.as_slice().to_vec() };
-        let source =
-            without_gvl(move || open_bytes_pure(data, format.as_deref(), password.as_deref()))
-                .map_err(|e| map_open_err(ruby, e))?;
+        let pw = password.map(Zeroizing::new);
+        let source = without_gvl(move || {
+            open_bytes_pure(data, format.as_deref(), pw.as_deref().map(String::as_str))
+        })
+        .map_err(|e| map_open_err(ruby, e))?;
         Ok(Self::from_source(source))
     }
 
     pub fn close(&self) {
         self.closed.set(true);
+        self.mem_bytes.set(0);
         if let Ok(mut guard) = self.source.try_borrow_mut() {
             guard.take();
         }
@@ -1093,8 +1416,8 @@ impl NativeReader {
         for (r, c, formula) in range.used_cells() {
             if !formula.is_empty() {
                 let coord = ruby.ary_new_capa(2);
-                coord.push(start_r as usize + r)?;
-                coord.push(start_c as usize + c)?;
+                coord.push(u64::from(start_r).saturating_add(r as u64))?;
+                coord.push(u64::from(start_c).saturating_add(c as u64))?;
                 out.aset(coord, ruby.str_new(formula))?;
             }
         }
@@ -1161,19 +1484,19 @@ impl NativeReader {
         rb_self.with_source_mut(ruby, |src| {
             match src {
                 WorkbookSource::File(Sheets::Xlsx(xlsx)) => {
-                    stream_xlsx_rows(ruby, xlsx, &name, opts)?;
+                    stream_xlsx_rows(ruby, xlsx, &name, opts, &rb_self.closed)?;
                     return Ok(ruby.qnil().as_value());
                 }
-                WorkbookSource::Memory(Sheets::Xlsx(xlsx)) => {
-                    stream_xlsx_rows(ruby, xlsx, &name, opts)?;
+                WorkbookSource::Memory(Sheets::Xlsx(xlsx), _) => {
+                    stream_xlsx_rows(ruby, xlsx, &name, opts, &rb_self.closed)?;
                     return Ok(ruby.qnil().as_value());
                 }
                 WorkbookSource::File(Sheets::Xlsb(xlsb)) => {
-                    stream_xlsb_rows(ruby, xlsb, &name, opts)?;
+                    stream_xlsb_rows(ruby, xlsb, &name, opts, &rb_self.closed)?;
                     return Ok(ruby.qnil().as_value());
                 }
-                WorkbookSource::Memory(Sheets::Xlsb(xlsb)) => {
-                    stream_xlsb_rows(ruby, xlsb, &name, opts)?;
+                WorkbookSource::Memory(Sheets::Xlsb(xlsb), _) => {
+                    stream_xlsb_rows(ruby, xlsb, &name, opts, &rb_self.closed)?;
                     return Ok(ruby.qnil().as_value());
                 }
                 _ => {}
@@ -1197,20 +1520,51 @@ impl NativeReader {
             } else {
                 0
             };
+            if leading_cols >= EXCEL_MAX_COL_COUNT {
+                return Err(oxcel_err(
+                    ruby,
+                    format!(
+                        "starting column {leading_cols} exceeds Excel maximum ({EXCEL_MAX_COL_COUNT})"
+                    ),
+                ));
+            }
 
             if preserve_leading_empty && !skip_empty {
                 if let Some((start_r, _)) = range.start() {
+                    if start_r >= EXCEL_MAX_ROW_COUNT {
+                        return Err(oxcel_err(
+                            ruby,
+                            format!(
+                                "starting row {start_r} exceeds Excel maximum ({EXCEL_MAX_ROW_COUNT})"
+                            ),
+                        ));
+                    }
                     for _ in 0..start_r {
+                        if rb_self.closed.get() {
+                            return Err(closed_err(ruby, "reader already closed"));
+                        }
                         let _: Value = ruby.yield_value(ruby.ary_new())?;
                     }
                 }
             }
 
             for row in range.rows() {
+                if rb_self.closed.get() {
+                    return Err(closed_err(ruby, "reader already closed"));
+                }
                 if skip_empty && row.iter().all(|c| matches!(c, Data::Empty)) {
                     continue;
                 }
-                let rb_row = ruby.ary_new_capa(leading_cols + row.len());
+                let total_cols = leading_cols.checked_add(row.len()).ok_or_else(|| {
+                    oxcel_err(ruby, "row width exceeds Excel maximum")
+                })?;
+                if total_cols > EXCEL_MAX_COL_COUNT {
+                    return Err(oxcel_err(
+                        ruby,
+                        format!("row width {total_cols} exceeds Excel maximum ({EXCEL_MAX_COL_COUNT})"),
+                    ));
+                }
+                let rb_row = ruby.ary_new_capa(total_cols);
                 for _ in 0..leading_cols {
                     rb_row.push(ruby.qnil())?;
                 }

@@ -62,6 +62,7 @@ module Oxcel
     def initialize: (untyped url, ?untyped text) -> void
     def _oxcel_url: () -> String
     def _oxcel_text: () -> String?
+    def to_s: () -> String
     def ==: (untyped other) -> bool
     alias eql? ==
     def hash: () -> Integer
@@ -76,6 +77,7 @@ module Oxcel
     def _oxcel_cell_value: () -> untyped
     def _oxcel_cell_style_id: () -> Integer?
     def _oxcel_cell_workbook_id: () -> Integer?
+    def to_s: () -> String
     def ==: (untyped other) -> bool
     alias eql? ==
     def hash: () -> Integer
@@ -128,7 +130,7 @@ module Oxcel
     def closed?: () -> bool
     def sheet_names: () -> Array[String]
     def sheets_metadata: () -> Array[Hash[Symbol, untyped]]
-    def dimensions: (?sheet_selector sheet) -> [Integer, Integer]?
+    def dimensions: (?sheet_selector sheet) -> [Integer, Integer]
     def merged_regions: (?sheet_selector sheet) -> Array[[Integer, Integer, Integer, Integer]]
     def formulas: (?sheet_selector sheet) -> Hash[[Integer, Integer], String]
     def read: (?sheet_selector sheet, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
@@ -146,6 +148,7 @@ module Oxcel
     attr_reader name: String
     attr_reader row_count: Integer
 
+    def initialize: (untyped native, Integer index, String name, Workbook workbook) -> void
     def add_row: (Array[untyped] values, ?style: style_option, ?styles: Array[style_option]?) -> self
     alias << add_row
     def add_rows: (Enumerable[Array[untyped]] enum, ?style: style_option, ?styles: Array[style_option]?) -> self
@@ -175,7 +178,7 @@ module Oxcel
     def initialize: (?constant_memory: bool?, ?default_date_format: String?, ?default_datetime_format: String?, ?escape_formulas: bool?) -> void
     def closed?: () -> bool
     def add_style: (**untyped options) -> Style
-    def add_sheet: (?String | Symbol name, ?constant_memory: bool) ?{ (Sheet) -> void } -> Sheet
+    def add_sheet: (?String | Symbol | nil name, ?constant_memory: bool) ?{ (Sheet) -> void } -> Sheet
     def save: (String | _ToPath path) -> void
     def to_bytes: () -> String
     def inspect: () -> String
@@ -184,13 +187,13 @@ module Oxcel
   module Resource
     STYLE_KEYS: Array[Symbol]
 
-    class ColumnDef
-      attr_reader name: Symbol
-      attr_reader header: String
-      attr_reader width: Numeric?
-      attr_reader style_options: Hash[Symbol, untyped]?
-      attr_reader condition: Proc?
-      attr_reader extractor: Proc?
+    class ColumnDef < Struct[untyped]
+      attr_accessor name: Symbol
+      attr_accessor header: String
+      attr_accessor width: Numeric?
+      attr_accessor style_options: Hash[Symbol, untyped]?
+      attr_accessor condition: untyped
+      attr_accessor extractor: Proc?
     end
 
     class Config
@@ -225,8 +228,8 @@ module Oxcel
       def header_height: (?Numeric? height) -> Float?
       def page_setup: (**untyped options) -> Hash[Symbol, untyped]?
       def tab_color: (?String? hex) -> String?
-      def column: (Symbol | String name, ?header: String?, ?width: Numeric?, ?style: Hash[Symbol, untyped]?, ?if: Proc?, **untyped inline_style) ?{ (*untyped) -> untyped } -> void
-      def columns: (*(Symbol | String) names, **untyped shared_options) -> void
+      def column: (Symbol | String name, ?header: String?, ?width: Numeric?, ?style: Hash[Symbol | String, untyped]?, ?if: untyped, **untyped inline_style) ?{ (*untyped) -> untyped } -> ColumnDef
+      def columns: (*(Symbol | String) names, **untyped shared_options) ?{ (*untyped) -> untyped } -> Array[Symbol | String]
       def after_write: () { (*untyped) -> void } -> void
     end
 
@@ -274,7 +277,9 @@ module Oxcel
       ?merged_differences: Hash[String, Hash[Symbol, Array[[Integer, Integer, Integer, Integer]]]],
       ?truncated: bool,
       ?sheet_names_matched: bool?,
-      ?compared_sheets: Array[String]?
+      ?compared_sheets: Array[String]?,
+      ?missing_sheets: Array[String]?,
+      ?sheet_type_mismatches: Array[String]?
     ) -> void
     def sheet_names_match?: () -> bool
     def identical?: () -> bool
@@ -294,7 +299,7 @@ module Oxcel
       ?format_right: format_option,
       ?tolerance: Numeric,
       ?ignore_trailing_nils: bool,
-      ?coerce_integers: bool,
+      ?coerce_integers: bool?,
       ?max_diffs: Integer?,
       ?check_formulas: bool,
       ?check_merged: bool
@@ -350,24 +355,24 @@ module Oxcel
     TRUE_STRINGS: Array[String]
     FALSE_STRINGS: Array[String]
 
-    class ColumnSpec
-      attr_reader name: Symbol
-      attr_reader header: String
-      attr_reader aliases: Array[String]
-      attr_reader type: Symbol
-      attr_reader required: bool
-      attr_reader allowed_values: Array[String]?
-      attr_reader format: Regexp?
-      attr_reader min: untyped
-      attr_reader max: untyped
-      attr_reader strip: bool
-      attr_reader strip_commas: bool
-      attr_reader normalize_zenkaku: bool
-      attr_reader default: untyped
-      attr_reader width: Numeric?
-      attr_reader num_format: String?
-      attr_reader note: String?
-      attr_reader validator: Proc?
+    class ColumnSpec < Struct[untyped]
+      attr_accessor name: Symbol
+      attr_accessor header: String
+      attr_accessor aliases: Array[String]
+      attr_accessor type: Symbol
+      attr_accessor required: bool
+      attr_accessor allowed_values: Array[String]?
+      attr_accessor format: Regexp?
+      attr_accessor min: untyped
+      attr_accessor max: untyped
+      attr_accessor strip: bool
+      attr_accessor strip_commas: bool
+      attr_accessor normalize_zenkaku: bool
+      attr_accessor default: untyped
+      attr_accessor width: Numeric?
+      attr_accessor num_format: String?
+      attr_accessor note: String?
+      attr_accessor validator: Proc?
     end
 
     class Config
@@ -394,7 +399,7 @@ module Oxcel
       def column: (
         Symbol | String name,
         ?header: String?,
-        ?aliases: Array[untyped],
+        ?aliases: untyped,
         ?type: Symbol | String,
         ?required: bool,
         ?in: Array[untyped]?,
@@ -409,9 +414,9 @@ module Oxcel
         ?num_format: String?,
         ?note: String?,
         ?validate: Proc?
-      ) -> void
-      def write_template: (String | _ToPath path, ?sample_rows: Array[untyped], ?dropdown_rows: Integer) -> (String | _ToPath)
-      def template_bytes: (?sample_rows: Array[untyped], ?dropdown_rows: Integer) -> String
+      ) -> ColumnSpec
+      def write_template: (String | _ToPath path, ?sample_rows: Array[untyped], ?dropdown_rows: Integer?) -> (String | _ToPath)
+      def template_bytes: (?sample_rows: Array[untyped], ?dropdown_rows: Integer?) -> String
       def import: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_errors: Integer?) -> ImportResult
       def each_valid_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: Proc?) { (Hash[Symbol, untyped], Integer) -> void } -> nil
                         | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: Proc?) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
@@ -419,8 +424,8 @@ module Oxcel
   end
 
   module Template
-    def self.render_bytes: (untyped template, ?Hash[untyped, untyped] data, ?escape_formulas: bool?) -> String
-    def self.render: (untyped template, String | _ToPath output_path, ?Hash[untyped, untyped] data, ?escape_formulas: bool?) -> (String | _ToPath)
+    def self.render_bytes: (untyped template, ?Hash[untyped, untyped]? data, ?escape_formulas: bool?) -> String
+    def self.render: (untyped template, String | _ToPath output_path, ?Hash[untyped, untyped]? data, ?escape_formulas: bool?) -> (String | _ToPath)
   end
 
   class CLI
@@ -438,12 +443,12 @@ module Oxcel
     module MinitestAssertions
       def assert_xlsx_equal: (untyped expected, untyped actual, ?tolerance: Numeric, ?check_formulas: bool, ?check_merged: bool, ?message: String?) -> void
       def assert_xlsx_sheet: (untyped source, String | Symbol sheet_name, ?String? message) -> void
-      def assert_xlsx_rows: (untyped source, Array[Array[untyped]] expected_rows, ?sheet: sheet_selector, ?coerce_integers: bool, ?expand_merged: bool, ?message: String?) -> void
+      def assert_xlsx_rows: (untyped source, Array[Array[untyped]] expected_rows, ?sheet: sheet_selector, ?coerce_integers: bool?, ?expand_merged: bool, ?message: String?) -> void
     end
 
     class SheetMatcher
       def initialize: (String | Symbol sheet_name) -> void
-      def with_rows: (Array[Array[untyped]] expected_rows, ?coerce_integers: bool, ?expand_merged: bool) -> self
+      def with_rows: (Array[Array[untyped]] expected_rows, ?coerce_integers: bool?, ?expand_merged: bool) -> self
       def matches?: (untyped actual) -> bool
       def failure_message: () -> String
       def failure_message_when_negated: () -> String
@@ -464,10 +469,14 @@ module Oxcel
         def empty?: () -> bool
         def to_s: () -> String
         def ==: (untyped other) -> bool
+        def eql?: (untyped other) -> bool
+        def hash: () -> Integer
       end
 
       class Sheet
         attr_reader name: String
+
+        def initialize: (Reader reader, String name, ?coerce_integers: bool?, ?expand_merged: bool) -> void
 
         def first_row: () -> Integer?
         def last_row: () -> Integer?
@@ -485,7 +494,7 @@ module Oxcel
       class Excelx
         attr_reader default_sheet: String?
 
-        def initialize: (path_or_io path_or_io, ?file_warning: Symbol, ?extension: format_option, ?password: String?, ?coerce_integers: bool, ?expand_merged: bool) -> void
+        def initialize: (path_or_io path_or_io, ?file_warning: Symbol, ?extension: format_option, ?password: String?, ?coerce_integers: bool?, ?expand_merged: bool) -> void
         def default_sheet=: (String | Symbol name) -> String
         def sheets: () -> Array[String]
         def sheet: (Integer | String | Symbol index_or_name) -> Sheet
@@ -504,7 +513,8 @@ module Oxcel
       end
 
       module Spreadsheet
-        def self.open: (path_or_io path_or_io, ?Hash[untyped, untyped] options) -> Excelx
+        def self.open: [U] (path_or_io path_or_io, ?Hash[untyped, untyped] options) { (Excelx) -> U } -> U
+                     | (path_or_io path_or_io, ?Hash[untyped, untyped] options) -> Excelx
       end
     end
 
@@ -516,6 +526,9 @@ module Oxcel
       end
 
       class Styles
+        BUILTIN_NUM_FMTS: Hash[Integer, String]
+
+        def initialize: (Oxcel::Workbook oxcel_workbook) -> void
         def add_style: (**untyped options) -> Style
       end
 
@@ -523,15 +536,19 @@ module Oxcel
         attr_accessor state: Symbol?
         attr_accessor x_split: Integer
         attr_accessor y_split: Integer
+
+        def initialize: () -> void
       end
 
       class SheetView
+        def initialize: (Oxcel::Sheet oxcel_sheet) -> void
         def pane: () ?{ (Pane) -> void } -> Pane
       end
 
       class Worksheet
         attr_reader name: String
 
+        def initialize: (Oxcel::Sheet oxcel_sheet, ?constant_memory: bool) -> void
         def row_count: () -> Integer
         def add_row: (?Array[untyped] values, ?style: untyped, ?types: Symbol | Array[Symbol?] | nil, ?height: Numeric?) -> self
         def column_widths: (*(Numeric | nil) widths) -> self
@@ -539,15 +556,16 @@ module Oxcel
         def auto_filter=: (String range_str) -> String
         def sheet_view: () -> SheetView
         def add_comment: (ref: String, text: String, ?author: String?, ?width: Integer?, ?height: Integer?) -> self
-        def add_data_validation: (String range_str, ?Hash[Symbol, untyped] opts) -> self
+        def add_data_validation: (String range_str, ?Hash[Symbol | String, untyped] opts) -> self
         def _oxcel_apply_autowidth: () -> void
       end
 
       class Workbook
         attr_reader worksheets: Array[Worksheet]
 
+        def initialize: (Oxcel::Workbook oxcel_workbook, ?constant_memory: bool) -> void
         def styles: () ?{ (Styles) -> void } -> Styles
-        def add_worksheet: (?name: String | Symbol, ?constant_memory: bool) ?{ (Worksheet) -> void } -> Worksheet
+        def add_worksheet: (?name: String | Symbol | nil, ?constant_memory: bool) ?{ (Worksheet) -> void } -> Worksheet
       end
 
       class Package
@@ -555,9 +573,9 @@ module Oxcel
         attr_accessor use_autowidth: bool
         attr_reader workbook: Workbook
 
-        def initialize: (?constant_memory: bool, ?escape_formulas: bool?) -> void
+        def initialize: (?constant_memory: bool, ?escape_formulas: bool?) ?{ (Package) -> void } -> void
         def serialize: (String | _ToPath path) -> bool
-        def to_stream: () -> untyped
+        def to_stream: () -> StringIO
       end
     end
   end
@@ -591,7 +609,7 @@ module Oxcel
     ?format_right: format_option,
     ?tolerance: Numeric,
     ?ignore_trailing_nils: bool,
-    ?coerce_integers: bool,
+    ?coerce_integers: bool?,
     ?max_diffs: Integer?,
     ?check_formulas: bool,
     ?check_merged: bool

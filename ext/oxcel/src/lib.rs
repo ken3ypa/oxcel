@@ -21,6 +21,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_error("ClosedWorkbookError", err_cls)?;
 
     let reader_cls = module.define_class("NativeReader", ruby.class_object())?;
+    reader_cls.undef_default_alloc_func();
     reader_cls.define_singleton_method("open", function!(NativeReader::open, 3))?;
     reader_cls.define_singleton_method("open_bytes", function!(NativeReader::open_bytes, 3))?;
     reader_cls.define_method("close", method!(NativeReader::close, 0))?;
@@ -34,8 +35,13 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     reader_cls.define_method("each_row", method!(NativeReader::each_row, 5))?;
 
     let writer_cls = module.define_class("NativeWriter", ruby.class_object())?;
+    writer_cls.undef_default_alloc_func();
     writer_cls.define_singleton_method("new", function!(NativeWriter::new, 3))?;
     writer_cls.define_method("set_workbook_id", method!(NativeWriter::set_workbook_id, 1))?;
+    writer_cls.define_method(
+        "set_escape_formulas",
+        method!(NativeWriter::set_escape_formulas, 1),
+    )?;
     writer_cls.define_method("closed?", method!(NativeWriter::is_closed, 0))?;
     writer_cls.define_method("add_format", method!(NativeWriter::add_format, 1))?;
     writer_cls.define_method("add_sheet", method!(NativeWriter::add_sheet, 2))?;

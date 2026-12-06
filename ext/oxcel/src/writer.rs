@@ -19,8 +19,11 @@ use crate::rich::{
 const EXCEL_MAX_COL: usize = 16_383;
 
 fn escape_formula_str(s: &str) -> Cow<'_, str> {
+    let first_significant = s
+        .bytes()
+        .find(|&b| b >= 0x20 || matches!(b, b'\t' | b'\r' | b'\n'));
     if matches!(
-        s.as_bytes().first(),
+        first_significant,
         Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
     ) {
         Cow::Owned(format!("'{s}"))
@@ -29,13 +32,25 @@ fn escape_formula_str(s: &str) -> Cow<'_, str> {
     }
 }
 
+fn strip_url_scheme_for_display(url: &str) -> &str {
+    for prefix in ["mailto:", "internal:", "file:///", "file://"] {
+        if url.len() >= prefix.len() && url[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            return &url[prefix.len()..];
+        }
+    }
+    url
+}
+
 struct WriterState {
     workbook: Option<Workbook>,
     workbook_id: u64,
     formats: Vec<Format>,
+    format_has_num_fmt: Vec<bool>,
     sheet_col_widths: Vec<Vec<f64>>,
     default_date_format: Format,
     default_datetime_format: Format,
+    default_date_fmt_str: String,
+    default_datetime_fmt_str: String,
     default_plain_format: Format,
     escape_formulas: bool,
 }
@@ -50,9 +65,12 @@ struct WriteCtx<'a> {
     ws: &'a mut rust_xlsxwriter::Worksheet,
     workbook_id: u64,
     formats: &'a [Format],
+    format_has_num_fmt: &'a [bool],
     col_widths: &'a mut Vec<f64>,
     default_date_fmt: &'a Format,
     default_datetime_fmt: &'a Format,
+    default_date_fmt_str: &'a str,
+    default_datetime_fmt_str: &'a str,
     default_plain_fmt: &'a Format,
     escape_formulas: bool,
 }
@@ -97,7 +115,6 @@ impl<'a> WriteCtx<'a> {
         } else {
             Cow::Borrowed(text)
         };
-        self.record_width(col, cjk_display_width(sanitized.as_ref()));
         match fmt {
             Some(f) => self
                 .ws
@@ -105,6 +122,7 @@ impl<'a> WriteCtx<'a> {
             None => self.ws.write_string(row, col, sanitized.as_ref()),
         }
         .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+        self.record_width(col, cjk_display_width(sanitized.as_ref()));
         Ok(())
     }
 
@@ -113,10 +131,22 @@ impl<'a> WriteCtx<'a> {
         row: u32,
         col: u16,
         val: Value,
-        fmt: Option<&Format>,
+        fmt: Option<(&Format, bool)>,
     ) -> Result<(), Error> {
         let ruby = self.ruby;
-        let y: u16 = val.funcall("year", ())?;
+        let raw_y: i32 = val.funcall("year", ())?;
+        if !(1900..=9999).contains(&raw_y) {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("Excel dates must have year in 1900..=9999, got {raw_y}"),
+            ));
+        }
+        let y = u16::try_from(raw_y).map_err(|_| {
+            Error::new(
+                ruby.exception_arg_error(),
+                format!("Excel dates must have year in 1900..=9999, got {raw_y}"),
+            )
+        })?;
         let m: u8 = val.funcall("month", ())?;
         let d: u8 = val.funcall("day", ())?;
         let h: u16 = val.funcall("hour", ())?;
@@ -125,7 +155,23 @@ impl<'a> WriteCtx<'a> {
         let sec = raw_sec.min(59);
         let milli: u16 = if val.respond_to("nsec", false)? {
             let nsec: u32 = val.funcall("nsec", ())?;
-            ((nsec / 1_000_000) % 1000) as u16
+            u16::try_from((nsec / 1_000_000) % 1000).unwrap_or(0)
+        } else if val.respond_to("sec_fraction", false)? {
+            let frac_val: Value = val.funcall("sec_fraction", ())?;
+            let frac: f64 = frac_val.funcall("to_f", ())?;
+            if frac.is_finite() && frac >= 0.0 {
+                let ms = (frac * 1000.0).floor().clamp(0.0, 999.0);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "ms is clamped to [0.0, 999.0]"
+                )]
+                {
+                    ms as u16
+                }
+            } else {
+                0
+            }
         } else {
             0
         };
@@ -138,11 +184,19 @@ impl<'a> WriteCtx<'a> {
                 }
             })
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-        let use_fmt = fmt.unwrap_or(self.default_datetime_fmt);
-        self.record_width(col, 19.0);
+        let owned_fmt;
+        let use_fmt = match fmt {
+            Some((f, true)) => f,
+            Some((f, false)) => {
+                owned_fmt = f.clone().set_num_format(self.default_datetime_fmt_str);
+                &owned_fmt
+            }
+            None => self.default_datetime_fmt,
+        };
         self.ws
             .write_datetime_with_format(row, col, &dt, use_fmt)
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+        self.record_width(col, 19.0);
         Ok(())
     }
 
@@ -163,7 +217,7 @@ impl<'a> WriteCtx<'a> {
         row: u32,
         col: u16,
         mut val: Value,
-        mut fmt: Option<&'a Format>,
+        mut fmt_entry: Option<(&'a Format, bool)>,
     ) -> Result<(), Error> {
         let ruby = self.ruby;
         let mut unwrap_depth = 0u8;
@@ -176,15 +230,24 @@ impl<'a> WriteCtx<'a> {
             }
             val = inner_val;
             if let Some(id) = inner_fmt_id {
-                fmt = Some(self.formats.get(id).ok_or_else(|| {
+                let f = self.formats.get(id).ok_or_else(|| {
                     Error::new(
                         ruby.exception_arg_error(),
                         format!("invalid format_id: {id}"),
                     )
-                })?);
+                })?;
+                let has_nf = self.format_has_num_fmt.get(id).copied().unwrap_or(false);
+                fmt_entry = Some((f, has_nf));
             }
             unwrap_depth += 1;
         }
+        if val.respond_to("_oxcel_cell_value", false)? {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "nested Oxcel::Cell exceeds maximum depth (16)",
+            ));
+        }
+        let fmt = fmt_entry.map(|(f, _)| f);
         if val.is_nil() {
             if let Some(f) = fmt {
                 self.ws
@@ -195,22 +258,22 @@ impl<'a> WriteCtx<'a> {
         }
 
         if val.is_kind_of(ruby.class_true_class()) {
-            self.record_width(col, 5.0);
             match fmt {
                 Some(f) => self.ws.write_boolean_with_format(row, col, true, f),
                 None => self.ws.write_boolean(row, col, true),
             }
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.record_width(col, 5.0);
             return Ok(());
         }
 
         if val.is_kind_of(ruby.class_false_class()) {
-            self.record_width(col, 5.0);
             match fmt {
                 Some(f) => self.ws.write_boolean_with_format(row, col, false, f),
                 None => self.ws.write_boolean(row, col, false),
             }
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.record_width(col, 5.0);
             return Ok(());
         }
 
@@ -219,23 +282,35 @@ impl<'a> WriteCtx<'a> {
                 Ok(i) => i as f64,
                 Err(_) => val.funcall("to_f", ())?,
             };
-            self.record_width(col, number_display_width(num));
+            if !num.is_finite() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    format!("Excel numbers must be finite, got {num}"),
+                ));
+            }
             match fmt {
                 Some(f) => self.ws.write_number_with_format(row, col, num, f),
                 None => self.ws.write_number(row, col, num),
             }
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.record_width(col, number_display_width(num));
             return Ok(());
         }
 
         if let Some(flt_val) = Float::from_value(val) {
             let num = flt_val.to_f64();
-            self.record_width(col, number_display_width(num));
+            if !num.is_finite() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    format!("Excel numbers must be finite, got {num}"),
+                ));
+            }
             match fmt {
                 Some(f) => self.ws.write_number_with_format(row, col, num, f),
                 None => self.ws.write_number(row, col, num),
             }
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.record_width(col, number_display_width(num));
             return Ok(());
         }
 
@@ -251,7 +326,7 @@ impl<'a> WriteCtx<'a> {
         }
 
         if val.is_kind_of(ruby.class_time()) {
-            return self.write_datetime_value(row, col, val, fmt);
+            return self.write_datetime_value(row, col, val, fmt_entry);
         }
 
         if val.respond_to("_oxcel_rich_segments", false)? {
@@ -263,7 +338,7 @@ impl<'a> WriteCtx<'a> {
                 )
             })?;
             let mut owned: Vec<(Option<usize>, String)> = Vec::with_capacity(segs_arr.len());
-            let mut combined_width = 0.0_f64;
+            let mut full_text = String::new();
             let mut checked_leading = false;
             for item in segs_arr.into_iter() {
                 let pair = RArray::from_value(item).ok_or_else(|| {
@@ -287,13 +362,31 @@ impl<'a> WriteCtx<'a> {
                         text = escape_formula_str(&text).into_owned();
                     }
                 }
-                combined_width += cjk_display_width(&text);
+                full_text.push_str(&text);
                 owned.push((style_id, text));
             }
             if owned.is_empty() {
                 return self.write_string_value(row, col, "", fmt);
             }
-            self.record_width(col, combined_width);
+            if owned.len() == 1 {
+                let (style_id, text) = &owned[0];
+                let seg_fmt = match style_id {
+                    Some(id) => Some(self.formats.get(*id).ok_or_else(|| {
+                        Error::new(
+                            ruby.exception_arg_error(),
+                            format!("invalid format_id: {id}"),
+                        )
+                    })?),
+                    None => fmt,
+                };
+                match seg_fmt {
+                    Some(f) => self.ws.write_string_with_format(row, col, text.as_str(), f),
+                    None => self.ws.write_string(row, col, text.as_str()),
+                }
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+                self.record_width(col, cjk_display_width(text));
+                return Ok(());
+            }
             let mut rich_refs: Vec<(&Format, &str)> = Vec::with_capacity(owned.len());
             for (style_id, text) in &owned {
                 let seg_fmt = match style_id {
@@ -314,11 +407,18 @@ impl<'a> WriteCtx<'a> {
                 None => self.ws.write_rich_string(row, col, &rich_refs),
             }
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.record_width(col, cjk_display_width(&full_text));
             return Ok(());
         }
 
         if val.respond_to("_oxcel_formula", false)? {
             let formula: String = val.funcall("_oxcel_formula", ())?;
+            if formula.trim().is_empty() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "formula expression cannot be empty",
+                ));
+            }
             match fmt {
                 Some(f) => self
                     .ws
@@ -332,19 +432,20 @@ impl<'a> WriteCtx<'a> {
         if val.respond_to("_oxcel_url", false)? {
             let url_str: String = val.funcall("_oxcel_url", ())?;
             let text_opt: Option<String> = val.funcall("_oxcel_text", ())?;
+            let explicit_text = text_opt.filter(|t| !t.is_empty());
+            let default_display = strip_url_scheme_for_display(&url_str);
             let safe_text: Option<String> = if self.escape_formulas {
-                match text_opt {
+                match explicit_text {
                     Some(t) => Some(escape_formula_str(&t).into_owned()),
-                    None => match escape_formula_str(&url_str) {
+                    None => match escape_formula_str(default_display) {
                         Cow::Owned(escaped) => Some(escaped),
                         Cow::Borrowed(_) => None,
                     },
                 }
             } else {
-                text_opt
+                explicit_text
             };
-            let display = safe_text.as_deref().unwrap_or(url_str.as_str());
-            self.record_width(col, cjk_display_width(display));
+            let display = safe_text.as_deref().unwrap_or(default_display);
             let mut link = Url::new(&url_str);
             if let Some(ref t) = safe_text {
                 link = link.set_text(t);
@@ -354,6 +455,7 @@ impl<'a> WriteCtx<'a> {
                 None => self.ws.write_url(row, col, link),
             }
             .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.record_width(col, cjk_display_width(display));
             return Ok(());
         }
 
@@ -365,29 +467,55 @@ impl<'a> WriteCtx<'a> {
                 && val.respond_to("min", false)?
                 && val.respond_to("sec", false)?
             {
-                return self.write_datetime_value(row, col, val, fmt);
+                return self.write_datetime_value(row, col, val, fmt_entry);
             }
-            let y: u16 = val.funcall("year", ())?;
+            let raw_y: i32 = val.funcall("year", ())?;
+            if !(1900..=9999).contains(&raw_y) {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    format!("Excel dates must have year in 1900..=9999, got {raw_y}"),
+                ));
+            }
+            let y = u16::try_from(raw_y).map_err(|_| {
+                Error::new(
+                    ruby.exception_arg_error(),
+                    format!("Excel dates must have year in 1900..=9999, got {raw_y}"),
+                )
+            })?;
             let m: u8 = val.funcall("month", ())?;
             let d: u8 = val.funcall("day", ())?;
             let dt = WriteDateTime::from_ymd(y, m, d)
                 .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-            let use_fmt = fmt.unwrap_or(self.default_date_fmt);
-            self.record_width(col, 10.0);
+            let owned_fmt;
+            let use_fmt = match fmt_entry {
+                Some((f, true)) => f,
+                Some((f, false)) => {
+                    owned_fmt = f.clone().set_num_format(self.default_date_fmt_str);
+                    &owned_fmt
+                }
+                None => self.default_date_fmt,
+            };
             self.ws
                 .write_datetime_with_format(row, col, &dt, use_fmt)
                 .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.record_width(col, 10.0);
             return Ok(());
         }
 
         if val.is_kind_of(ruby.class_numeric()) {
             if let Ok(num) = val.funcall::<_, _, f64>("to_f", ()) {
-                self.record_width(col, number_display_width(num));
+                if !num.is_finite() {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        format!("Excel numbers must be finite, got {num}"),
+                    ));
+                }
                 match fmt {
                     Some(f) => self.ws.write_number_with_format(row, col, num, f),
                     None => self.ws.write_number(row, col, num),
                 }
                 .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+                self.record_width(col, number_display_width(num));
                 return Ok(());
             }
         }
@@ -400,7 +528,7 @@ impl<'a> WriteCtx<'a> {
         &mut self,
         row_idx: u32,
         values: RArray,
-        row_fmt: Option<&'a Format>,
+        row_fmt: Option<(&'a Format, bool)>,
         col_fmt_ids: &[Option<usize>],
     ) -> Result<(), Error> {
         let ruby = self.ruby;
@@ -421,12 +549,14 @@ impl<'a> WriteCtx<'a> {
             let mut cell_fmt = row_fmt;
 
             if let Some(Some(id)) = col_fmt_ids.get(col_idx) {
-                cell_fmt = Some(self.formats.get(*id).ok_or_else(|| {
+                let f = self.formats.get(*id).ok_or_else(|| {
                     Error::new(
                         ruby.exception_arg_error(),
                         format!("invalid format_id: {id}"),
                     )
-                })?);
+                })?;
+                let has_nf = self.format_has_num_fmt.get(*id).copied().unwrap_or(false);
+                cell_fmt = Some((f, has_nf));
             }
 
             self.write_cell(row_idx, col, val, cell_fmt)?;
@@ -466,10 +596,16 @@ fn validate_sheet_name(ruby: &Ruby, wb: &mut Workbook, name: &str) -> Result<(),
             "worksheet name cannot be empty",
         ));
     }
-    if name.chars().count() > 31 {
+    if name.encode_utf16().count() > 31 {
         return Err(Error::new(
             ruby.exception_arg_error(),
-            format!("worksheet name {name:?} exceeds Excel's limit of 31 characters"),
+            format!("worksheet name {name:?} exceeds Excel's limit of 31 UTF-16 code units"),
+        ));
+    }
+    if name.eq_ignore_ascii_case("history") {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("worksheet name {name:?} is reserved by Excel"),
         ));
     }
     if name.starts_with('\'') || name.ends_with('\'') {
@@ -478,10 +614,9 @@ fn validate_sheet_name(ruby: &Ruby, wb: &mut Workbook, name: &str) -> Result<(),
             format!("worksheet name {name:?} cannot start or end with an apostrophe"),
         ));
     }
-    if name
-        .chars()
-        .any(|ch| matches!(ch, '[' | ']' | ':' | '*' | '?' | '/' | '\\' | '\0'))
-    {
+    if name.chars().any(|ch| {
+        ch < ' ' || ch == '\x7f' || matches!(ch, '[' | ']' | ':' | '*' | '?' | '/' | '\\')
+    }) {
         return Err(Error::new(
             ruby.exception_arg_error(),
             format!("worksheet name {name:?} contains invalid Excel characters"),
@@ -509,14 +644,19 @@ impl NativeWriter {
     ) -> Self {
         let df = date_fmt.unwrap_or_else(|| "yyyy-mm-dd".to_string());
         let dtf = datetime_fmt.unwrap_or_else(|| "yyyy-mm-dd hh:mm:ss".to_string());
+        let default_date_format = Format::new().set_num_format(&df);
+        let default_datetime_format = Format::new().set_num_format(&dtf);
         Self {
             state: RefCell::new(WriterState {
                 workbook: Some(Workbook::new()),
                 workbook_id: 0,
                 formats: Vec::new(),
+                format_has_num_fmt: Vec::new(),
                 sheet_col_widths: Vec::new(),
-                default_date_format: Format::new().set_num_format(&df),
-                default_datetime_format: Format::new().set_num_format(&dtf),
+                default_date_format,
+                default_datetime_format,
+                default_date_fmt_str: df,
+                default_datetime_fmt_str: dtf,
                 default_plain_format: Format::new(),
                 escape_formulas,
             }),
@@ -527,6 +667,13 @@ impl NativeWriter {
         let mut st = rb_self.borrow_state_mut(ruby)?;
         st.workbook_id = id;
         Ok(())
+    }
+
+    pub fn set_escape_formulas(ruby: &Ruby, rb_self: &Self, enabled: bool) -> Result<bool, Error> {
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        let prev = st.escape_formulas;
+        st.escape_formulas = enabled;
+        Ok(prev)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -563,13 +710,14 @@ impl NativeWriter {
             return Err(closed_err(ruby, "workbook already closed"));
         }
         drop(st);
-        let fmt = build_format(ruby, opts)?;
+        let (fmt, has_num_fmt) = build_format(ruby, opts)?;
         let mut st = rb_self.borrow_state_mut(ruby)?;
         if st.workbook.is_none() {
             return Err(closed_err(ruby, "workbook already closed"));
         }
         let id = st.formats.len();
         st.formats.push(fmt);
+        st.format_has_num_fmt.push(has_num_fmt);
         Ok(id)
     }
 
@@ -613,9 +761,12 @@ impl NativeWriter {
             workbook,
             workbook_id,
             formats,
+            format_has_num_fmt,
             sheet_col_widths,
             default_date_format,
             default_datetime_format,
+            default_date_fmt_str,
+            default_datetime_fmt_str,
             default_plain_format,
             escape_formulas,
         } = &mut *st;
@@ -623,12 +774,16 @@ impl NativeWriter {
             .as_mut()
             .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let row_fmt = match format_id {
-            Some(id) => Some(formats.get(id).ok_or_else(|| {
-                Error::new(
-                    ruby.exception_arg_error(),
-                    format!("invalid format_id: {id}"),
-                )
-            })?),
+            Some(id) => {
+                let f = formats.get(id).ok_or_else(|| {
+                    Error::new(
+                        ruby.exception_arg_error(),
+                        format!("invalid format_id: {id}"),
+                    )
+                })?;
+                let has_nf = format_has_num_fmt.get(id).copied().unwrap_or(false);
+                Some((f, has_nf))
+            }
             None => None,
         };
         let ws = wb
@@ -646,9 +801,12 @@ impl NativeWriter {
             ws,
             workbook_id: *workbook_id,
             formats,
+            format_has_num_fmt,
             col_widths,
             default_date_fmt: default_date_format,
             default_datetime_fmt: default_datetime_format,
+            default_date_fmt_str,
+            default_datetime_fmt_str,
             default_plain_fmt: default_plain_format,
             escape_formulas: *escape_formulas,
         };
@@ -670,9 +828,12 @@ impl NativeWriter {
             workbook,
             workbook_id,
             formats,
+            format_has_num_fmt,
             sheet_col_widths,
             default_date_format,
             default_datetime_format,
+            default_date_fmt_str,
+            default_datetime_fmt_str,
             default_plain_format,
             escape_formulas,
         } = &mut *st;
@@ -680,12 +841,16 @@ impl NativeWriter {
             .as_mut()
             .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let row_fmt = match format_id {
-            Some(id) => Some(formats.get(id).ok_or_else(|| {
-                Error::new(
-                    ruby.exception_arg_error(),
-                    format!("invalid format_id: {id}"),
-                )
-            })?),
+            Some(id) => {
+                let f = formats.get(id).ok_or_else(|| {
+                    Error::new(
+                        ruby.exception_arg_error(),
+                        format!("invalid format_id: {id}"),
+                    )
+                })?;
+                let has_nf = format_has_num_fmt.get(id).copied().unwrap_or(false);
+                Some((f, has_nf))
+            }
             None => None,
         };
         let ws = wb
@@ -703,9 +868,12 @@ impl NativeWriter {
             ws,
             workbook_id: *workbook_id,
             formats,
+            format_has_num_fmt,
             col_widths,
             default_date_fmt: default_date_format,
             default_datetime_fmt: default_datetime_format,
+            default_date_fmt_str,
+            default_datetime_fmt_str,
             default_plain_fmt: default_plain_format,
             escape_formulas: *escape_formulas,
         };
@@ -752,9 +920,12 @@ impl NativeWriter {
             workbook,
             workbook_id,
             formats,
+            format_has_num_fmt,
             sheet_col_widths,
             default_date_format,
             default_datetime_format,
+            default_date_fmt_str,
+            default_datetime_fmt_str,
             default_plain_format,
             escape_formulas,
         } = &mut *st;
@@ -762,12 +933,16 @@ impl NativeWriter {
             .as_mut()
             .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
         let fmt = match format_id {
-            Some(id) => Some(formats.get(id).ok_or_else(|| {
-                Error::new(
-                    ruby.exception_arg_error(),
-                    format!("invalid format_id: {id}"),
-                )
-            })?),
+            Some(id) => {
+                let f = formats.get(id).ok_or_else(|| {
+                    Error::new(
+                        ruby.exception_arg_error(),
+                        format!("invalid format_id: {id}"),
+                    )
+                })?;
+                let has_nf = format_has_num_fmt.get(id).copied().unwrap_or(false);
+                Some((f, has_nf))
+            }
             None => None,
         };
         let ws = wb
@@ -785,9 +960,12 @@ impl NativeWriter {
             ws,
             workbook_id: *workbook_id,
             formats,
+            format_has_num_fmt,
             col_widths,
             default_date_fmt: default_date_format,
             default_datetime_fmt: default_datetime_format,
+            default_date_fmt_str,
+            default_datetime_fmt_str,
             default_plain_fmt: default_plain_format,
             escape_formulas: *escape_formulas,
         };
@@ -838,6 +1016,15 @@ impl NativeWriter {
         } else {
             Cow::Borrowed(text.as_str())
         };
+        ws.merge_range(
+            first_row,
+            first_col,
+            last_row,
+            last_col,
+            sanitized.as_ref(),
+            fmt,
+        )
+        .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         if first_col == last_col {
             if let Some(col_widths) = sheet_col_widths.get_mut(sheet_idx) {
                 let idx = usize::from(first_col);
@@ -850,15 +1037,6 @@ impl NativeWriter {
                 }
             }
         }
-        ws.merge_range(
-            first_row,
-            first_col,
-            last_row,
-            last_col,
-            sanitized.as_ref(),
-            fmt,
-        )
-        .map_err(|e| oxcel_err(ruby, e.to_string()))?;
         Ok(())
     }
 
@@ -885,10 +1063,10 @@ impl NativeWriter {
         col: u16,
         width: f64,
     ) -> Result<(), Error> {
-        if !width.is_finite() || width < 0.0 {
+        if !width.is_finite() || !(0.0..=255.0).contains(&width) {
             return Err(Error::new(
                 ruby.exception_arg_error(),
-                format!("column width must be a finite number >= 0, got {width}"),
+                format!("column width must be a finite number in 0..=255, got {width}"),
             ));
         }
         rb_self.with_worksheet(ruby, sheet_idx, |ws| {
@@ -905,10 +1083,10 @@ impl NativeWriter {
         row: u32,
         height: f64,
     ) -> Result<(), Error> {
-        if !height.is_finite() || height < 0.0 {
+        if !height.is_finite() || !(0.0..=409.0).contains(&height) {
             return Err(Error::new(
                 ruby.exception_arg_error(),
-                format!("row height must be a finite number >= 0, got {height}"),
+                format!("row height must be a finite number in 0..=409, got {height}"),
             ));
         }
         rb_self.with_worksheet(ruby, sheet_idx, |ws| {
@@ -965,18 +1143,18 @@ impl NativeWriter {
             )
         })?;
         if let Some(min_w) = min_width {
-            if !min_w.is_finite() || min_w < 0.0 {
+            if !min_w.is_finite() || !(0.0..=255.0).contains(&min_w) {
                 return Err(Error::new(
                     ruby.exception_arg_error(),
-                    "min_width must be a finite number >= 0",
+                    "min_width must be a finite number in 0..=255",
                 ));
             }
         }
         if let Some(max_w) = max_width {
-            if !max_w.is_finite() || max_w < 0.0 {
+            if !max_w.is_finite() || !(0.0..=255.0).contains(&max_w) {
                 return Err(Error::new(
                     ruby.exception_arg_error(),
-                    "max_width must be a finite number >= 0",
+                    "max_width must be a finite number in 0..=255",
                 ));
             }
         }
@@ -1173,6 +1351,18 @@ impl NativeWriter {
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<(), Error> {
+        if width == Some(0) {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "note width must be > 0",
+            ));
+        }
+        if height == Some(0) {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "note height must be > 0",
+            ));
+        }
         rb_self.with_worksheet(ruby, sheet_idx, |ws| {
             let mut note = Note::new(&text);
             if let Some(ref name) = author {
@@ -1207,7 +1397,19 @@ impl NativeWriter {
         input_message: Option<String>,
         error_message: Option<String>,
     ) -> Result<(), Error> {
+        if first_row > last_row || first_col > last_col {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "dropdown range must have first_row <= last_row and first_col <= last_col",
+            ));
+        }
         let mut dv = if let Some(arr) = RArray::from_value(values) {
+            if arr.is_empty() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "dropdown values array cannot be empty",
+                ));
+            }
             let mut items = Vec::with_capacity(arr.len());
             for item in arr.into_iter() {
                 let s: String = item.funcall("to_s", ())?;
@@ -1218,9 +1420,21 @@ impl NativeWriter {
                 .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?
         } else if values.respond_to("_oxcel_formula", false)? {
             let expr: String = values.funcall("_oxcel_formula", ())?;
+            if expr.trim().is_empty() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "dropdown formula cannot be empty",
+                ));
+            }
             DataValidation::new().allow_list_formula(Formula::new(expr))
         } else if let Some(str_val) = RString::from_value(values) {
             let expr = str_val.to_string()?;
+            if expr.trim().is_empty() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "dropdown formula cannot be empty",
+                ));
+            }
             DataValidation::new().allow_list_formula(Formula::new(expr))
         } else {
             return Err(Error::new(
@@ -1257,114 +1471,163 @@ impl NativeWriter {
         sheet_idx: usize,
         opts: RHash,
     ) -> Result<(), Error> {
-        rb_self.with_worksheet(ruby, sheet_idx, |ws| {
-            opts.foreach(|k: String, v: Value| {
-                if v.is_nil() {
-                    return Ok(ForEach::Continue);
+        let mut orientation: Option<bool> = None;
+        let mut paper_size: Option<u8> = None;
+        let mut fit_to_pages: Option<(u16, u16)> = None;
+        let mut repeat_rows: Option<(u32, u32)> = None;
+        let mut print_gridlines: Option<bool> = None;
+        let mut header: Option<String> = None;
+        let mut footer: Option<String> = None;
+
+        opts.foreach(|k: String, v: Value| {
+            if v.is_nil() {
+                return Ok(ForEach::Continue);
+            }
+            match k.as_str() {
+                "orientation" => {
+                    let o: String = magnus::TryConvert::try_convert(v)?;
+                    match o.to_ascii_lowercase().as_str() {
+                        "landscape" => orientation = Some(true),
+                        "portrait" => orientation = Some(false),
+                        other => {
+                            return Err(Error::new(
+                                ruby.exception_arg_error(),
+                                format!(
+                                    "unknown orientation: {other:?} (expected :landscape or :portrait)"
+                                ),
+                            ));
+                        }
+                    }
                 }
-                match k.as_str() {
-                    "orientation" => {
-                        let o: String = magnus::TryConvert::try_convert(v)?;
-                        match o.as_str() {
-                            "landscape" => {
-                                ws.set_landscape();
-                            }
-                            "portrait" => {
-                                ws.set_portrait();
-                            }
+                "paper_size" => {
+                    let code: u8 = if let Some(i) = Integer::from_value(v) {
+                        let c = i.to_u8()?;
+                        if c == 0 {
+                            return Err(Error::new(
+                                ruby.exception_arg_error(),
+                                "paper_size code must be >= 1",
+                            ));
+                        }
+                        c
+                    } else {
+                        let s: String = magnus::TryConvert::try_convert(v)?;
+                        match s.to_ascii_lowercase().as_str() {
+                            "letter" => 1,
+                            "legal" => 5,
+                            "a3" => 8,
+                            "a4" => 9,
+                            "a5" => 11,
+                            "b4" => 12,
+                            "b5" => 13,
                             other => {
                                 return Err(Error::new(
                                     ruby.exception_arg_error(),
-                                    format!("unknown orientation: {other:?} (expected :landscape or :portrait)"),
+                                    format!("unknown paper_size: {other:?}"),
                                 ));
                             }
                         }
-                    }
-                    "paper_size" => {
-                        let code: u8 = if let Some(i) = Integer::from_value(v) {
-                            i.to_u8()?
-                        } else {
-                            let s: String = magnus::TryConvert::try_convert(v)?;
-                            match s.as_str() {
-                                "letter" => 1,
-                                "legal" => 5,
-                                "a3" => 8,
-                                "a4" => 9,
-                                "a5" => 11,
-                                "b4" => 12,
-                                "b5" => 13,
-                                other => {
-                                    return Err(Error::new(
-                                        ruby.exception_arg_error(),
-                                        format!("unknown paper_size: {other:?}"),
-                                    ));
-                                }
-                            }
-                        };
-                        ws.set_paper_size(code);
-                    }
-                    "fit_to_pages" => {
-                        let arr = RArray::from_value(v).ok_or_else(|| {
-                            Error::new(
-                                ruby.exception_type_error(),
-                                "fit_to_pages expects [width, height]",
-                            )
-                        })?;
-                        if arr.len() != 2 {
-                            return Err(Error::new(
-                                ruby.exception_arg_error(),
-                                format!(
-                                    "fit_to_pages expects [width, height] (2 elements), got {}",
-                                    arr.len()
-                                ),
-                            ));
-                        }
-                        let w: u16 = arr.entry(0)?;
-                        let h: u16 = arr.entry(1)?;
-                        ws.set_print_fit_to_pages(w, h);
-                    }
-                    "repeat_rows" => {
-                        let arr = RArray::from_value(v).ok_or_else(|| {
-                            Error::new(
-                                ruby.exception_type_error(),
-                                "repeat_rows expects [first, last]",
-                            )
-                        })?;
-                        if arr.len() != 2 {
-                            return Err(Error::new(
-                                ruby.exception_arg_error(),
-                                format!(
-                                    "repeat_rows expects [first, last] (2 elements), got {}",
-                                    arr.len()
-                                ),
-                            ));
-                        }
-                        let first: u32 = arr.entry(0)?;
-                        let last: u32 = arr.entry(1)?;
-                        ws.set_repeat_rows(first, last)
-                            .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-                    }
-                    "print_gridlines" => {
-                        let b: bool = magnus::TryConvert::try_convert(v)?;
-                        ws.set_print_gridlines(b);
-                    }
-                    "header" => {
-                        let h: String = magnus::TryConvert::try_convert(v)?;
-                        ws.set_header(&h);
-                    }
-                    "footer" => {
-                        let f: String = magnus::TryConvert::try_convert(v)?;
-                        ws.set_footer(&f);
-                    }
-                    other => {
+                    };
+                    paper_size = Some(code);
+                }
+                "fit_to_pages" => {
+                    let arr = RArray::from_value(v).ok_or_else(|| {
+                        Error::new(
+                            ruby.exception_type_error(),
+                            "fit_to_pages expects [width, height]",
+                        )
+                    })?;
+                    if arr.len() != 2 {
                         return Err(Error::new(
                             ruby.exception_arg_error(),
-                            format!("unknown page_setup option: {other:?}"),
+                            format!(
+                                "fit_to_pages expects [width, height] (2 elements), got {}",
+                                arr.len()
+                            ),
                         ));
                     }
+                    let w: u16 = arr.entry(0)?;
+                    let h: u16 = arr.entry(1)?;
+                    if w == 0 && h == 0 {
+                        return Err(Error::new(
+                            ruby.exception_arg_error(),
+                            "fit_to_pages cannot be [0, 0]",
+                        ));
+                    }
+                    fit_to_pages = Some((w, h));
                 }
-                Ok(ForEach::Continue)
-            })
+                "repeat_rows" => {
+                    let arr = RArray::from_value(v).ok_or_else(|| {
+                        Error::new(
+                            ruby.exception_type_error(),
+                            "repeat_rows expects [first, last]",
+                        )
+                    })?;
+                    if arr.len() != 2 {
+                        return Err(Error::new(
+                            ruby.exception_arg_error(),
+                            format!(
+                                "repeat_rows expects [first, last] (2 elements), got {}",
+                                arr.len()
+                            ),
+                        ));
+                    }
+                    let first: u32 = arr.entry(0)?;
+                    let last: u32 = arr.entry(1)?;
+                    if first > last {
+                        return Err(Error::new(
+                            ruby.exception_arg_error(),
+                            format!("repeat_rows first ({first}) must be <= last ({last})"),
+                        ));
+                    }
+                    repeat_rows = Some((first, last));
+                }
+                "print_gridlines" => {
+                    print_gridlines = Some(magnus::TryConvert::try_convert(v)?);
+                }
+                "header" => {
+                    header = Some(magnus::TryConvert::try_convert(v)?);
+                }
+                "footer" => {
+                    footer = Some(magnus::TryConvert::try_convert(v)?);
+                }
+                other => {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        format!("unknown page_setup option: {other:?}"),
+                    ));
+                }
+            }
+            Ok(ForEach::Continue)
+        })?;
+
+        rb_self.with_worksheet(ruby, sheet_idx, |ws| {
+            if let Some((first, last)) = repeat_rows {
+                ws.set_repeat_rows(first, last)
+                    .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+            }
+            if let Some(landscape) = orientation {
+                if landscape {
+                    ws.set_landscape();
+                } else {
+                    ws.set_portrait();
+                }
+            }
+            if let Some(code) = paper_size {
+                ws.set_paper_size(code);
+            }
+            if let Some((w, h)) = fit_to_pages {
+                ws.set_print_fit_to_pages(w, h);
+            }
+            if let Some(b) = print_gridlines {
+                ws.set_print_gridlines(b);
+            }
+            if let Some(ref h) = header {
+                ws.set_header(h);
+            }
+            if let Some(ref f) = footer {
+                ws.set_footer(f);
+            }
+            Ok(())
         })
     }
 
@@ -1376,7 +1639,16 @@ impl NativeWriter {
             .ok_or_else(|| closed_err(ruby, "workbook already saved"))?;
         drop(st);
 
-        without_gvl(move || wb.save(&path)).map_err(|e| file_err(ruby, e.to_string()))?;
+        let (wb, res) = without_gvl(move || {
+            let r = wb.save(&path);
+            (wb, r)
+        });
+        if let Err(e) = res {
+            if let Ok(mut st) = rb_self.state.try_borrow_mut() {
+                st.workbook = Some(wb);
+            }
+            return Err(file_err(ruby, e.to_string()));
+        }
         Ok(())
     }
 
@@ -1388,8 +1660,18 @@ impl NativeWriter {
             .ok_or_else(|| closed_err(ruby, "workbook already saved"))?;
         drop(st);
 
-        let buf =
-            without_gvl(move || wb.save_to_buffer()).map_err(|e| oxcel_err(ruby, e.to_string()))?;
-        Ok(ruby.str_from_slice(&buf))
+        let (wb, res) = without_gvl(move || {
+            let r = wb.save_to_buffer();
+            (wb, r)
+        });
+        match res {
+            Ok(buf) => Ok(ruby.str_from_slice(&buf)),
+            Err(e) => {
+                if let Ok(mut st) = rb_self.state.try_borrow_mut() {
+                    st.workbook = Some(wb);
+                }
+                Err(oxcel_err(ruby, e.to_string()))
+            }
+        }
     }
 }

@@ -1418,7 +1418,10 @@ class AdvancedFeaturesTest < Minitest::Test
         diff = Oxcel.diff(r1, r2, max_diffs: 1, check_formulas: true, check_merged: true)
         assert diff.truncated?
         assert_equal 1, diff.differences.size
-        assert_equal 3, diff.formula_differences.size
+        assert_equal 1, diff.formula_differences.size
+        full_diff = Oxcel.diff(r1, r2, max_diffs: nil, check_formulas: true, check_merged: true)
+        refute full_diff.truncated?
+        assert_equal 3, full_diff.formula_differences.size
         assert_equal 3, r1.read("S").size
         assert_equal 3, r2.read("S").size
       end
@@ -1605,6 +1608,318 @@ class AdvancedFeaturesTest < Minitest::Test
       assert_includes out.string, 'Line1\nLine2'
       assert_equal 2, Oxcel::CLI.run(["diff", "--tolerance", "-1", tf.path, tf.path], stdout: StringIO.new, stderr: err)
     end
+  end
+
+  def test_round2_rust_reader_writer_format_rich_template_fixes
+    assert_raises(TypeError) { Oxcel.send(:const_get, :NativeReader).allocate }
+    assert_raises(TypeError) { Oxcel.send(:const_get, :NativeWriter).allocate }
+
+    base = Oxcel.to_bytes(constant_memory: false) { |w| w.add_sheet("S") { |s| s.add_row(["x"]) } }
+    iso_and_offset_xml = '<?xml version="1.0" encoding="UTF-8"?>' \
+                         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' \
+                         '<sheetData>' \
+                         '<row r="1"><c r="C1" t="d"><v>2026-12-06</v></c><c r="D1" t="d"><v>2026-12-06T14:30:00Z</v></c></row>' \
+                         '</sheetData></worksheet>'
+    iso_bytes = replace_zip_entry(base, "xl/worksheets/sheet1.xml", iso_and_offset_xml)
+    iso_rows = Oxcel.read(StringIO.new(iso_bytes), format: ".XLSX")
+    assert_equal [[Date.new(2026, 12, 6), Time.utc(2026, 12, 6, 14, 30, 0)]], iso_rows
+
+    ooo_xml = '<?xml version="1.0" encoding="UTF-8"?>' \
+              '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' \
+              '<sheetData><row r="3"><c r="A3"><v>1</v></c></row><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>'
+    ooo_bytes = replace_zip_entry(base, "xl/worksheets/sheet1.xml", ooo_xml)
+    assert_raises(Oxcel::Error) { Oxcel.each_row(StringIO.new(ooo_bytes)).to_a }
+
+    wb = Oxcel::Workbook.new(constant_memory: false, escape_formulas: true)
+    assert_raises(ArgumentError) { wb.add_style(indent: -1) }
+    assert_raises(ArgumentError) { wb.add_style(rotation: 999) }
+    assert_raises(ArgumentError) { wb.add_sheet("Bad\x01Name") }
+
+    s = wb.add_sheet("S")
+    empty_fmt = wb.add_style(num_format: "")
+    s.add_row([Date.new(2026, 12, 6), "\x01=CMD|'/C calc'!A0"], style: empty_fmt)
+    bold = wb.add_style(bold: true)
+    s.add_row([Oxcel.rich_text([["OnlyOne", bold]])])
+    assert_raises(ArgumentError) { s.write_cell(0, 0, Float::NAN) }
+    assert_raises(ArgumentError) { s.write_cell(0, 0, Float::INFINITY) }
+    assert_raises(ArgumentError) { s.add_table(3, 0, 1, 1) }
+    assert_raises(ArgumentError) { s.add_chart(0, 5, type: :column, series: []) }
+    assert_raises(ArgumentError) { s.add_chart(0, 5, type: :column, series: [{ values: "S!$A$1:$A$2" }], width: 0) }
+    assert_raises(ArgumentError) { s.add_conditional_format(3, 0, 1, 1, type: :cell, criteria: :greater_than, value: 1) }
+    assert_raises(ArgumentError) { s.add_dropdown(3, 0, 1, 1, %w[A B]) }
+    assert_raises(ArgumentError) { s.page_setup(fit_to_pages: [0, 0]) }
+    s.page_setup(orientation: :LANDSCAPE, fit_to_pages: [1, 0])
+    out_bytes = wb.to_bytes
+    rows = Oxcel.read(StringIO.new(out_bytes))
+    assert_equal Date.new(2026, 12, 6), rows[0][0]
+    assert_equal "'\x01=CMD|'/C calc'!A0", rows[0][1]
+    assert_equal "OnlyOne", rows[1][0]
+
+    shared_tpl_xml = '<?xml version="1.0" encoding="UTF-8"?>' \
+                     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' \
+                     '<dimension ref="A1:C4"/>' \
+                     '<sheetData>' \
+                     '<row r="1"><c r="A1" t="inlineStr"><is><t>{{items.name}}</t></is></c><c r="B1" t="inlineStr"><is><t>{{items.v}}</t></is></c></row>' \
+                     '<row r="2"><c r="A2" t="inlineStr"><is><t>Total</t></is></c><c r="B2"><f t="shared" ref="B2:B3" si="0">SUM(B1:B1)</f></c></row>' \
+                     '<row r="3"><c r="A3" t="inlineStr"><is><t>Copy</t></is></c><c r="B3"><f t="shared" si="0"/></c></row>' \
+                     '<row r="4"><c r="A4" t="inlineStr"><is><t>AllRows</t></is></c><c r="B4"><f>SUM(2:3)+SUM(B3:B2)</f></c></row>' \
+                     '</sheetData>' \
+                     '<hyperlinks><hyperlink ref="A2" r:id="rId1"/></hyperlinks>' \
+                     '</worksheet>'
+    shared_tpl = replace_zip_entry(base, "xl/worksheets/sheet1.xml", shared_tpl_xml)
+    rendered_tpl = Oxcel::Template.render_bytes(shared_tpl, { items: [{ name: "X", v: 10 }, { name: "Y", v: 20 }] })
+    sheet_xml_out = read_zip_entry(rendered_tpl, "xl/worksheets/sheet1.xml")
+    wb_xml_out = read_zip_entry(rendered_tpl, "xl/workbook.xml")
+    assert_includes sheet_xml_out, '<hyperlink ref="A3"'
+    assert_includes sheet_xml_out, "SUM(3:4)+SUM(B4:B3)"
+    assert_includes wb_xml_out, 'fullCalcOnLoad="1"'
+    formulas_out = Oxcel.open_bytes(rendered_tpl) { |r| r.formulas("S") }
+    assert_equal "SUM(B1:B2)", formulas_out[[2, 1]]
+    assert_equal "SUM(B3:B3)", formulas_out[[3, 1]]
+
+    shrink_tpl = replace_zip_entry(
+      base,
+      "xl/worksheets/sheet1.xml",
+      '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' \
+      '<dimension ref="A1:A3"/>' \
+      '<sheetData>' \
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>Header</t></is></c></row>' \
+      '<row r="2"><c r="A2" t="inlineStr"><is><t>{{items.name}}</t></is></c></row>' \
+      '<row r="3"><c r="A3" t="inlineStr"><is><t>{{items.name}}</t></is></c></row>' \
+      '</sheetData></worksheet>'
+    )
+    shrunk = Oxcel::Template.render_bytes(shrink_tpl, { items: [] })
+    assert_includes read_zip_entry(shrunk, "xl/worksheets/sheet1.xml"), '<dimension ref="A1:A1"/>'
+  end
+
+  def test_round2_ruby_core_and_schema_resource_fixes
+    wb = Oxcel::Workbook.new(constant_memory: false)
+    assert_raises(TypeError) { wb.dup }
+    style_hash = { bold: true, "italic" => false }
+    s1 = wb.add_style(**style_hash.transform_keys(&:to_sym))
+    assert_equal({ bold: true, "italic" => false }, style_hash)
+    s2 = wb.add_style(bold: true, italic: false)
+    assert_equal s1, s2
+
+    sheet = wb.add_sheet("S")
+    assert_raises(TypeError) { sheet.dup }
+    bm_err = assert_raises(Oxcel::Error) { sheet.insert_image(0, 0, "BM_nonexistent_logo.png") }
+    refute_includes bm_err.message, "Unknown image type"
+
+    seg = ["hello", s1]
+    rt = Oxcel.rich_text([seg])
+    seg[0] = "mutated"
+    assert_equal "hello", rt.to_s
+    assert_equal "Docs", Oxcel.link("https://example.com", "Docs").to_s
+    assert_equal "https://example.com", Oxcel.link("https://example.com").to_s
+    assert_equal "42", Oxcel.cell(42, style: s1).to_s
+
+    assert_raises(ArgumentError) { Oxcel::A1.format_cell(1_048_576, 0) }
+    assert_raises(ArgumentError) { Oxcel::A1.parse_cell("XFE1") }
+    assert_raises(ArgumentError) { Oxcel::A1.letters_to_col("XFE") }
+    assert_raises(ArgumentError) { Oxcel.formula("   ") }
+
+    raw_bytes = wb.to_bytes
+    utf8_bytes = raw_bytes.dup.force_encoding(Encoding::UTF_8)
+    Oxcel.open_bytes(utf8_bytes) do |r|
+      assert_raises(TypeError) { r.dup }
+      assert_equal ["S"], r.sheet_names
+    end
+
+    cyclic = {}
+    cyclic[:self] = cyclic
+    assert_raises(ArgumentError) { Oxcel::Template.render_bytes(utf8_bytes, cyclic) }
+
+    schema_cls = Class.new do
+      include Oxcel::Schema
+
+      header_row 3
+      col = column :amount, type: :integer, normalize_zenkaku: true, strip_commas: true
+      column :code, in: (1..500).map { |i| "CODE_#{format('%04d', i)}_" + ("X" * 70) }
+      column :when_date, type: :date
+      raise "expected ColumnSpec" unless col.is_a?(Oxcel::Schema::ColumnSpec)
+    end
+    tpl_bytes = schema_cls.template_bytes(sample_rows: [{ amount: 100, code: "CODE_0001_" + ("X" * 70), when_date: Date.new(2026, 12, 6) }])
+    roundtrip = schema_cls.import(StringIO.new(tpl_bytes))
+    assert roundtrip.valid?, roundtrip.to_s
+    assert_equal 3, roundtrip.header_row_number
+    assert_equal 100, roundtrip.rows[0][:amount]
+
+    zen_bytes = Oxcel.to_bytes do |w|
+      w.add_sheet("S") do |sh|
+        sh.add_row(["title"])
+        sh.add_row(["subtitle"])
+        sh.add_row(%w[amount when_date])
+        sh.add_row(["－１，２３４", "2026-12-06"])
+      end
+    end
+    zen_res = schema_cls.import(StringIO.new(zen_bytes))
+    assert zen_res.valid?, zen_res.to_s
+    assert_equal(-1234, zen_res.rows[0][:amount])
+    assert_equal Date.new(2026, 12, 6), zen_res.rows[0][:when_date]
+
+    res_cls = Class.new do
+      include Oxcel::Resource
+
+      escape_formulas true
+      autofilter true
+      col = column :val
+      raise "expected ColumnDef" unless col.is_a?(Oxcel::Resource::ColumnDef)
+
+      after_write do |sh|
+        sh.add_row(["Total"])
+      end
+    end
+    res_wb = Oxcel::Workbook.new(constant_memory: false, escape_formulas: false)
+    res_cls.new([{ val: "=1+1" }]).write_to(res_wb)
+    res_bytes = res_wb.to_bytes
+    assert_equal [["val"], ["'=1+1"], ["Total"]], Oxcel.read(StringIO.new(res_bytes))
+    assert_includes read_zip_entry(res_bytes, "xl/worksheets/sheet1.xml"), 'autoFilter ref="A1:A2"'
+  end
+
+  def test_round2_diff_cli_rails_testing_compat_fixes
+    a = Oxcel.to_bytes { |w| w.add_sheet("S") { |s| s.add_row([2**53, 1]) } }
+    b = Oxcel.to_bytes { |w| w.add_sheet("S") { |s| s.add_row([(2**53) + 1, 2]) } }
+
+    zero_diff = Oxcel.diff(StringIO.new(a), StringIO.new(b), max_diffs: 0)
+    assert zero_diff.different?
+    assert zero_diff.truncated?
+    assert_empty zero_diff.differences
+    assert_includes zero_diff.summary, "truncated"
+
+    same_io = StringIO.new(a)
+    assert Oxcel.diff(same_io, same_io).identical?
+
+    big_a = Oxcel.to_bytes { |w| w.add_sheet("S") { |s| s.add_row([1]) } }
+    big_b = Oxcel.to_bytes { |w| w.add_sheet("S") { |s| s.add_row([2]) } }
+    assert Oxcel::Diff.send(:values_equal?, 2**53, (2**53) + 1, tolerance: 0.001) == false
+
+    closed_r = Oxcel::Reader.from_bytes(big_a)
+    closed_r.close
+    assert_raises(Oxcel::ClosedWorkbookError) { Oxcel.diff(closed_r, closed_r) }
+
+    chart_xml = read_zip_entry(big_b, "xl/workbook.xml")
+    assert chart_xml.include?("<sheet ")
+
+    Tempfile.create(["cli_r2", ".xlsx"]) do |tf|
+      File.binwrite(tf.path, Oxcel.to_bytes { |w| w.add_sheet("S") { |s| s.add_row(["A", "B"]); s.add_row(["x\u202ey\u2028z", "⭐"]) } })
+      out = StringIO.new
+      err = StringIO.new
+      assert_equal 2, Oxcel::CLI.run(["head", "-n", "0", "-s", "NoSuchSheet", tf.path], stdout: out, stderr: err)
+      out2 = StringIO.new
+      assert_equal 0, Oxcel::CLI.run(["head", tf.path], stdout: out2, stderr: err)
+      assert_includes out2.string, '\u202e'
+      assert_includes out2.string, '\u2028'
+    end
+
+    fake_renderers = Module.new do
+      @handlers = {}
+      def self.add(key, &blk)
+        @handlers[key] = blk
+      end
+
+      def self.handler(key)
+        @handlers[key]
+      end
+    end
+    controller_host = Class.new do
+      attr_reader :sent
+      def send_data(bytes, **opts)
+        @sent = { bytes: bytes, opts: opts }
+      end
+    end
+    orig_ac = Object.const_get(:ActionController) if Object.const_defined?(:ActionController)
+    stub_ac = Module.new
+    stub_ac.const_set(:Renderers, fake_renderers)
+    Object.const_set(:ActionController, stub_ac) unless orig_ac
+    begin
+      Oxcel::Rails.install!
+      handler = fake_renderers.handler(:xlsx)
+      host = controller_host.new
+      pkg = Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)
+      pkg.workbook.add_worksheet(name: "S") { |sh| sh.add_row([1]) }
+      host.instance_exec(pkg, { filename: "evil\x00.xlsx", status: :created }, &handler)
+      assert_equal "evil.xlsx", host.sent[:opts][:filename]
+      assert_equal :created, host.sent[:opts][:status]
+
+      pkg2 = Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)
+      pkg2.workbook.add_worksheet(name: "S") { |sh| sh.add_row([2]) }
+      host.instance_exec(pkg2, { filename: "/" }, &handler)
+      assert_equal "export.xlsx", host.sent[:opts][:filename]
+
+      assert_raises(ArgumentError) do
+        host.instance_exec("report", {}, &handler)
+      end
+    ensure
+      Object.send(:remove_const, :ActionController) unless orig_ac
+    end
+
+    utf8_xlsx = big_a.dup.force_encoding(Encoding::UTF_8)
+    assert_xlsx_rows utf8_xlsx, [[1]], coerce_integers: true
+    no_pos_io = Class.new do
+      def initialize(bytes)
+        @io = StringIO.new(bytes)
+        @io.read
+      end
+
+      def read(*args)
+        @io.read(*args)
+      end
+
+      def rewind
+        @io.rewind
+      end
+    end.new(big_a)
+    assert_xlsx_rows no_pos_io, [[1]], coerce_integers: true
+
+    c1 = Oxcel::Compat::Roo::Cell.new("x", coordinate: [1, 1])
+    c2 = Oxcel::Compat::Roo::Cell.new("x", coordinate: [2, 2])
+    assert c1.eql?(c2)
+    assert_equal c1.hash, c2.hash
+
+    preamble_bytes = Oxcel.to_bytes do |w|
+      w.add_sheet("S") do |s|
+        s.add_row(["Report Title"])
+        s.add_row(["Name", "Age"])
+        s.add_row([" Alice ", 30])
+      end
+    end
+    Tempfile.create(["roo_r2", ".xlsx"]) do |tf|
+      File.binwrite(tf.path, preamble_bytes)
+      res = Oxcel::Compat::Roo::Spreadsheet.open(tf.path, extension: ".XLSX") do |xlsx|
+        assert_equal [{ name: "Alice", missing: nil }], xlsx.parse("clean" => true, "allow_missing_headers" => true, name: "Name", missing: "NoCol")
+        assert_nil xlsx.each(name: "Name") { |_row| }
+        xlsx
+      end
+      assert_raises(Oxcel::ClosedWorkbookError) { res.row(1) }
+    end
+
+    cax = Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)
+    cax.workbook.add_worksheet(name: "S") do |sh|
+      st = cax.workbook.styles.add_style(
+        u: :singleAccounting,
+        alignment: { horizontal: :centerContinuous },
+        border: { edges: :bottom, style: :thin }
+      )
+      cax.workbook.styles.add_style(border: false)
+      sh.add_row([Oxcel.cell("42", style: st), 99], types: %i[integer integer])
+      sh.merge_cells("B1:C1")
+      sh.sheet_view.pane { |p| p.state = :frozen; p.y_split = 1 }
+      sh.sheet_view.pane { |p| p.x_split = 2 }
+      sh.add_data_validation("A2:A5", type: :list, formula1: "リスト!$A$1:$A$5")
+      sh.add_data_validation("B2:B5", type: :list, formula1: "'Bob''s Sheet'!$A$1:$A$5")
+    end
+    cax_bytes = cax.to_stream.read
+    cax_rows = Oxcel.read(StringIO.new(cax_bytes), coerce_integers: true)
+    assert_equal 42, cax_rows[0][0]
+    assert_equal 99, cax_rows[0][1]
+    assert_equal [[0, 1, 0, 2]], Oxcel.open_bytes(cax_bytes) { |r| r.merged_regions("S") }
+    cax_xml = read_zip_entry(cax_bytes, "xl/worksheets/sheet1.xml").force_encoding(Encoding::UTF_8)
+    assert_includes cax_xml, 'xSplit="2"'
+    assert_includes cax_xml, 'ySplit="1"'
+    assert_includes cax_xml, "リスト!$A$1:$A$5"
+    assert_includes cax_xml, "'Bob''s Sheet'!$A$1:$A$5"
   end
 
   private
