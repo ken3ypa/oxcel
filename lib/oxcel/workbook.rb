@@ -3,13 +3,15 @@
 module Oxcel
   # High-level workbook writer powered by Rust's rust_xlsxwriter.
   class Workbook
-    def initialize(constant_memory: nil, default_date_format: nil, default_datetime_format: nil)
+    def initialize(constant_memory: nil, default_date_format: nil, default_datetime_format: nil, escape_formulas: nil)
       cfg = Oxcel.config
       date_fmt = (default_date_format || cfg.default_date_format)&.to_s
       datetime_fmt = (default_datetime_format || cfg.default_datetime_format)&.to_s
+      escape = escape_formulas.nil? ? !!cfg.escape_formulas : !!escape_formulas
 
-      @native = NativeWriter.new(date_fmt, datetime_fmt)
+      @native = NativeWriter.new(date_fmt, datetime_fmt, escape)
       @constant_memory = constant_memory.nil? ? cfg.constant_memory : !!constant_memory
+      @escape_formulas = escape
       @styles = {}
       @sheet_names = []
     end

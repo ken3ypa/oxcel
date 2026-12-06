@@ -108,19 +108,28 @@ module Oxcel
       self
     end
 
-    def add_note(row, col, text)
-      @native.insert_note(@index, row, col, text.to_s)
+    def add_note(row, col, text, author: nil, width: nil, height: nil)
+      @native.insert_note(
+        @index,
+        row,
+        col,
+        text.to_s,
+        author&.to_s,
+        width&.to_i,
+        height&.to_i
+      )
       self
     end
 
     def add_dropdown(first_row, first_col, last_row, last_col, values, input_title: nil, input_message: nil, error_message: nil)
+      normalized_values = values.is_a?(Array) ? values.map(&:to_s) : values
       @native.add_dropdown(
         @index,
         first_row,
         first_col,
         last_row,
         last_col,
-        values.map(&:to_s),
+        normalized_values,
         input_title&.to_s,
         input_message&.to_s,
         error_message&.to_s
@@ -129,8 +138,8 @@ module Oxcel
     end
 
     # Print and page setup:
-    #   s.page_setup(orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0],
-    #                repeat_rows: [0, 0], print_gridlines: true, header: "&C売上レポート", footer: "&R&P / &N")
+    #   sheet.page_setup(orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0],
+    #                    repeat_rows: [0, 0], print_gridlines: true, header: "&CSales Report", footer: "&R&P / &N")
     def page_setup(**options)
       normalized = options.each_with_object({}) do |(k, v), acc|
         acc[k.to_s] = v.is_a?(Symbol) ? v.to_s : v

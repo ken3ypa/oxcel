@@ -1,4 +1,4 @@
-use magnus::{prelude::*, Error, ExceptionClass, Ruby};
+use magnus::{prelude::*, Error, ExceptionClass, Ruby, Value};
 
 pub fn oxcel_error_class(ruby: &Ruby, name: &str) -> ExceptionClass {
     ruby.class_object()
@@ -17,4 +17,13 @@ pub fn file_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
 
 pub fn closed_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
     Error::new(oxcel_error_class(ruby, "ClosedWorkbookError"), msg.into())
+}
+
+pub fn cell_error_value(ruby: &Ruby, code: &str) -> Result<Value, Error> {
+    if let Ok(oxcel_mod) = ruby.class_object().const_get::<_, magnus::RModule>("Oxcel") {
+        if let Ok(cell_error_cls) = oxcel_mod.const_get::<_, Value>("CellError") {
+            return cell_error_cls.funcall("new", (code,));
+        }
+    }
+    Ok(ruby.str_new(code).as_value())
 }

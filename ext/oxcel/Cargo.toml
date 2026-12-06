@@ -2,6 +2,7 @@
 name = "oxcel"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 publish = false
 
 [lib]
@@ -13,3 +14,6 @@ chrono = { version = "0.4", default-features = false }
 magnus = "0.9"
 rb-sys = "0.9"
 rust_xlsxwriter = { version = "0.105", features = ["constant_memory"] }
+
+[lints]
+workspace = true

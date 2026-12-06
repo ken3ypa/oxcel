@@ -34,7 +34,7 @@ module Oxcel
 
     # Encapsulates all class-level Resource settings so subclass inheritance never drifts.
     class Config
-      attr_accessor :columns, :sheet_name, :constant_memory, :freeze_header,
+      attr_accessor :columns, :sheet_name, :constant_memory, :escape_formulas, :freeze_header,
                     :autofilter, :include_header, :header_style, :header_height,
                     :page_setup, :tab_color, :after_write_hooks
 
@@ -42,6 +42,7 @@ module Oxcel
         @columns = []
         @sheet_name = nil
         @constant_memory = true
+        @escape_formulas = nil
         @freeze_header = false
         @autofilter = false
         @include_header = true
@@ -97,6 +98,12 @@ module Oxcel
         return _oxcel_config.constant_memory if enabled.nil?
 
         _oxcel_config.constant_memory = !!enabled
+      end
+
+      def escape_formulas(enabled = nil)
+        return _oxcel_config.escape_formulas if enabled.nil?
+
+        _oxcel_config.escape_formulas = !!enabled
       end
 
       def freeze_header(enabled = nil)
@@ -188,11 +195,12 @@ module Oxcel
 
     attr_reader :records, :params
 
-    def initialize(records, params: {}, sheet_name: nil, constant_memory: nil)
+    def initialize(records, params: {}, sheet_name: nil, constant_memory: nil, escape_formulas: nil)
       @records = records
       @params = params
       @sheet_name_override = sheet_name
       @constant_memory_override = constant_memory
+      @escape_formulas_override = escape_formulas
     end
 
     # Write this resource as a worksheet inside an existing Oxcel::Workbook (supports multi-sheet workbooks!)
@@ -247,13 +255,15 @@ module Oxcel
 
     def save(path)
       cm = @constant_memory_override.nil? ? self.class.constant_memory : !!@constant_memory_override
-      Oxcel.write(path, constant_memory: cm) { |wb| write_to(wb) }
+      escape = @escape_formulas_override.nil? ? self.class.escape_formulas : !!@escape_formulas_override
+      Oxcel.write(path, constant_memory: cm, escape_formulas: escape) { |workbook| write_to(workbook) }
     end
     alias to_file save
 
     def to_bytes
       cm = @constant_memory_override.nil? ? self.class.constant_memory : !!@constant_memory_override
-      Oxcel.to_bytes(constant_memory: cm) { |wb| write_to(wb) }
+      escape = @escape_formulas_override.nil? ? self.class.escape_formulas : !!@escape_formulas_override
+      Oxcel.to_bytes(constant_memory: cm, escape_formulas: escape) { |workbook| write_to(workbook) }
     end
 
     def inspect

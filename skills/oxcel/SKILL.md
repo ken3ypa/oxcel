@@ -1,23 +1,24 @@
 ---
 name: oxcel
-description: Use, configure, and migrate Ruby/Rails apps to oxcel (unified Rust-backed Excel reader and writer using calamine and rust_xlsxwriter). Covers `Oxcel::Resource` declarative exports, O(1) streaming reads (`each_row` / `each_hash`), report formatting, Rails `render xlsx:`, migrating from caxlsx / roo with `Oxcel::Compat` + `Oxcel.diff`, and Sorbet/Tapioca (`rbi/`) + RBS (`sig/`) type integration.
+description: Use, configure, and migrate Ruby/Rails apps to oxcel (unified Rust-backed Excel reader and writer using calamine and rust_xlsxwriter). Covers `Oxcel::Resource` declarative exports, O(1) streaming reads (`each_row` / `each_hash`), formula-injection escaping, merged-cell expansion, report formatting, Rails `render xlsx:`, migrating from caxlsx / roo with `Oxcel::Compat` + `Oxcel.diff`, and Sorbet/Tapioca (`rbi/`) + RBS (`sig/`) type integration.
 ---
 
 # oxcel
 
-Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and writer for Ruby 3.3+ and Rails 7/8+.
+Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and writer for Ruby 3.3+ and Rails 7/8+. Releases Ruby's GVL during file open, workbook serialization, and full-sheet reads.
 
 ## When to Use Which API
 
 | Task | Preferred API | Why |
 |---|---|---|
-| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative DSL, pre-compiled extractors, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS) |
+| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative DSL, pre-compiled extractors, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS), optional `escape_formulas true` |
 | Custom multi-sheet report (merges, notes, dropdowns, page setup) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell` |
-| Stream large `.xlsx` files without loading into RAM | `Oxcel.each_row` / `Oxcel.each_hash` | True O(1) Rust streaming (`XlsxCellReader`); supports lazy `.first(N)` early exit |
-| Inspect metadata (sheets, dimensions, merged ranges, formulas) | `Oxcel.open` / `Oxcel.open_bytes` | Works on file paths, `Pathname`, `IO`, `StringIO`, `Tempfile`, raw bytes (magic-byte format detection) |
-| Rails controller download | `require "oxcel/rails"` + `render xlsx:` | Registers `:xlsx` MIME type and `ActionController` renderer with RFC 5987 filename support |
-| Incremental migration from `caxlsx` | `require "oxcel/compat/caxlsx"` | Drop-in `Oxcel::Compat::Caxlsx::Package` + `Oxcel.diff` parity verification |
-| Incremental migration from `roo` | `require "oxcel/compat/roo"` | Drop-in 1-indexed `Oxcel::Compat::Roo::Excelx` / `Spreadsheet.open` |
+| Stream large `.xlsx` / `.xlsb` files without loading into RAM | `Oxcel.each_row` / `Oxcel.each_hash` | True O(1) Rust streaming; lazy `.first(count)` stops early and closes the file handle automatically |
+| Read spreadsheets with merged group headers | `expand_merged: true` | Propagates top-left merged-cell values across the full merged region in both `read` and streaming `each_row` / `each_hash` |
+| Inspect metadata (sheets, dimensions, merged ranges, formulas) | `Oxcel.open` / `Oxcel.open_bytes` | Works on file paths, `Pathname`, `IO`, `StringIO`, `Tempfile`, raw bytes (magic-byte format detection); O(1) `dimensions` on `.xlsx`/`.xlsb` |
+| Rails controller download | `render xlsx:` inside `respond_to` | Railtie auto-registers `:xlsx` MIME type and `ActionController` renderer |
+| Incremental migration from `caxlsx` | `require "oxcel/compat/caxlsx"` | `Oxcel::Compat::Caxlsx::Package` + `Oxcel.diff` value-parity verification |
+| Incremental migration from `roo` | `require "oxcel/compat/roo"` | 1-indexed `Oxcel::Compat::Roo::Excelx` / `Spreadsheet.open` (with `pad_cells:`, `allow_missing_headers:`, `expand_merged:`) |
 
 ## Core Usage Patterns
 
@@ -29,33 +30,44 @@ class OrderExporter
 
   sheet_name "Orders"
   constant_memory true
+  escape_formulas true
   freeze_header true
   autofilter true
   header_height 24
-  header_style bold: true, bg_color: "#1F4E78", font_color: "#FFFFFF", align: :center
-  page_setup orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0], repeat_rows: [0, 0]
+  header_style(
+    bold: true,
+    bg_color: "#1F4E78",
+    font_color: "#FFFFFF",
+    align: :center
+  )
+  page_setup(
+    orientation: :landscape,
+    paper_size: :a4,
+    fit_to_pages: [1, 0],
+    repeat_rows: [0, 0]
+  )
 
-  column :id,         header: "ID",     width: 10
-  column :customer,   header: "顧客名", width: 24 do |order|
+  column :id, header: "ID", width: 10
+  column :customer, header: "Customer", width: 24 do |order|
     order.customer_name
   end
-  column :amount,     header: "金額",   width: 14, num_format: "#,##0", align: :right
-  column :ordered_on, header: "注文日", width: 14, num_format: "yyyy/mm/dd"
-  column :internal,   header: "内部",   if: ->(params) { params[:admin] }
+  column :amount, header: "Amount", width: 14, num_format: "#,##0", align: :right
+  column :ordered_on, header: "Order Date", width: 14, num_format: "yyyy/mm/dd"
+  column :internal_note, header: "Internal", if: ->(params) { params[:admin] }
 
   after_write do |sheet|
-    sheet.add_row(["合計", nil, Oxcel.formula("=SUM(C2:C#{sheet.row_count})")])
+    total_formula = Oxcel.formula("=SUM(C2:C#{sheet.row_count})")
+    sheet.add_row(["Total", nil, total_formula])
   end
 end
 
-# Or shorthand for plain attributes: `columns :id, :name, :email`
 OrderExporter.new(Order.find_each, params: { admin: true }).save("orders.xlsx")
 bytes = OrderExporter.new(Order.find_each).to_bytes
 
-# Multi-sheet composition:
-Oxcel.write("report.xlsx", constant_memory: true) do |wb|
-  OrderExporter.new(Order.find_each).write_to(wb)
-  SummaryExporter.new(summaries).write_to(wb)
+# Multi-sheet composition
+Oxcel.write("report.xlsx", constant_memory: true, escape_formulas: true) do |workbook|
+  OrderExporter.new(Order.find_each).write_to(workbook)
+  SummaryExporter.new(summaries).write_to(workbook)
 end
 ```
 
@@ -65,19 +77,19 @@ end
 # Optional app-wide defaults (e.g. config/initializers/oxcel.rb)
 Oxcel.configure do |config|
   config.coerce_integers = true
+  config.escape_formulas = true
   config.default_date_format = "yyyy/mm/dd"
 end
 
-# Lazy O(1) streaming — stops parsing after 10 rows
-preview = Oxcel.each_row("huge.xlsx", coerce_integers: true).first(10)
+# Lazy O(1) streaming — stops after 10 rows and closes the file handle automatically
+preview_rows = Oxcel.each_row("huge.xlsx", coerce_integers: true).first(10)
 
-# Hash streaming with symbolized keys
-Oxcel.each_hash("orders.xlsx", coerce_integers: true, symbolize_keys: true) do |row|
-  # Values are native Ruby String, Integer, Float, Date, Time (UTC), Boolean, or nil
+# Hash streaming with symbolized keys and merged-cell value expansion
+Oxcel.each_hash("orders.xlsx", coerce_integers: true, symbolize_keys: true, expand_merged: true) do |row|
+  # Values are String, Integer, Float, Date, Time (UTC), Boolean, Oxcel::CellError, or nil
 end
 
 # Extensionless Tempfile / UploadedFile / ActiveStorage blob bytes
-# Block form auto-closes the underlying file handle via `ensure reader.close`
 Oxcel.open_bytes(blob.download) do |reader|
   reader.sheet_names
   reader.sheets_metadata # [{ name:, visibility:, type: }]
@@ -91,22 +103,30 @@ end
 ### 3. Procedural Writer and Formatting Features
 
 ```ruby
-Oxcel.write("invoice.xlsx", constant_memory: false) do |wb|
-  hdr   = wb.add_style(bold: true, bg_color: "#1F4E78", font_color: "#FFFFFF", border_bottom: :double)
-  money = wb.add_style(num_format: "#,##0", align: :right)
+Oxcel.write("invoice.xlsx", constant_memory: false, escape_formulas: true) do |workbook|
+  header_style = workbook.add_style(
+    bold: true,
+    bg_color: "#1F4E78",
+    font_color: "#FFFFFF",
+    border_bottom: :double
+  )
+  money_style = workbook.add_style(num_format: "#,##0", align: :right)
 
-  wb.add_sheet("請求書") do |s|
-    s.tab_color("#1F4E78")
-    s.page_setup(orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0])
-    s.merge_range(0, 0, 0, 2, "御請求書", style: hdr)
-    s.add_row(%w[品目 金額 リンク], style: hdr)
-    s.add_row(["保守費用", 50_000, Oxcel.link("https://example.com", "詳細")], styles: [nil, money, nil])
-    s.add_row(["合計", Oxcel.cell(Oxcel.formula("=SUM(B3:B3)"), style: money), nil])
-    s.add_note(2, 0, "月末締め")
-    s.add_dropdown(2, 0, 20, 0, %w[保守費用 開発費用])
-    s.freeze_panes(2, 0)
-    s.protect(password: "secret")
-    s.autofit
+  workbook.add_sheet("Invoice") do |sheet|
+    sheet.tab_color("#1F4E78")
+    sheet.page_setup(orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0])
+    sheet.merge_range(0, 0, 0, 2, "Invoice", style: header_style)
+    sheet.add_row(%w[Item Amount Link], style: header_style)
+    sheet.add_row(
+      ["Support", 50_000, Oxcel.link("https://example.com", "Details")],
+      styles: [nil, money_style, nil]
+    )
+    sheet.add_row(["Total", Oxcel.cell(Oxcel.formula("=SUM(B3:B3)"), style: money_style), nil])
+    sheet.add_note(2, 0, "Net 30", author: "Billing", width: 200, height: 100)
+    sheet.add_dropdown(2, 0, 20, 0, %w[Support Consulting])
+    sheet.freeze_panes(2, 0)
+    sheet.protect(password: "secret")
+    sheet.autofit
   end
 end
 ```
@@ -117,8 +137,15 @@ Rails Railtie is auto-registered when Rails is loaded (no manual `require "oxcel
 
 ```ruby
 class OrdersController < ApplicationController
-  def export
-    render xlsx: OrderExporter.new(Order.find_each), filename: "orders.xlsx"
+  def index
+    orders = Order.order(created_at: :desc)
+
+    respond_to do |format|
+      format.html { @orders = orders.limit(50) }
+      format.xlsx do
+        render xlsx: OrderExporter.new(orders.find_each), filename: "orders.xlsx"
+      end
+    end
   end
 end
 ```
@@ -128,10 +155,10 @@ end
 1. Start with the lazy-loaded (`autoload`) compatibility adapter for minimal diff first:
    - `Oxcel::Compat::Caxlsx::Package` (or explicit `require "oxcel/compat/caxlsx"`)
    - `Oxcel::Compat::Roo::Excelx` / `Spreadsheet` (or explicit `require "oxcel/compat/roo"`)
-2. Verify output parity in tests or shadow runs using O(1) streaming diff:
+2. Verify cell-value parity in tests or shadow runs using O(1) streaming diff (note: `Oxcel.diff` compares values and sheet names only, not styles):
    ```ruby
-   diff = Oxcel.diff("before.xlsx", "after.xlsx", tolerance: 1e-9)
-   raise diff.to_s if diff.different?
+   result = Oxcel.diff("before.xlsx", "after.xlsx", tolerance: 1e-9)
+   raise result.to_s if result.different?
    ```
 3. Refactor hot paths to native `Oxcel::Resource` / `Oxcel.each_row`.
 
@@ -139,14 +166,16 @@ See [docs/MIGRATING_FROM_CAXLSX.md](../../docs/MIGRATING_FROM_CAXLSX.md) and [do
 
 ## Type Checking (Sorbet / Tapioca & RBS)
 
-- **Sorbet / Tapioca**: `oxcel` bundles `rbi/oxcel.rbi`. Running `bin/tapioca gem oxcel` imports full strict signatures automatically (including `mixes_in_class_methods` for `Oxcel::Resource` subclasses, `Oxcel.diff`, and `Oxcel::Compat::*`). No `sorbet-runtime` dependency is added.
+- **Sorbet / Tapioca**: `oxcel` bundles `rbi/oxcel.rbi`. Running `bin/tapioca gem oxcel` imports full strict signatures automatically (including `mixes_in_class_methods` for `Oxcel::Resource` subclasses, `Oxcel::CellError`, `Oxcel.diff`, and `Oxcel::Compat::*`). No `sorbet-runtime` dependency is added.
 - **RBS / Steep / Ruby LSP**: `oxcel` bundles `sig/oxcel.rbs` covering the full public API.
 
 ## Common Pitfalls & Rules
 
 1. **`constant_memory: true` limitations**: Rows are flushed sequentially. Do **not** call `autofit`, write out-of-order rows, or call `merge_range` / `add_note` on already-flushed rows when `constant_memory: true`. Use `constant_memory: false` for richly formatted small/medium reports, and `constant_memory: true` for large tabular exports (10k–1M+ rows).
-2. **0-indexed native coordinates**: All native `Oxcel::Sheet` & `Oxcel::Reader` coordinates (`row`, `col`, `merge_range`, `autofilter`, `formulas`, `merged_regions`) are **0-indexed**. Only `Oxcel::Compat::Roo` uses 1-indexed rows/columns.
-3. **Always pass `coerce_integers: true` when reading IDs/counts**: Excel stores numbers as floats; `coerce_integers: true` converts exact whole numbers (`42.0`) to Ruby `Integer` (`42`).
-4. **Hex colors**: Native `add_style` / `tab_color` requires `"#RRGGBB"` or `"#RGB"` (leading `#`).
-5. **Cross-workbook styles**: An `Oxcel::Style` belongs to the `Oxcel::Workbook` that created it; reusing it on another workbook raises `ArgumentError`.
-6. **Errors**: Rescue `Oxcel::FileError` (corrupt/unreadable/unwritable file), `Oxcel::ClosedWorkbookError` (mutating after `save`/`to_bytes`), or base `Oxcel::Error < StandardError`.
+2. **Formula injection**: Enable `escape_formulas: true` whenever exporting user-supplied text to Excel.
+3. **0-indexed native coordinates**: All native `Oxcel::Sheet` & `Oxcel::Reader` coordinates (`row`, `col`, `merge_range`, `autofilter`, `formulas`, `merged_regions`) are **0-indexed**. Only `Oxcel::Compat::Roo` uses 1-indexed rows/columns.
+4. **Always pass `coerce_integers: true` when reading IDs/counts**: Excel stores numbers as floats; `coerce_integers: true` converts exact whole numbers (`42.0`) to Ruby `Integer` (`42`).
+5. **Timezones & error cells**: Excel has no timezone offset; datetimes read back as UTC `Time`. Formula errors read back as `Oxcel::CellError` (`#DIV/0!`, `#N/A`, etc.), distinct from `String`.
+6. **Hex colors**: Native `add_style` / `tab_color` requires `"#RRGGBB"` or `"#RGB"` (leading `#`).
+7. **Cross-workbook styles**: An `Oxcel::Style` belongs to the `Oxcel::Workbook` that created it; reusing it on another workbook raises `ArgumentError`.
+8. **Errors**: Rescue `Oxcel::FileError` (corrupt/unreadable/unwritable file), `Oxcel::ClosedWorkbookError` (mutating after `save`/`to_bytes`), or base `Oxcel::Error < StandardError`.
