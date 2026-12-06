@@ -144,7 +144,9 @@ module Oxcel
         return 0
       end
 
-      formatted = rows.map { |row| row.map { |cell| cell.nil? ? "" : cell.to_s } }
+      formatted = rows.map do |row|
+        row.map { |cell| cell.nil? ? "" : sanitize_preview_cell(cell.to_s) }
+      end
       col_count = formatted.map(&:size).max || 0
       widths = Array.new(col_count, 0)
       formatted.each do |row|
@@ -185,6 +187,9 @@ module Oxcel
       if show_help
         @stdout.puts(parser.to_s)
         return 0
+      end
+      if !tolerance.finite? || tolerance < 0.0
+        raise ArgumentError, "tolerance must be a finite number >= 0"
       end
       left = args.shift
       right = args.shift
@@ -251,6 +256,10 @@ module Oxcel
       raise ArgumentError, "environment variable #{var_name.inspect} is not set" if value.nil?
 
       value
+    end
+
+    def sanitize_preview_cell(text)
+      text.gsub("\r\n", '\n').gsub("\n", '\n').gsub("\r", '\r').gsub("\t", '\t')
     end
 
     def display_width(text)

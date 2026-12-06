@@ -652,12 +652,12 @@ fn decrypt_standard(
             }
         }
     };
-    let key_len = (key_bits / 8) as usize;
-    if !matches!(key_len, 16 | 24 | 32) {
+    if !matches!(key_bits, 128 | 192 | 256) {
         return Err(format!(
             "Unsupported Standard AES key size: {key_bits} bits"
         ));
     }
+    let key_len = (key_bits / 8) as usize;
 
     let salt_size = read_le_u32(info_bytes, verifier_start)? as usize;
     if salt_size != 16 {

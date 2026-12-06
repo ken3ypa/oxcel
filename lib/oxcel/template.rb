@@ -77,8 +77,11 @@ module Oxcel
     def flatten_row_hash(hash, prefix = nil, out = {})
       hash.each do |raw_key, value|
         key = prefix ? "#{prefix}.#{raw_key}" : raw_key.to_s
-        if value.is_a?(Hash)
+        case value
+        when Hash
           flatten_row_hash(value, key, out)
+        when Array
+          out[key] = value.map { |item| normalize_scalar(item) }.join(", ")
         else
           out[key] = normalize_scalar(value)
         end

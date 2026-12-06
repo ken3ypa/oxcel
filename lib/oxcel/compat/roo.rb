@@ -106,6 +106,7 @@ module Oxcel
           end
 
           raise ArgumentError, "offset must be >= 0" if offset < 0
+          raise ArgumentError, "max_rows must be >= 0" if !max_rows.nil? && max_rows < 0
 
           target_width = pad_cells ? (@reader.dimensions(@name)&.last || 0) : 0
 
@@ -195,7 +196,7 @@ module Oxcel
         end
 
         def clean_row(row)
-          row.map { |v| v.is_a?(String) ? v.strip : v }
+          row.map { |v| v.is_a?(String) ? v.gsub(/\A[[:space:]]+|[[:space:]]+\z/, "") : v }
         end
 
         def match_header_spec(header_row, spec, allow_missing: false)

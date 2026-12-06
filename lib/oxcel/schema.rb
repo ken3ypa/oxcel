@@ -432,7 +432,7 @@ module Oxcel
         parts << "Required" if col.required
         parts << "Type: #{col.type}" unless col.type == :string
         parts << "Allowed: #{col.allowed_values.join(', ')}" if col.allowed_values && !col.allowed_values.empty?
-        parts << "Range: #{col.min}..#{col.max}" if col.min || col.max
+        parts << "Range: #{col.min ? format_bound(col.min) : ''}..#{col.max ? format_bound(col.max) : ''}" if col.min || col.max
         parts.empty? ? nil : parts.join("\n")
       end
 
@@ -727,10 +727,11 @@ module Oxcel
         return [val, nil] if val.is_a?(Date) && !val.is_a?(DateTime)
         return [val.to_date, nil] if val.respond_to?(:to_date)
 
-        str = val.to_s.strip
+        str = strip_whitespace(val.to_s)
         if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日\z/.match(str))
           return [Date.new(match[1].to_i, match[2].to_i, match[3].to_i), nil]
         end
+        return [nil, "must be a valid date"] if /\A[+-]?\d+\z/.match?(str) && str.length != 8
 
         [Date.parse(str), nil]
       rescue Date::Error, ArgumentError
@@ -741,7 +742,7 @@ module Oxcel
         return [val, nil] if val.is_a?(Time)
         return [val.to_time, nil] if val.respond_to?(:to_time)
 
-        str = val.to_s.strip
+        str = strip_whitespace(val.to_s)
         if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/.match(str))
           return [
             Time.new(
@@ -755,6 +756,7 @@ module Oxcel
             nil
           ]
         end
+        return [nil, "must be a valid datetime"] if /\A[+-]?\d+\z/.match?(str) && str.length != 8
 
         [Time.parse(str), nil]
       rescue ArgumentError
@@ -779,11 +781,13 @@ module Oxcel
         if col.format && !col.format.match?(val.to_s)
           messages << "does not match expected format #{col.format.inspect}"
         end
-        if col.min && val < col.min
-          messages << "must be >= #{format_bound(col.min)}"
+        if col.min
+          min_bound = normalize_bound(col.min, val)
+          messages << "must be >= #{format_bound(col.min)}" if val < min_bound
         end
-        if col.max && val > col.max
-          messages << "must be <= #{format_bound(col.max)}"
+        if col.max
+          max_bound = normalize_bound(col.max, val)
+          messages << "must be <= #{format_bound(col.max)}" if val > max_bound
         end
         if col.validator.respond_to?(:call)
           custom = col.validator.arity == 1 ? col.validator.call(val) : col.validator.call(val, record)
@@ -794,6 +798,16 @@ module Oxcel
           end
         end
         messages
+      end
+
+      def normalize_bound(bound, val)
+        if val.is_a?(Date) && !val.is_a?(DateTime) && bound.respond_to?(:to_date) && !bound.is_a?(Date)
+          bound.to_date
+        elsif val.is_a?(Time) && bound.is_a?(Date) && bound.respond_to?(:to_time)
+          bound.to_time
+        else
+          bound
+        end
       end
 
       def format_bound(bound)
