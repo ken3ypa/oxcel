@@ -18,7 +18,7 @@ pub fn cjk_display_width(text: &str) -> f64 {
     for line in text.split('\n') {
         let mut width = 0.0_f64;
         for ch in line.chars() {
-            if ch == '\r' {
+            if ch.is_control() || is_zero_width_char(ch) {
                 continue;
             }
             width += if is_wide_char(ch) { 2.0 } else { 1.0 };
@@ -30,11 +30,32 @@ pub fn cjk_display_width(text: &str) -> f64 {
     max_line
 }
 
+fn is_zero_width_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+    )
+}
+
 fn is_wide_char(ch: char) -> bool {
     let cp = ch as u32;
     matches!(
         cp,
         0x1100..=0x115F
+            | 0x231A..=0x231B
+            | 0x23E9..=0x23F3
+            | 0x2600..=0x27BF
+            | 0x2B50
+            | 0x2B55
             | 0x2E80..=0x303E
             | 0x3041..=0x33FF
             | 0x3400..=0x4DBF
@@ -46,6 +67,7 @@ fn is_wide_char(ch: char) -> bool {
             | 0xFE30..=0xFE6F
             | 0xFF01..=0xFF60
             | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
             | 0x20000..=0x2FFFD
             | 0x30000..=0x3FFFD
     )
@@ -89,20 +111,20 @@ pub fn insert_image(
 
     if let Some(val) = hash_get_str(ruby, opts, "scale_width")? {
         let scale: f64 = magnus::TryConvert::try_convert(val)?;
-        if !scale.is_finite() || scale <= 0.0 {
+        if !scale.is_finite() || scale <= 0.0 || scale > 1000.0 {
             return Err(Error::new(
                 ruby.exception_arg_error(),
-                format!("scale_width must be a finite number > 0, got {scale}"),
+                format!("scale_width must be a finite number in (0, 1000], got {scale}"),
             ));
         }
         image = image.set_scale_width(scale);
     }
     if let Some(val) = hash_get_str(ruby, opts, "scale_height")? {
         let scale: f64 = magnus::TryConvert::try_convert(val)?;
-        if !scale.is_finite() || scale <= 0.0 {
+        if !scale.is_finite() || scale <= 0.0 || scale > 1000.0 {
             return Err(Error::new(
                 ruby.exception_arg_error(),
-                format!("scale_height must be a finite number > 0, got {scale}"),
+                format!("scale_height must be a finite number in (0, 1000], got {scale}"),
             ));
         }
         image = image.set_scale_height(scale);
@@ -158,6 +180,12 @@ pub fn add_table(
     escape_formulas: bool,
 ) -> Result<(), Error> {
     let (first_row, first_col, last_row, last_col) = range;
+    if first_row > last_row || first_col > last_col {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            "table range must have first_row <= last_row and first_col <= last_col",
+        ));
+    }
     let mut table = Table::new();
 
     if let Some(val) = hash_get_str(ruby, opts, "name")? {
@@ -191,6 +219,16 @@ pub fn add_table(
                 "table headers must be an Array",
             )
         })?;
+        let col_span = usize::from(last_col - first_col) + 1;
+        if arr.len() > col_span {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!(
+                    "table headers count ({}) exceeds table column span ({col_span})",
+                    arr.len()
+                ),
+            ));
+        }
         let mut columns = Vec::with_capacity(arr.len());
         for item in arr {
             let caption: String = item.funcall("to_s", ())?;
@@ -250,11 +288,25 @@ pub fn insert_chart(
         chart.title().set_name(&title);
     }
     if let Some(val) = hash_get_str(ruby, opts, "width")? {
-        let width: u32 = magnus::TryConvert::try_convert(val)?;
+        let raw_w: i64 = magnus::TryConvert::try_convert(val)?;
+        if raw_w <= 0 || raw_w > i64::from(u32::MAX) {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "chart :width must be > 0",
+            ));
+        }
+        let width = u32::try_from(raw_w).unwrap_or(1);
         chart.set_width(width);
     }
     if let Some(val) = hash_get_str(ruby, opts, "height")? {
-        let height: u32 = magnus::TryConvert::try_convert(val)?;
+        let raw_h: i64 = magnus::TryConvert::try_convert(val)?;
+        if raw_h <= 0 || raw_h > i64::from(u32::MAX) {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "chart :height must be > 0",
+            ));
+        }
+        let height = u32::try_from(raw_h).unwrap_or(1);
         chart.set_height(height);
     }
 
@@ -270,6 +322,12 @@ pub fn insert_chart(
             "chart :series must be an Array",
         )
     })?;
+    if series_arr.is_empty() {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            "chart :series cannot be empty",
+        ));
+    }
     for entry in series_arr {
         let entry_hash = RHash::from_value(entry).ok_or_else(|| {
             Error::new(
@@ -284,6 +342,12 @@ pub fn insert_chart(
             )
         })?;
         let values_ref: String = magnus::TryConvert::try_convert(values_val)?;
+        if values_ref.trim().is_empty() {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                "chart series :values cannot be empty",
+            ));
+        }
         let series = chart.add_series();
         series.set_values(values_ref.as_str());
         if let Some(cat_val) = hash_get_str(ruby, entry_hash, "categories")? {
@@ -320,6 +384,12 @@ pub fn add_conditional_format(
     opts: RHash,
 ) -> Result<(), Error> {
     let (first_row, first_col, last_row, last_col) = range;
+    if first_row > last_row || first_col > last_col {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            "conditional format range must have first_row <= last_row and first_col <= last_col",
+        ));
+    }
     let type_val = hash_get_str(ruby, opts, "type")?.ok_or_else(|| {
         Error::new(
             ruby.exception_arg_error(),
@@ -352,7 +422,40 @@ pub fn add_conditional_format(
             })?;
             let criteria: String = magnus::TryConvert::try_convert(criteria_val)?;
             let val_opt = hash_get_str(ruby, opts, "value")?;
-            let mut cf = if let Some(val_str) = val_opt.and_then(RString::from_value) {
+            let mut cf = if matches!(criteria.as_str(), "between" | "not_between") {
+                let lo = extract_finite_f64(
+                    ruby,
+                    hash_get_str(ruby, opts, "min_value")?.ok_or_else(|| {
+                        Error::new(
+                            ruby.exception_arg_error(),
+                            format!("{criteria} requires :min_value"),
+                        )
+                    })?,
+                    "min_value",
+                )?;
+                let hi = extract_finite_f64(
+                    ruby,
+                    hash_get_str(ruby, opts, "max_value")?.ok_or_else(|| {
+                        Error::new(
+                            ruby.exception_arg_error(),
+                            format!("{criteria} requires :max_value"),
+                        )
+                    })?,
+                    "max_value",
+                )?;
+                if lo > hi {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        format!("{criteria} requires min_value ({lo}) <= max_value ({hi})"),
+                    ));
+                }
+                let rule = if criteria == "between" {
+                    ConditionalFormatCellRule::Between(lo, hi)
+                } else {
+                    ConditionalFormatCellRule::NotBetween(lo, hi)
+                };
+                ConditionalFormatCell::new().set_rule(rule)
+            } else if let Some(val_str) = val_opt.and_then(RString::from_value) {
                 let s = val_str.to_string()?;
                 let rule = match criteria.as_str() {
                     "equal_to" | "equal" => ConditionalFormatCellRule::EqualTo(s),
@@ -451,52 +554,6 @@ pub fn add_conditional_format(
                         )?;
                         ConditionalFormatCellRule::LessThanOrEqualTo(v)
                     }
-                    "between" => {
-                        let lo = extract_finite_f64(
-                            ruby,
-                            hash_get_str(ruby, opts, "min_value")?.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "between requires :min_value",
-                                )
-                            })?,
-                            "min_value",
-                        )?;
-                        let hi = extract_finite_f64(
-                            ruby,
-                            hash_get_str(ruby, opts, "max_value")?.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "between requires :max_value",
-                                )
-                            })?,
-                            "max_value",
-                        )?;
-                        ConditionalFormatCellRule::Between(lo, hi)
-                    }
-                    "not_between" => {
-                        let lo = extract_finite_f64(
-                            ruby,
-                            hash_get_str(ruby, opts, "min_value")?.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "not_between requires :min_value",
-                                )
-                            })?,
-                            "min_value",
-                        )?;
-                        let hi = extract_finite_f64(
-                            ruby,
-                            hash_get_str(ruby, opts, "max_value")?.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "not_between requires :max_value",
-                                )
-                            })?,
-                            "max_value",
-                        )?;
-                        ConditionalFormatCellRule::NotBetween(lo, hi)
-                    }
                     other => {
                         return Err(Error::new(
                             ruby.exception_arg_error(),
@@ -529,6 +586,12 @@ pub fn add_conditional_format(
                     )
                 })?,
             )?;
+            if value.is_empty() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "text conditional format :value cannot be empty",
+                ));
+            }
             let rule = match criteria.as_str() {
                 "contains" => ConditionalFormatTextRule::Contains(value),
                 "does_not_contain" | "not_contains" => {
@@ -559,6 +622,12 @@ pub fn add_conditional_format(
                     )
                 })?,
             )?;
+            if expr.trim().is_empty() {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "formula conditional format :formula cannot be empty",
+                ));
+            }
             let mut cf = ConditionalFormatFormula::new().set_rule(Formula::new(expr));
             if let Some(fmt) = resolve_fmt(ruby)? {
                 cf = cf.set_format(fmt);

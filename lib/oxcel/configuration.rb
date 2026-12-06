@@ -11,8 +11,8 @@ module Oxcel
   #     config.default_datetime_format = "yyyy/mm/dd hh:mm:ss"
   #   end
   class Configuration
-    attr_accessor :coerce_integers, :constant_memory, :escape_formulas,
-                  :default_date_format, :default_datetime_format
+    attr_accessor :coerce_integers, :constant_memory, :escape_formulas
+    attr_reader :default_date_format, :default_datetime_format
 
     def initialize
       @coerce_integers = false
@@ -20,6 +20,20 @@ module Oxcel
       @escape_formulas = false
       @default_date_format = "yyyy-mm-dd"
       @default_datetime_format = "yyyy-mm-dd hh:mm:ss"
+    end
+
+    def default_date_format=(val)
+      str = val.to_s
+      raise ArgumentError, "default_date_format cannot be empty" if str.strip.empty?
+
+      @default_date_format = str
+    end
+
+    def default_datetime_format=(val)
+      str = val.to_s
+      raise ArgumentError, "default_datetime_format cannot be empty" if str.strip.empty?
+
+      @default_datetime_format = str
     end
 
     def inspect

@@ -43,7 +43,15 @@ module Oxcel
         @value == other.value &&
         @message == other.message
     end
-    alias eql? ==
+
+    def eql?(other)
+      other.is_a?(ImportError) &&
+        @row.eql?(other.row) &&
+        @col.eql?(other.col) &&
+        @column.eql?(other.column) &&
+        @value.eql?(other.value) &&
+        @message.eql?(other.message)
+    end
 
     def hash
       [ImportError, @row, @col, @column, @value, @message].hash
@@ -157,7 +165,12 @@ module Oxcel
 
       def deep_copy
         copy = dup
-        copy.columns = @columns.dup
+        copy.columns = @columns.map do |col|
+          c = col.dup
+          c.aliases = c.aliases&.dup
+          c.allowed_values = c.allowed_values&.dup
+          c
+        end
         copy
       end
     end
@@ -168,6 +181,12 @@ module Oxcel
     end
 
     module ClassMethods
+      def included(base)
+        super
+        base.extend(ClassMethods)
+        base.instance_variable_set(:@_oxcel_schema_config, _oxcel_schema_config.deep_copy)
+      end
+
       def inherited(subclass)
         super
         subclass.instance_variable_set(:@_oxcel_schema_config, _oxcel_schema_config.deep_copy)
@@ -248,13 +267,21 @@ module Oxcel
         end
 
         allowed = binding.local_variable_get(:in)
-        _oxcel_schema_config.columns << ColumnSpec.new(
-          name: name.to_sym,
+        if allowed.is_a?(Range) && (allowed.begin.is_a?(Float) || allowed.end.is_a?(Float))
+          raise ArgumentError, "in: constraint does not support continuous Float Range; use min:/max: instead"
+        end
+        if (min || max) && col_type == :boolean
+          raise ArgumentError, "min/max constraints are not supported for :boolean columns"
+        end
+
+        sym_name = name.to_sym
+        spec = ColumnSpec.new(
+          name: sym_name,
           header: (header || name.to_s).to_s,
           aliases: Array(aliases).map(&:to_s),
           type: col_type,
           required: !!required,
-          allowed_values: allowed&.map(&:to_s),
+          allowed_values: allowed&.map { |v| format_bound(v) },
           format: format,
           min: min,
           max: max,
@@ -267,6 +294,22 @@ module Oxcel
           note: note&.to_s,
           validator: validate
         )
+        spec.min = coerce_bound_option(min, spec, :min) unless min.nil?
+        spec.max = coerce_bound_option(max, spec, :max) unless max.nil?
+        if !spec.min.nil? && !spec.max.nil?
+          cmp_max = normalize_bound(spec.max, spec.min)
+          if spec.min > cmp_max
+            raise ArgumentError, "min (#{format_bound(spec.min)}) cannot be greater than max (#{format_bound(spec.max)})"
+          end
+        end
+        cols = _oxcel_schema_config.columns
+        existing_idx = cols.index { |c| c.name == sym_name }
+        if existing_idx
+          cols[existing_idx] = spec
+        else
+          cols << spec
+        end
+        spec
       end
 
       def write_template(path, sample_rows: [], dropdown_rows: 500)
@@ -288,8 +331,9 @@ module Oxcel
         total_rows = 0
         truncated = false
         limit = max_errors && max_errors > 0 ? max_errors : nil
+        header_ref = [nil]
 
-        header_line = stream_import(path_or_io, sheet: sheet, format: format, password: password) do |record, row_errors, _line, is_header_error|
+        stream_import(path_or_io, sheet: sheet, format: format, password: password, header_ref: header_ref) do |record, row_errors, _line, is_header_error|
           total_rows += 1 unless is_header_error
           if row_errors.empty?
             rows << record
@@ -309,7 +353,7 @@ module Oxcel
           rows: rows,
           errors: errors,
           total_rows: total_rows,
-          header_row_number: header_line,
+          header_row_number: header_ref[0],
           truncated: truncated
         )
       end
@@ -357,37 +401,54 @@ module Oxcel
 
         header_styles = cols.map { |col| col.required ? required_header_style : optional_header_style }
         data_styles = cols.map { |col| col.num_format ? workbook.add_style(num_format: col.num_format) : nil }
-        list_sheet_name = sheet_name == "_oxcel_lists" ? "_oxcel_dropdown_lists" : "_oxcel_lists"
+        unless dropdown_rows.nil? || dropdown_rows.is_a?(Integer)
+          raise ArgumentError, "dropdown_rows must be an Integer or nil, got #{dropdown_rows.inspect}"
+        end
+
+        dropdown_count = dropdown_rows || 0
+        if dropdown_count < 0 || dropdown_count > 1_048_575
+          raise ArgumentError, "dropdown_rows must be in 0..1048575, got #{dropdown_rows.inspect}"
+        end
+
+        header_idx = cfg.header_row.is_a?(Integer) ? cfg.header_row - 1 : 0
+        list_sheet_name = sheet_name.casecmp?("_oxcel_lists") ? "_oxcel_dropdown_lists" : "_oxcel_lists"
         long_lists = []
 
         workbook.add_sheet(sheet_name, constant_memory: false) do |sheet|
-          sheet.row_height(0, 24)
+          header_idx.times { sheet.add_row([]) }
+          sheet.row_height(header_idx, 24)
           sheet.add_row(cols.map(&:header), styles: header_styles)
-          sheet.freeze_panes(1, 0) if cfg.freeze_header
+          sheet.freeze_panes(header_idx + 1, 0) if cfg.freeze_header
 
           cols.each_with_index do |col, col_idx|
             sheet.column_width(col_idx, col.width) if col.width
 
             note_text = build_column_note(col)
-            sheet.add_note(0, col_idx, note_text, width: 200, height: 90) if note_text
+            sheet.add_note(header_idx, col_idx, note_text, width: 200, height: 90) if note_text
 
-            if col.allowed_values && !col.allowed_values.empty? && dropdown_rows > 0
-              dropdown_source = if col.allowed_values.join(",").bytesize <= 255
+            if col.allowed_values && !col.allowed_values.empty? && dropdown_count > 0
+              needs_hidden_list = col.allowed_values.join(",").bytesize > 255 ||
+                                  col.allowed_values.any? { |v| v.include?(",") || v.include?('"') }
+              dropdown_source = if !needs_hidden_list
                                   col.allowed_values
                                 else
                                   list_col_letter = A1.col_to_letters(long_lists.size)
                                   long_lists << col.allowed_values
                                   Oxcel.formula("='#{list_sheet_name}'!$#{list_col_letter}$1:$#{list_col_letter}$#{col.allowed_values.size}")
                                 end
-              sheet.add_dropdown(
-                1, col_idx, dropdown_rows, col_idx,
-                dropdown_source,
-                input_title: truncate_excel_text(col.header, 32),
-                input_message: truncate_excel_text(
-                  "Select one of: #{col.allowed_values.first(5).join(', ')}#{col.allowed_values.size > 5 ? ', ...' : ''}",
-                  255
+              dropdown_start = header_idx + 1
+              dropdown_end = [header_idx + dropdown_count, 1_048_575].min
+              if dropdown_start <= dropdown_end
+                sheet.add_dropdown(
+                  dropdown_start, col_idx, dropdown_end, col_idx,
+                  dropdown_source,
+                  input_title: truncate_excel_text(col.header, 32),
+                  input_message: truncate_excel_text(
+                    "Select one of: #{col.allowed_values.first(5).join(', ')}#{col.allowed_values.size > 5 ? ', ...' : ''}",
+                    255
+                  )
                 )
-              )
+              end
             end
           end
 
@@ -401,20 +462,27 @@ module Oxcel
           end
 
           if cfg.autofilter && !cols.empty?
-            last_row = [sheet.row_count - 1, 0].max
-            sheet.autofilter(0, 0, last_row, cols.size - 1)
+            last_row = [sheet.row_count - 1, header_idx].max
+            sheet.autofilter(header_idx, 0, last_row, cols.size - 1)
           end
         end
 
         unless long_lists.empty?
-          list_sheet = workbook.add_sheet(list_sheet_name, constant_memory: false) do |hidden|
-            long_lists.each_with_index do |values, list_col_idx|
-              values.each_with_index do |val, row_idx|
-                hidden.write_cell(row_idx, list_col_idx, val)
+          native = workbook.instance_variable_get(:@native)
+          prev_escape = native.set_escape_formulas(false)
+          list_sheet = nil
+          begin
+            list_sheet = workbook.add_sheet(list_sheet_name, constant_memory: false) do |hidden|
+              long_lists.each_with_index do |values, list_col_idx|
+                values.each_with_index do |val, row_idx|
+                  hidden.write_cell(row_idx, list_col_idx, val)
+                end
               end
             end
+          ensure
+            native.set_escape_formulas(prev_escape)
           end
-          workbook.instance_variable_get(:@native).set_sheet_hidden(list_sheet.instance_variable_get(:@index), true)
+          native.set_sheet_hidden(list_sheet.instance_variable_get(:@index), true)
         end
       end
 
@@ -431,40 +499,55 @@ module Oxcel
         parts << col.note if col.note && !col.note.empty?
         parts << "Required" if col.required
         parts << "Type: #{col.type}" unless col.type == :string
-        parts << "Allowed: #{col.allowed_values.join(', ')}" if col.allowed_values && !col.allowed_values.empty?
+        if col.allowed_values && !col.allowed_values.empty?
+          preview = col.allowed_values.first(10).join(", ")
+          suffix = col.allowed_values.size > 10 ? ", ... (#{col.allowed_values.size} total)" : ""
+          parts << "Allowed: #{preview}#{suffix}"
+        end
         parts << "Range: #{col.min ? format_bound(col.min) : ''}..#{col.max ? format_bound(col.max) : ''}" if col.min || col.max
-        parts.empty? ? nil : parts.join("\n")
+        parts.empty? ? nil : truncate_excel_text(parts.join("\n"), 32_767)
       end
 
-      def stream_import(path_or_io, sheet:, format:, password: nil)
+      def stream_import(path_or_io, sheet:, format:, password: nil, header_ref: nil)
         cfg = _oxcel_schema_config
         cols = cfg.columns
 
         Oxcel.open(path_or_io, format: format, password: password) do |reader|
           target_sheet = sheet
-          if target_sheet.nil? && cfg.sheet_name && reader.sheet_names.include?(cfg.sheet_name)
-            target_sheet = cfg.sheet_name
+          if target_sheet.nil? && cfg.sheet_name
+            matched_sheet = reader.sheet_names.find { |n| n == cfg.sheet_name } ||
+                            reader.sheet_names.find { |n| n.casecmp?(cfg.sheet_name) }
+            target_sheet = matched_sheet if matched_sheet
           end
 
           header_line, col_map = locate_headers(reader, target_sheet, cfg, cols)
+          header_ref[0] = header_line if header_ref
           missing_required = cols.select { |col| col.required && !col_map.key?(col.name) }
           unless missing_required.empty?
+            err_row = header_line || (cfg.header_row.is_a?(Integer) ? cfg.header_row : 1)
             missing_errors = missing_required.map do |col|
               ImportError.new(
-                row: header_line || 1,
+                row: err_row,
                 col: -1,
                 column: col.name,
                 value: nil,
                 message: "required header #{col.header.inspect} not found"
               )
             end
-            yield({}, missing_errors, header_line || 1, true)
+            yield({}, missing_errors, err_row, true)
             return header_line
           end
 
           return header_line if header_line.nil?
 
-          preserve_whitespace = cols.any? { |col| !col.strip }
+          unstripped_indices = {}
+          cols.each do |col|
+            next if col.strip
+
+            idx = col_map[col.name]
+            unstripped_indices[idx] = true unless idx.nil?
+          end
+
           line_num = 0
           reader.each_row(
             target_sheet,
@@ -475,17 +558,25 @@ module Oxcel
           ) do |raw_row|
             line_num += 1
             next if line_num <= header_line
-            if preserve_whitespace
-              next if raw_row.all? { |cell| cell.nil? || cell == "" }
-            else
-              next if raw_row.all? { |cell| cell.nil? || (cell.is_a?(String) && strip_whitespace(cell).empty?) }
-            end
+            next if blank_data_row?(raw_row, unstripped_indices)
 
             record, row_errors = parse_and_validate_row(raw_row, line_num, cols, col_map)
             yield record, row_errors, line_num, false
           end
 
           header_line
+        end
+      end
+
+      def blank_data_row?(raw_row, unstripped_indices)
+        raw_row.each_with_index.all? do |cell, idx|
+          if cell.nil?
+            true
+          elsif cell.is_a?(String)
+            unstripped_indices[idx] ? cell.empty? : strip_whitespace(cell).empty?
+          else
+            false
+          end
         end
       end
 
@@ -538,29 +629,35 @@ module Oxcel
         col_map = {}
         used_indices = {}
 
-        cols.each do |col|
-          candidates = ([col.header, col.name.to_s] + col.aliases).map { |label| normalize_header_exact(label) }.uniq
-          idx = exact_cells.each_index.find do |i|
-            !used_indices[i] && !exact_cells[i].empty? && candidates.include?(exact_cells[i])
-          end
-          unless idx.nil?
-            col_map[col.name] = idx
-            used_indices[idx] = true
+        assign_pass = lambda do |cell_labels, candidate_proc|
+          cols.each do |col|
+            next if col_map.key?(col.name)
+
+            candidates = candidate_proc.call(col)
+            next if candidates.empty?
+
+            idx = cell_labels.each_index.find do |i|
+              !used_indices[i] && !cell_labels[i].empty? && candidates.include?(cell_labels[i])
+            end
+            unless idx.nil?
+              col_map[col.name] = idx
+              used_indices[idx] = true
+            end
           end
         end
 
-        cols.each do |col|
-          next if col_map.key?(col.name)
-
-          candidates = ([col.header, col.name.to_s] + col.aliases).map { |label| normalize_header_loose(label) }.uniq
-          idx = loose_cells.each_index.find do |i|
-            !used_indices[i] && !loose_cells[i].empty? && candidates.include?(loose_cells[i])
-          end
-          unless idx.nil?
-            col_map[col.name] = idx
-            used_indices[idx] = true
-          end
-        end
+        assign_pass.call(exact_cells, ->(col) { [normalize_header_exact(col.header)].reject(&:empty?) })
+        assign_pass.call(exact_cells, ->(col) { ([col.name.to_s] + col.aliases).map { |l| normalize_header_exact(l) }.reject(&:empty?).uniq })
+        assign_pass.call(loose_cells, lambda { |col|
+          exact = normalize_header_exact(col.header)
+          exact == normalize_header_loose(col.header) ? [exact].reject(&:empty?) : []
+        })
+        assign_pass.call(loose_cells, lambda { |col|
+          ([col.name.to_s] + col.aliases).filter_map do |l|
+            exact = normalize_header_exact(l)
+            exact == normalize_header_loose(l) && !exact.empty? ? exact : nil
+          end.uniq
+        })
 
         col_map
       end
@@ -568,14 +665,14 @@ module Oxcel
       def normalize_header_exact(val)
         return "" if val.nil?
 
-        val.to_s.tr("　", " ").gsub(/[\r\n]+/, " ").gsub(/\s+/, " ").strip.downcase
+        to_hankaku(val.to_s).tr("\u00A0", " ").gsub(/[\r\n]+/, " ").gsub(/\s+/, " ").strip.downcase
       end
 
       def normalize_header_loose(val)
         text = normalize_header_exact(val)
         return "" if text.empty?
 
-        text.sub(/\s*[（(][^）)]*[）)]\s*\z/, "").strip
+        text.sub(/(?:\s*[（(][^）)]*[）)])+\s*\z/, "").strip
       end
 
       def parse_and_validate_row(raw_row, line_num, cols, col_map)
@@ -621,6 +718,9 @@ module Oxcel
               next
             end
             coerced = col.default.respond_to?(:call) ? col.default.call : col.default
+            if coerced.is_a?(String) || coerced.is_a?(Array) || coerced.is_a?(Hash)
+              coerced = coerced.dup
+            end
           end
 
           record[col.name] = coerced
@@ -654,7 +754,7 @@ module Oxcel
         if val.is_a?(String)
           val = to_hankaku(val) if col.normalize_zenkaku
           val = strip_whitespace(val) if col.strip
-          return [nil, nil] if val.empty?
+          return [nil, nil] if val.empty? || (col.type != :string && strip_whitespace(val).empty?)
         end
 
         case col.type
@@ -676,15 +776,20 @@ module Oxcel
       end
 
       def strip_whitespace(str)
-        str.gsub(/\A[\s\u3000]+|[\s\u3000]+\z/, "")
+        str.gsub(/\A[\s\u00A0\u3000]+|[\s\u00A0\u3000]+\z/, "")
       end
 
       def clean_numeric_string(str, col)
         cleaned = strip_whitespace(str)
         if col.strip_commas
-          cleaned = strip_whitespace(cleaned.gsub(/[,¥￥$＄€£]/, ""))
+          cleaned = cleaned.sub(/\A([+-]?)[\s\u00A0\u3000]*[¥￥$＄€£][\s\u00A0\u3000]*/, '\1')
+          cleaned = cleaned.sub(/[\s\u00A0\u3000]*[¥￥$＄€£]\z/, "")
+          cleaned = strip_whitespace(cleaned)
+          if cleaned.match?(/\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/)
+            cleaned = cleaned.delete(",")
+          end
         end
-        cleaned
+        cleaned.sub(/\A([+-])[\s\u00A0\u3000]+/, '\1')
       end
 
       def coerce_integer(val, col)
@@ -692,6 +797,8 @@ module Oxcel
         return [val.to_i, nil] if val.is_a?(Float) && val.finite? && val.modulo(1).zero?
 
         cleaned = clean_numeric_string(val.to_s, col)
+        return [nil, "must be an integer"] if cleaned.include?("_")
+
         [Integer(cleaned, 10), nil]
       rescue ArgumentError
         [nil, "must be an integer"]
@@ -704,6 +811,8 @@ module Oxcel
         end
 
         cleaned = clean_numeric_string(val.to_s, col)
+        return [nil, "must be a number"] if cleaned.include?("_") || /\A[+-]?0[xX]/.match?(cleaned)
+
         num = Float(cleaned)
         num.finite? ? [num, nil] : [nil, "must be a number"]
       rescue ArgumentError
@@ -717,6 +826,10 @@ module Oxcel
         end
 
         cleaned = clean_numeric_string(val.to_s, col)
+        unless cleaned.match?(/\A[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\z/)
+          return [nil, "must be a decimal number"]
+        end
+
         dec = BigDecimal(cleaned)
         dec.finite? ? [dec, nil] : [nil, "must be a decimal number"]
       rescue ArgumentError
@@ -725,38 +838,64 @@ module Oxcel
 
       def coerce_date(val)
         return [val, nil] if val.is_a?(Date) && !val.is_a?(DateTime)
-        return [val.to_date, nil] if val.respond_to?(:to_date)
+        return [val.to_date, nil] if !val.is_a?(String) && val.respond_to?(:to_date)
+        return [nil, "must be a valid date"] if val.is_a?(Numeric)
 
         str = strip_whitespace(val.to_s)
-        if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日\z/.match(str))
+        if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*[（(][月火水木金土日](?:曜(?:日)?)?[）)])?(?:[\s\u00A0\u3000]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/.match(str))
+          if match[4]
+            h = match[4].to_i
+            mi = match[5].to_i
+            s = match[6].to_i
+            return [nil, "must be a valid date"] unless h < 24 && mi < 60 && s < 60
+          end
           return [Date.new(match[1].to_i, match[2].to_i, match[3].to_i), nil]
         end
-        return [nil, "must be a valid date"] if /\A[+-]?\d+\z/.match?(str) && str.length != 8
+        return [nil, "must be a valid date"] if /\A[+-]?\d+\z/.match?(str) && !/\A\d{8}\z/.match?(str)
 
-        [Date.parse(str), nil]
+        parsed = Date._parse(str)
+        unless parsed[:year] && parsed[:mon] && parsed[:mday] &&
+               Date.valid_date?(parsed[:year], parsed[:mon], parsed[:mday])
+          return [nil, "must be a valid date"]
+        end
+        if (parsed[:hour] && parsed[:hour] >= 24) || (parsed[:min] && parsed[:min] >= 60) || (parsed[:sec] && parsed[:sec] >= 60)
+          return [nil, "must be a valid date"]
+        end
+
+        [Date.new(parsed[:year], parsed[:mon], parsed[:mday]), nil]
       rescue Date::Error, ArgumentError
         [nil, "must be a valid date"]
       end
 
       def coerce_datetime(val)
         return [val, nil] if val.is_a?(Time)
-        return [val.to_time, nil] if val.respond_to?(:to_time)
+        return [Time.utc(val.year, val.month, val.day), nil] if val.is_a?(Date) && !val.is_a?(DateTime)
+        return [val.to_time, nil] if !val.is_a?(String) && val.respond_to?(:to_time)
+        return [nil, "must be a valid datetime"] if val.is_a?(Numeric)
 
         str = strip_whitespace(val.to_s)
-        if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/.match(str))
-          return [
-            Time.new(
-              match[1].to_i,
-              match[2].to_i,
-              match[3].to_i,
-              match[4].to_i,
-              match[5].to_i,
-              match[6].to_i
-            ),
-            nil
-          ]
+        if (match = /\A(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*[（(][月火水木金土日](?:曜(?:日)?)?[）)])?(?:[\s\u00A0\u3000]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/.match(str))
+          y = match[1].to_i
+          mo = match[2].to_i
+          d = match[3].to_i
+          h = match[4].to_i
+          mi = match[5].to_i
+          s = match[6].to_i
+          unless Date.valid_date?(y, mo, d) && h < 24 && mi < 60 && s < 60
+            return [nil, "must be a valid datetime"]
+          end
+          return [Time.new(y, mo, d, h, mi, s), nil]
         end
-        return [nil, "must be a valid datetime"] if /\A[+-]?\d+\z/.match?(str) && str.length != 8
+        return [nil, "must be a valid datetime"] if /\A[+-]?\d+\z/.match?(str) && !/\A\d{8}\z/.match?(str)
+
+        parsed = Date._parse(str)
+        unless parsed[:year] && parsed[:mon] && parsed[:mday] &&
+               Date.valid_date?(parsed[:year], parsed[:mon], parsed[:mday])
+          return [nil, "must be a valid datetime"]
+        end
+        if (parsed[:hour] && parsed[:hour] >= 24) || (parsed[:min] && parsed[:min] >= 60) || (parsed[:sec] && parsed[:sec] >= 60)
+          return [nil, "must be a valid datetime"]
+        end
 
         [Time.parse(str), nil]
       rescue ArgumentError
@@ -766,19 +905,73 @@ module Oxcel
       def coerce_boolean(val)
         return [val, nil] if val == true || val == false
 
-        token = val.to_s.strip.downcase
+        token = strip_whitespace(val.to_s).downcase
         return [true, nil] if TRUE_STRINGS.include?(token)
         return [false, nil] if FALSE_STRINGS.include?(token)
 
         [nil, "must be a boolean"]
       end
 
+      def coerce_bound_option(bound, col, label)
+        return bound if col.type == :string
+
+        if col.type == :date && bound.is_a?(Date) && !bound.is_a?(DateTime)
+          return bound
+        end
+        if col.type == :datetime && (bound.is_a?(Time) || (bound.is_a?(Date) && !bound.is_a?(DateTime)))
+          return bound
+        end
+
+        coerced, err = coerce_value(bound, col)
+        if err
+          raise ArgumentError, "invalid #{label}: #{bound.inspect} for :#{col.type} column (#{err})"
+        end
+
+        coerced
+      end
+
+      def value_in_allowed?(val, col)
+        formatted = format_bound(val)
+        return true if col.allowed_values.include?(formatted)
+
+        col.allowed_values.any? do |allowed|
+          if val.is_a?(Numeric)
+            begin
+              BigDecimal(allowed) == val
+            rescue ArgumentError
+              false
+            end
+          elsif col.type == :date || col.type == :datetime
+            coerced, err = coerce_value(allowed, col)
+            !err && coerced == val
+          else
+            false
+          end
+        end
+      end
+
+      def invoke_validator(validator, val, record)
+        fn = validator.is_a?(Proc) || validator.is_a?(Method) ? validator : validator.method(:call)
+        if fn.arity == -1 && fn.source_location.nil?
+          return fn.call(val)
+        end
+
+        params = fn.parameters
+        has_rest = params.any? { |t, _| t == :rest }
+        pos_count = params.count { |t, _| t == :req || t == :opt }
+        if !has_rest && pos_count == 1
+          fn.call(val)
+        else
+          fn.call(val, record)
+        end
+      end
+
       def validate_constraints(val, col, record)
         messages = []
-        if col.allowed_values && !col.allowed_values.include?(val.to_s)
+        if col.allowed_values && !value_in_allowed?(val, col)
           messages << "must be one of: #{col.allowed_values.join(', ')}"
         end
-        if col.format && !col.format.match?(val.to_s)
+        if col.format && !col.format.match?(format_bound(val))
           messages << "does not match expected format #{col.format.inspect}"
         end
         if col.min
@@ -790,8 +983,8 @@ module Oxcel
           messages << "must be <= #{format_bound(col.max)}" if val > max_bound
         end
         if col.validator.respond_to?(:call)
-          custom = col.validator.arity == 1 ? col.validator.call(val) : col.validator.call(val, record)
-          if custom.is_a?(String)
+          custom = invoke_validator(col.validator, val, record)
+          if custom.is_a?(String) && !custom.empty?
             messages << custom
           elsif custom == false
             messages << "is invalid"
@@ -803,6 +996,8 @@ module Oxcel
       def normalize_bound(bound, val)
         if val.is_a?(Date) && !val.is_a?(DateTime) && bound.respond_to?(:to_date) && !bound.is_a?(Date)
           bound.to_date
+        elsif val.is_a?(Time) && bound.is_a?(Date) && !bound.is_a?(DateTime)
+          Time.new(bound.year, bound.month, bound.day, 0, 0, 0, val.utc_offset)
         elsif val.is_a?(Time) && bound.is_a?(Date) && bound.respond_to?(:to_time)
           bound.to_time
         else
@@ -816,8 +1011,8 @@ module Oxcel
 
       def to_hankaku(str)
         str.tr(
-          "０-９Ａ-Ｚａ-ｚ　，．＋－−／：＿＠￥＄",
-          "0-9A-Za-z ,.+--/:_@¥$"
+          "！-～　￥−‐–—―",
+          "!-~ ¥\\-\\-\\-\\-\\-"
         )
       end
     end

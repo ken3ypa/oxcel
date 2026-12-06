@@ -2,10 +2,10 @@ use magnus::{prelude::*, r_hash::ForEach, Error, RHash, Ruby, Value};
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, FormatUnderline};
 
 pub fn parse_color_hex(hex: &str) -> Result<Color, String> {
-    let clean = hex.trim_start_matches('#');
+    let clean = hex.strip_prefix('#').unwrap_or(hex);
     let expanded: String;
     let hex6 = match clean.as_bytes() {
-        [_, _, _, _, _, _] => clean,
+        bytes if bytes.len() == 6 && bytes.iter().all(u8::is_ascii_hexdigit) => clean,
         &[r, g, b] if r.is_ascii_hexdigit() && g.is_ascii_hexdigit() && b.is_ascii_hexdigit() => {
             let (r, g, b) = (char::from(r), char::from(g), char::from(b));
             expanded = format!("{r}{r}{g}{g}{b}{b}");
@@ -84,8 +84,14 @@ pub fn parse_valign(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
     }
 }
 
-pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
+pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<(Format, bool), Error> {
     let mut fmt = Format::new();
+    let mut has_num_format = false;
+    let mut border_all: Option<FormatBorder> = None;
+    let mut border_top: Option<FormatBorder> = None;
+    let mut border_bottom: Option<FormatBorder> = None;
+    let mut border_left: Option<FormatBorder> = None;
+    let mut border_right: Option<FormatBorder> = None;
     opts.foreach(|k: String, v: Value| {
         if v.is_nil() {
             return Ok(ForEach::Continue);
@@ -138,16 +144,22 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
             }
             "font_size" => {
                 let sz: f64 = magnus::TryConvert::try_convert(v)?;
-                if !sz.is_finite() || sz <= 0.0 || sz > 409.0 {
+                if !sz.is_finite() || !(1.0..=409.0).contains(&sz) {
                     return Err(Error::new(
                         ruby.exception_arg_error(),
-                        format!("font_size must be a finite number in (0, 409], got {sz}"),
+                        format!("font_size must be a finite number in 1..=409, got {sz}"),
                     ));
                 }
                 current.set_font_size(sz)
             }
             "font_name" => {
                 let name: String = magnus::TryConvert::try_convert(v)?;
+                if name.is_empty() {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        "font_name cannot be empty",
+                    ));
+                }
                 current.set_font_name(&name)
             }
             "font_color" => {
@@ -160,7 +172,12 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
             }
             "num_format" | "format" => {
                 let nf: String = magnus::TryConvert::try_convert(v)?;
-                current.set_num_format(&nf)
+                if nf.is_empty() {
+                    current
+                } else {
+                    has_num_format = true;
+                    current.set_num_format(&nf)
+                }
             }
             "align" => {
                 let a: String = magnus::TryConvert::try_convert(v)?;
@@ -172,23 +189,28 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
             }
             "border" => {
                 let b: String = magnus::TryConvert::try_convert(v)?;
-                current.set_border(parse_border(ruby, &b)?)
+                border_all = Some(parse_border(ruby, &b)?);
+                current
             }
             "border_top" => {
                 let b: String = magnus::TryConvert::try_convert(v)?;
-                current.set_border_top(parse_border(ruby, &b)?)
+                border_top = Some(parse_border(ruby, &b)?);
+                current
             }
             "border_bottom" => {
                 let b: String = magnus::TryConvert::try_convert(v)?;
-                current.set_border_bottom(parse_border(ruby, &b)?)
+                border_bottom = Some(parse_border(ruby, &b)?);
+                current
             }
             "border_left" => {
                 let b: String = magnus::TryConvert::try_convert(v)?;
-                current.set_border_left(parse_border(ruby, &b)?)
+                border_left = Some(parse_border(ruby, &b)?);
+                current
             }
             "border_right" => {
                 let b: String = magnus::TryConvert::try_convert(v)?;
-                current.set_border_right(parse_border(ruby, &b)?)
+                border_right = Some(parse_border(ruby, &b)?);
+                current
             }
             "border_color" => {
                 let c: String = magnus::TryConvert::try_convert(v)?;
@@ -209,23 +231,25 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
                 }
             }
             "indent" => {
-                let ind: u8 = magnus::TryConvert::try_convert(v)?;
-                if ind > 250 {
+                let raw_ind: i64 = magnus::TryConvert::try_convert(v)?;
+                if !(0..=250).contains(&raw_ind) {
                     return Err(Error::new(
                         ruby.exception_arg_error(),
-                        format!("indent must be in 0..=250, got {ind}"),
+                        format!("indent must be in 0..=250, got {raw_ind}"),
                     ));
                 }
+                let ind = u8::try_from(raw_ind).unwrap_or(0);
                 current.set_indent(ind)
             }
             "rotation" => {
-                let rot: i16 = magnus::TryConvert::try_convert(v)?;
-                if !((-90..=90).contains(&rot) || rot == 270) {
+                let raw_rot: i64 = magnus::TryConvert::try_convert(v)?;
+                if !((-90..=90).contains(&raw_rot) || raw_rot == 270) {
                     return Err(Error::new(
                         ruby.exception_arg_error(),
-                        format!("rotation must be in -90..=90 or 270, got {rot}"),
+                        format!("rotation must be in -90..=90 or 270, got {raw_rot}"),
                     ));
                 }
+                let rot = i16::try_from(raw_rot).unwrap_or(0);
                 current.set_rotation(rot)
             }
             other => {
@@ -238,5 +262,20 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
         fmt = next;
         Ok(ForEach::Continue)
     })?;
-    Ok(fmt)
+    if let Some(b) = border_all {
+        fmt = fmt.set_border(b);
+    }
+    if let Some(b) = border_top {
+        fmt = fmt.set_border_top(b);
+    }
+    if let Some(b) = border_bottom {
+        fmt = fmt.set_border_bottom(b);
+    }
+    if let Some(b) = border_left {
+        fmt = fmt.set_border_left(b);
+    }
+    if let Some(b) = border_right {
+        fmt = fmt.set_border_right(b);
+    }
+    Ok((fmt, has_num_format))
 }

@@ -9,30 +9,48 @@ module Oxcel
     attr_reader :path
 
     def self.from_bytes(bytes, format: nil, password: nil)
+      raise TypeError, "bytes must be a String" unless bytes.is_a?(String)
+      raise TypeError, "password must be a String or nil" unless password.nil? || password.is_a?(String)
+
       obj = allocate
-      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b, format&.to_s, password&.to_s), nil)
+      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b, format&.to_s, password), nil)
       obj
     end
 
     def initialize(path_or_io, format: nil, password: nil)
+      raise TypeError, "Oxcel::Reader cannot be passed as a path or IO" if path_or_io.is_a?(Reader)
+      raise TypeError, "password must be a String or nil" unless password.nil? || password.is_a?(String)
+      raise IOError, "closed stream" if path_or_io.respond_to?(:closed?) && path_or_io.closed?
+
       fmt = format&.to_s
-      pw = password&.to_s
+      pw = password
       if path_or_io.respond_to?(:to_path) && !path_or_io.is_a?(String)
         raw_path = path_or_io.to_path
         p = raw_path&.to_s
         if p && !p.empty? && (!path_or_io.respond_to?(:read) || File.exist?(p))
+          path_or_io.flush if path_or_io.respond_to?(:flush)
           initialize_from_native(NativeReader.open(p, fmt, pw), p)
         elsif path_or_io.respond_to?(:read)
-          initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt, pw), nil)
+          data = path_or_io.read
+          raise FileError, "IO stream returned nil" unless data.is_a?(String)
+
+          initialize_from_native(NativeReader.open_bytes(data.b, fmt, pw), nil)
         else
           initialize_from_native(NativeReader.open(p.to_s, fmt, pw), p.to_s)
         end
       elsif path_or_io.respond_to?(:read)
-        initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt, pw), nil)
+        data = path_or_io.read
+        raise FileError, "IO stream returned nil" unless data.is_a?(String)
+
+        initialize_from_native(NativeReader.open_bytes(data.b, fmt, pw), nil)
       else
         p = path_or_io.to_s
         initialize_from_native(NativeReader.open(p, fmt, pw), p)
       end
+    end
+
+    def initialize_copy(_other)
+      raise TypeError, "Oxcel::Reader cannot be duplicated"
     end
 
     # Releases the underlying file handle / memory buffer immediately (idempotent).
@@ -99,6 +117,10 @@ module Oxcel
     alias each each_row
 
     def each_hash(sheet = nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false)
+      unless headers.nil? || headers.is_a?(Array)
+        raise ArgumentError, "headers must be an Array or nil"
+      end
+
       coerce = resolve_coerce_integers(coerce_integers)
       unless block_given?
         return enum_for(
@@ -112,7 +134,10 @@ module Oxcel
         )
       end
 
-      header_row = headers&.map { |h| symbolize_keys ? h.to_sym : h.to_s }
+      header_row = headers&.map do |h|
+        s = h.nil? ? "" : h.to_s
+        symbolize_keys ? s.to_sym : s
+      end
       each_row(sheet, coerce_integers: coerce, skip_empty: skip_empty, expand_merged: expand_merged) do |row|
         if header_row.nil?
           header_row = row.map do |h|
@@ -143,10 +168,12 @@ module Oxcel
     end
 
     def resolve_coerce_integers(flag)
-      flag.nil? ? Oxcel.config.coerce_integers : !!flag
+      flag.nil? ? !!Oxcel.config.coerce_integers : !!flag
     end
 
     def resolve_sheet(sheet)
+      raise ClosedWorkbookError, "reader already closed" if closed?
+
       case sheet
       when nil
         sheet_names.first || raise(ArgumentError, "workbook has no sheets")

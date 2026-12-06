@@ -27,27 +27,46 @@ module Oxcel
       return unless defined?(::ActionController::Renderers)
 
       ::ActionController::Renderers.add(:xlsx) do |target, options|
-        default_name = target.respond_to?(:to_bytes) ? "export" : (target || "export").to_s
-        name = (options[:filename] || default_name).to_s.delete("\r\n\0")
-        name = "export" if name.empty?
+        is_raw_xlsx = target.is_a?(String) && target.b.start_with?("PK\x03\x04".b)
+        default_name = if target.respond_to?(:to_bytes) || target.respond_to?(:to_stream) || target.respond_to?(:call) || is_raw_xlsx
+                         "export"
+                       else
+                         (target || "export").to_s
+                       end
+        raw_name = (options[:filename] || default_name).to_s
+        cleaned_raw = raw_name.gsub(/[\u0000-\u001f\u007f"';]/, "").tr("\\", "/")
+        name = File.basename(cleaned_raw).delete("/").strip
+        name = "export" if name.empty? || name == "." || name == ".." || name.downcase == ".xlsx"
         name = "#{name}.xlsx" unless name.downcase.end_with?(".xlsx")
-        disposition = (options[:disposition] || "attachment").to_s
+
+        raw_disp = (options[:disposition] || "attachment").to_s.delete("\r\n\0").strip.downcase
+        disposition = %w[attachment inline].include?(raw_disp) ? raw_disp : "attachment"
 
         bytes = if target.respond_to?(:to_bytes)
                   target.to_bytes
-                else
-                  constant_memory = options.fetch(:constant_memory, true)
+                elsif target.respond_to?(:to_stream)
+                  stream = target.to_stream
+                  stream.rewind if stream.respond_to?(:rewind)
+                  stream.read
+                elsif is_raw_xlsx
+                  target.b
+                elsif options[:builder].respond_to?(:call) || target.respond_to?(:call)
+                  constant_memory = options.fetch(:constant_memory, nil)
                   escape_formulas = options.fetch(:escape_formulas, nil)
                   Oxcel.to_bytes(constant_memory: constant_memory, escape_formulas: escape_formulas) do |workbook|
                     if options[:builder].respond_to?(:call)
                       options[:builder].call(workbook)
-                    elsif block_given?
-                      yield workbook
+                    else
+                      target.call(workbook)
                     end
                   end
+                else
+                  raise ArgumentError, "render xlsx: requires an object responding to #to_bytes or #to_stream, raw XLSX bytes, a callable, or builder:"
                 end
 
-        send_data(bytes, filename: name, type: MIME_TYPE, disposition: disposition)
+        send_opts = { filename: name, type: MIME_TYPE, disposition: disposition }
+        send_opts[:status] = options[:status] if options.key?(:status)
+        send_data(bytes, **send_opts)
       end
     end
 
