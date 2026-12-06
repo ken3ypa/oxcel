@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 
 use magnus::{
@@ -110,6 +110,22 @@ fn xml_escape(input: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn xml_escape_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if !is_valid_xml_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             _ => out.push(ch),
         }
     }
@@ -730,29 +746,69 @@ fn detect_table_for_row<'a>(
     None
 }
 
-fn map_range_start(r: u32, row_map: &HashMap<u32, (u32, u32)>) -> Option<u32> {
-    if let Some(&(first, _)) = row_map.get(&r) {
-        return Some(first);
-    }
-    row_map
-        .iter()
-        .filter(|(&orig, _)| orig > r)
-        .min_by_key(|(&orig, _)| orig)
-        .map(|(_, &(first, _))| first)
+struct RowTransformMap {
+    mapped: HashMap<u32, (u32, u32)>,
+    deleted: HashSet<u32>,
+    deltas: Vec<(u32, i64)>,
 }
 
-fn map_range_end(r: u32, row_map: &HashMap<u32, (u32, u32)>) -> Option<u32> {
-    if let Some(&(_, last)) = row_map.get(&r) {
-        return Some(last);
+impl RowTransformMap {
+    fn new() -> Self {
+        Self {
+            mapped: HashMap::new(),
+            deleted: HashSet::new(),
+            deltas: Vec::new(),
+        }
     }
-    row_map
-        .iter()
-        .filter(|(&orig, _)| orig < r)
-        .max_by_key(|(&orig, _)| orig)
-        .map(|(_, &(_, last))| last)
+
+    fn is_empty(&self) -> bool {
+        self.mapped.is_empty() && self.deleted.is_empty()
+    }
+
+    fn delta_before(&self, r: u32) -> i64 {
+        let mut delta = 0i64;
+        for &(orig, d) in &self.deltas {
+            if orig < r {
+                delta = d;
+            } else {
+                break;
+            }
+        }
+        delta
+    }
+
+    fn map_start(&self, r: u32) -> Option<u32> {
+        if let Some(&(first, _)) = self.mapped.get(&r) {
+            return Some(first);
+        }
+        if self.deleted.contains(&r) {
+            return self
+                .mapped
+                .iter()
+                .filter(|(&orig, _)| orig > r)
+                .min_by_key(|(&orig, _)| orig)
+                .map(|(_, &(first, _))| first);
+        }
+        Some(shift_row_num(r, self.delta_before(r)))
+    }
+
+    fn map_end(&self, r: u32) -> Option<u32> {
+        if let Some(&(_, last)) = self.mapped.get(&r) {
+            return Some(last);
+        }
+        if self.deleted.contains(&r) {
+            return self
+                .mapped
+                .iter()
+                .filter(|(&orig, _)| orig < r)
+                .max_by_key(|(&orig, _)| orig)
+                .map(|(_, &(_, last))| last);
+        }
+        Some(shift_row_num(r, self.delta_before(r)))
+    }
 }
 
-fn rewrite_merge_cells(tail_xml: &str, row_map: &HashMap<u32, (u32, u32)>) -> String {
+fn rewrite_merge_cells(tail_xml: &str, row_map: &RowTransformMap) -> String {
     let Some(mc_start) = tail_xml.find("<mergeCells") else {
         return tail_xml.to_string();
     };
@@ -779,15 +835,16 @@ fn rewrite_merge_cells(tail_xml: &str, row_map: &HashMap<u32, (u32, u32)>) -> St
         };
 
         if r1 == r2 {
-            if let Some(&(first_new, last_new)) = row_map.get(&r1) {
+            if let Some(&(first_new, last_new)) = row_map.mapped.get(&r1) {
                 for r in first_new..=last_new {
                     new_merges.push(format!("<mergeCell ref=\"{c1}{r}:{c2}{r}\"/>"));
                 }
+            } else if !row_map.deleted.contains(&r1) {
+                let shifted = shift_row_num(r1, row_map.delta_before(r1));
+                new_merges.push(format!("<mergeCell ref=\"{c1}{shifted}:{c2}{shifted}\"/>"));
             }
-        } else if let (Some(new_r1), Some(new_r2)) =
-            (map_range_start(r1, row_map), map_range_end(r2, row_map))
-        {
-            if new_r2 >= new_r1 {
+        } else if let (Some(new_r1), Some(new_r2)) = (row_map.map_start(r1), row_map.map_end(r2)) {
+            if new_r2 >= new_r1 && !(c1 == c2 && new_r1 == new_r2) {
                 new_merges.push(format!("<mergeCell ref=\"{c1}{new_r1}:{c2}{new_r2}\"/>"));
             }
         }
@@ -870,15 +927,15 @@ fn format_dollar_cell(col_abs: bool, col: &str, row_abs: bool, row: u32) -> Stri
     format!("{c_dollar}{col}{r_dollar}{row}")
 }
 
-fn shift_a1_range(range_str: &str, row_map: &HashMap<u32, (u32, u32)>) -> Option<String> {
+fn shift_a1_range(range_str: &str, row_map: &RowTransformMap) -> Option<String> {
     if row_map.is_empty() {
         return Some(range_str.to_string());
     }
     if let Some((left_ref, right_ref)) = range_str.split_once(':') {
         let (ca1, c1, ra1, r1) = parse_dollar_cell_ref(left_ref)?;
         let (ca2, c2, ra2, r2) = parse_dollar_cell_ref(right_ref)?;
-        let new_r1 = map_range_start(r1, row_map)?;
-        let new_r2 = map_range_end(r2, row_map)?;
+        let new_r1 = row_map.map_start(r1)?;
+        let new_r2 = row_map.map_end(r2)?;
         if new_r2 < new_r1 {
             return None;
         }
@@ -889,15 +946,21 @@ fn shift_a1_range(range_str: &str, row_map: &HashMap<u32, (u32, u32)>) -> Option
         ))
     } else {
         let (ca1, c1, ra1, r1) = parse_dollar_cell_ref(range_str)?;
-        let &(first, last) = row_map.get(&r1)?;
-        if first == last {
-            Some(format_dollar_cell(ca1, c1, ra1, first))
+        if let Some(&(first, last)) = row_map.mapped.get(&r1) {
+            if first == last {
+                Some(format_dollar_cell(ca1, c1, ra1, first))
+            } else {
+                Some(format!(
+                    "{}:{}",
+                    format_dollar_cell(ca1, c1, ra1, first),
+                    format_dollar_cell(ca1, c1, ra1, last)
+                ))
+            }
+        } else if row_map.deleted.contains(&r1) {
+            None
         } else {
-            Some(format!(
-                "{}:{}",
-                format_dollar_cell(ca1, c1, ra1, first),
-                format_dollar_cell(ca1, c1, ra1, last)
-            ))
+            let shifted = shift_row_num(r1, row_map.delta_before(r1));
+            Some(format_dollar_cell(ca1, c1, ra1, shifted))
         }
     }
 }
@@ -929,7 +992,7 @@ fn rewrite_tag_attr_ranges(
     xml: &str,
     tag_name: &str,
     attr_name: &str,
-    row_map: &HashMap<u32, (u32, u32)>,
+    row_map: &RowTransformMap,
 ) -> String {
     if row_map.is_empty() {
         return xml.to_string();
@@ -1000,10 +1063,42 @@ fn parse_workbook_sheet_targets(workbook_xml: &str, rels_xml: &str) -> Vec<(Stri
     sheets
 }
 
+fn split_outside_single_quotes(input: &str, delim: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_quote = false;
+    let mut start = 0;
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            if in_quote && bytes.get(i + 1) == Some(&b'\'') {
+                i += 2;
+                continue;
+            }
+            in_quote = !in_quote;
+            i += 1;
+            continue;
+        }
+        if !in_quote && input[i..].starts_with(delim) {
+            parts.push(&input[start..i]);
+            i += delim.len_utf8();
+            start = i;
+            continue;
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    parts.push(&input[start..]);
+    parts
+}
+
 fn rewrite_workbook_print_areas(
     workbook_xml: &str,
     sheets: &[(String, String)],
-    sheet_row_maps: &HashMap<String, HashMap<u32, (u32, u32)>>,
+    sheet_row_maps: &HashMap<String, RowTransformMap>,
 ) -> String {
     if !workbook_xml.contains("_xlnm.Print_Area") {
         return workbook_xml.to_string();
@@ -1045,7 +1140,7 @@ fn rewrite_workbook_print_areas(
             let body = &workbook_xml[open_end + 1..close_start];
             let unescaped_body = xml_unescape(body);
             let mut updated_parts = Vec::new();
-            for part in unescaped_body.split(',') {
+            for part in split_outside_single_quotes(&unescaped_body, ',') {
                 let trimmed = part.trim();
                 if let Some((sheet_prefix, range_part)) = trimmed.rsplit_once('!') {
                     let clean_name = sheet_prefix
@@ -1072,7 +1167,7 @@ fn rewrite_workbook_print_areas(
                 updated_parts.push(trimmed.to_string());
             }
             out.push_str(open_tag);
-            out.push_str(&xml_escape(&updated_parts.join(",")));
+            out.push_str(&xml_escape_text(&updated_parts.join(",")));
             out.push_str(close_tag);
         } else {
             out.push_str(&workbook_xml[start..elem_end]);
@@ -1089,20 +1184,20 @@ fn transform_worksheet_xml(
     scalars: &HashMap<String, TemplateVal>,
     tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
     escape_formulas: bool,
-) -> (String, HashMap<u32, (u32, u32)>) {
+) -> (String, RowTransformMap) {
     let Some(sd_open_start) = xml.find("<sheetData") else {
-        return (xml.to_string(), HashMap::new());
+        return (xml.to_string(), RowTransformMap::new());
     };
     let Some(sd_open_end_rel) = xml[sd_open_start..].find('>') else {
-        return (xml.to_string(), HashMap::new());
+        return (xml.to_string(), RowTransformMap::new());
     };
     let sd_open_tag = &xml[sd_open_start..=sd_open_start + sd_open_end_rel];
     if sd_open_tag.ends_with("/>") {
-        return (xml.to_string(), HashMap::new());
+        return (xml.to_string(), RowTransformMap::new());
     }
     let sd_body_start = sd_open_start + sd_open_end_rel + 1;
     let Some(sd_close_rel) = xml[sd_body_start..].find("</sheetData>") else {
-        return (xml.to_string(), HashMap::new());
+        return (xml.to_string(), RowTransformMap::new());
     };
     let sd_body_end = sd_body_start + sd_close_rel;
 
@@ -1112,7 +1207,7 @@ fn transform_worksheet_xml(
 
     let rows = split_elements(body, "row");
     let mut new_body = String::with_capacity(body.len() + 256);
-    let mut row_map: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut row_map = RowTransformMap::new();
     let mut row_delta: i64 = 0;
     let mut max_out_row: u32 = 0;
     let mut fallback_row_num: u32 = 0;
@@ -1134,7 +1229,8 @@ fn transform_worksheet_xml(
         let is_self_closing = open_tag.ends_with("/>");
         if is_self_closing {
             let shifted = shift_row_num(orig_row, row_delta);
-            row_map.insert(orig_row, (shifted, shifted));
+            row_map.mapped.insert(orig_row, (shifted, shifted));
+            row_map.deltas.push((orig_row, row_delta));
             max_out_row = max_out_row.max(shifted);
             new_body.push_str(&replace_attr_r(open_tag, &shifted.to_string()));
             continue;
@@ -1148,7 +1244,9 @@ fn transform_worksheet_xml(
             let items = tables.get(table_name).map(Vec::as_slice).unwrap_or(&[]);
             let first_new = shift_row_num(orig_row, row_delta);
             if items.is_empty() {
+                row_map.deleted.insert(orig_row);
                 row_delta -= 1;
+                row_map.deltas.push((orig_row, row_delta));
                 continue;
             }
             let mut last_new = first_new;
@@ -1171,12 +1269,14 @@ fn transform_worksheet_xml(
                 }
                 new_body.push_str("</row>");
             }
-            row_map.insert(orig_row, (first_new, last_new));
+            row_map.mapped.insert(orig_row, (first_new, last_new));
             let extra = i64::try_from(items.len()).unwrap_or(1) - 1;
             row_delta += extra;
+            row_map.deltas.push((orig_row, row_delta));
         } else {
             let cur_row = shift_row_num(orig_row, row_delta);
-            row_map.insert(orig_row, (cur_row, cur_row));
+            row_map.mapped.insert(orig_row, (cur_row, cur_row));
+            row_map.deltas.push((orig_row, row_delta));
             max_out_row = max_out_row.max(cur_row);
             new_body.push_str(&replace_attr_r(open_tag, &cur_row.to_string()));
             for cell in &cells {
@@ -1255,7 +1355,7 @@ fn render_template_pure(
     };
 
     let mut transformed_sheets: HashMap<String, String> = HashMap::new();
-    let mut sheet_row_maps: HashMap<String, HashMap<u32, (u32, u32)>> = HashMap::new();
+    let mut sheet_row_maps: HashMap<String, RowTransformMap> = HashMap::new();
     for idx in 0..archive.len() {
         let mut entry = archive
             .by_index(idx)

@@ -240,13 +240,22 @@ fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
     let mut enc_verifier_input = None;
     let mut enc_verifier_hash = None;
     let mut enc_key_value = None;
+    let mut in_password_encryptor = true;
 
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e) | Event::Empty(e)) => {
+            Ok(Event::Start(e)) => {
                 let tag = e.local_name();
                 match tag.as_ref() {
+                    "keyEncryptor" => {
+                        in_password_encryptor = true;
+                        for attr in e.attributes().flatten() {
+                            if attr.key.local_name().as_ref() == "uri" {
+                                in_password_encryptor = attr.value.ends_with("/password");
+                            }
+                        }
+                    }
                     "keyData" => {
                         for attr in e.attributes().flatten() {
                             let val = attr.value.as_ref();
@@ -275,7 +284,7 @@ fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
                             }
                         }
                     }
-                    "encryptedKey" => {
+                    "encryptedKey" if in_password_encryptor => {
                         for attr in e.attributes().flatten() {
                             let val = attr.value.as_ref();
                             match attr.key.local_name().as_ref() {
@@ -327,6 +336,94 @@ fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
                     _ => {}
                 }
             }
+            Ok(Event::Empty(e)) => {
+                let tag = e.local_name();
+                match tag.as_ref() {
+                    "keyData" => {
+                        for attr in e.attributes().flatten() {
+                            let val = attr.value.as_ref();
+                            match attr.key.local_name().as_ref() {
+                                "saltValue" => data_salt = Some(decode_base64(val)?),
+                                "blockSize" => {
+                                    data_block_size = Some(
+                                        val.parse::<usize>()
+                                            .map_err(|_| "Invalid keyData blockSize")?,
+                                    );
+                                }
+                                "keyBits" => {
+                                    data_key_bits = Some(
+                                        val.parse::<usize>()
+                                            .map_err(|_| "Invalid keyData keyBits")?,
+                                    );
+                                }
+                                "hashAlgorithm" => data_hash_alg = Some(HashAlg::parse(val)?),
+                                "cipherAlgorithm" if val != "AES" => {
+                                    return Err(format!("Unsupported cipherAlgorithm: {val:?}"));
+                                }
+                                "cipherChaining" if val != "ChainingModeCBC" => {
+                                    return Err(format!("Unsupported cipherChaining: {val:?}"));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "encryptedKey" if in_password_encryptor => {
+                        for attr in e.attributes().flatten() {
+                            let val = attr.value.as_ref();
+                            match attr.key.local_name().as_ref() {
+                                "saltValue" => key_salt = Some(decode_base64(val)?),
+                                "blockSize" => {
+                                    key_block_size = Some(
+                                        val.parse::<usize>()
+                                            .map_err(|_| "Invalid encryptedKey blockSize")?,
+                                    );
+                                }
+                                "keyBits" => {
+                                    key_bits = Some(
+                                        val.parse::<usize>()
+                                            .map_err(|_| "Invalid encryptedKey keyBits")?,
+                                    );
+                                }
+                                "hashSize" => {
+                                    key_hash_size = Some(
+                                        val.parse::<usize>()
+                                            .map_err(|_| "Invalid encryptedKey hashSize")?,
+                                    );
+                                }
+                                "hashAlgorithm" => key_hash_alg = Some(HashAlg::parse(val)?),
+                                "spinCount" => {
+                                    spin_count = Some(
+                                        val.parse::<u32>()
+                                            .map_err(|_| "Invalid encryptedKey spinCount")?,
+                                    );
+                                }
+                                "encryptedVerifierHashInput" => {
+                                    enc_verifier_input = Some(decode_base64(val)?);
+                                }
+                                "encryptedVerifierHashValue" => {
+                                    enc_verifier_hash = Some(decode_base64(val)?);
+                                }
+                                "encryptedKeyValue" => {
+                                    enc_key_value = Some(decode_base64(val)?);
+                                }
+                                "cipherAlgorithm" if val != "AES" => {
+                                    return Err(format!("Unsupported cipherAlgorithm: {val:?}"));
+                                }
+                                "cipherChaining" if val != "ChainingModeCBC" => {
+                                    return Err(format!("Unsupported cipherChaining: {val:?}"));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.local_name().as_ref() == "keyEncryptor" {
+                    in_password_encryptor = true;
+                }
+            }
             Ok(Event::Eof) => break,
             Err(e) => return Err(format!("Invalid EncryptionInfo XML: {e}")),
             _ => {}
@@ -339,16 +436,29 @@ fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
             "Encryption spinCount ({spin}) exceeds safety limit"
         ));
     }
+    let resolved_data_key_bits =
+        data_key_bits.ok_or_else(|| "Missing keyData keyBits".to_string())?;
+    let resolved_key_bits = key_bits.ok_or_else(|| "Missing encryptedKey keyBits".to_string())?;
+    if !matches!(resolved_data_key_bits, 128 | 192 | 256) {
+        return Err(format!(
+            "Unsupported keyData keyBits: {resolved_data_key_bits}"
+        ));
+    }
+    if !matches!(resolved_key_bits, 128 | 192 | 256) {
+        return Err(format!(
+            "Unsupported encryptedKey keyBits: {resolved_key_bits}"
+        ));
+    }
 
     Ok(AgileParams {
         data_salt: data_salt.ok_or_else(|| "Missing keyData saltValue".to_string())?,
         data_block_size: data_block_size.ok_or_else(|| "Missing keyData blockSize".to_string())?,
-        data_key_bits: data_key_bits.ok_or_else(|| "Missing keyData keyBits".to_string())?,
+        data_key_bits: resolved_data_key_bits,
         data_hash_alg: data_hash_alg.ok_or_else(|| "Missing keyData hashAlgorithm".to_string())?,
         key_salt: key_salt.ok_or_else(|| "Missing encryptedKey saltValue".to_string())?,
         key_block_size: key_block_size
             .ok_or_else(|| "Missing encryptedKey blockSize".to_string())?,
-        key_bits: key_bits.ok_or_else(|| "Missing encryptedKey keyBits".to_string())?,
+        key_bits: resolved_key_bits,
         key_hash_size: key_hash_size.ok_or_else(|| "Missing encryptedKey hashSize".to_string())?,
         key_hash_alg: key_hash_alg
             .ok_or_else(|| "Missing encryptedKey hashAlgorithm".to_string())?,
@@ -428,6 +538,7 @@ fn decrypt_agile(
     expected_hash.truncate(params.key_hash_size);
 
     let actual_hash = params.key_hash_alg.hash_one(&verifier_input);
+    verifier_input.zeroize();
     if !ct_eq(&actual_hash, &expected_hash) {
         h.zeroize();
         return Err("Invalid password for encrypted workbook".to_string());
@@ -494,21 +605,43 @@ fn decrypt_standard(
         .map_err(|_| "EncryptedPackage exceeds addressable size".to_string())?;
 
     let header_size = read_le_u32(info_bytes, 8)? as usize;
+    if header_size < 32 {
+        return Err(format!(
+            "Invalid Standard EncryptionHeader size: {header_size}"
+        ));
+    }
     let header_start = 12usize;
     let verifier_start = header_start
         .checked_add(header_size)
         .ok_or_else(|| "Invalid Standard EncryptionHeader size".to_string())?;
-    if info_bytes.len() < verifier_start + 72 {
+    let verifier_end = verifier_start
+        .checked_add(72)
+        .ok_or_else(|| "Invalid Standard EncryptionVerifier offset".to_string())?;
+    if info_bytes.len() < verifier_end {
         return Err("Truncated Standard EncryptionVerifier".to_string());
     }
 
     let alg_id = read_le_u32(info_bytes, header_start + 8)?;
+    let alg_id_hash = read_le_u32(info_bytes, header_start + 12)?;
     let raw_key_bits = read_le_u32(info_bytes, header_start + 16)?;
+    if !matches!(
+        alg_id,
+        0x0000_0000 | 0x0000_660E | 0x0000_660F | 0x0000_6610
+    ) {
+        return Err(format!(
+            "Unsupported Standard encryption algorithm: 0x{alg_id:08X}"
+        ));
+    }
+    if !matches!(alg_id_hash, 0x0000_0000 | 0x0000_8004) {
+        return Err(format!(
+            "Unsupported Standard hash algorithm: 0x{alg_id_hash:08X}"
+        ));
+    }
     let key_bits = if raw_key_bits > 0 {
         raw_key_bits
     } else {
         match alg_id {
-            0x0000_660E => 128,
+            0x0000_0000 | 0x0000_660E => 128,
             0x0000_660F => 192,
             0x0000_6610 => 256,
             other => {
@@ -623,8 +756,13 @@ pub fn maybe_decrypt(data: &[u8], password: Option<&str>) -> Result<DecryptOutco
 
     let decrypted = match (version_major, version_minor) {
         (4, 4) => {
-            let xml = std::str::from_utf8(&info_bytes[8..])
-                .map_err(|_| "EncryptionInfo XML is not valid UTF-8".to_string())?;
+            let mut raw_xml = &info_bytes[8..];
+            while raw_xml.last() == Some(&0) {
+                raw_xml = &raw_xml[..raw_xml.len() - 1];
+            }
+            let xml = std::str::from_utf8(raw_xml)
+                .map_err(|_| "EncryptionInfo XML is not valid UTF-8".to_string())?
+                .trim_start_matches('\u{FEFF}');
             decrypt_agile(xml, &pkg_bytes, pw)?
         }
         (3 | 4, 2) => decrypt_standard(&info_bytes, &pkg_bytes, pw)?,

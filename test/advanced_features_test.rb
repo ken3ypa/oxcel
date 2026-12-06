@@ -892,7 +892,7 @@ class AdvancedFeaturesTest < Minitest::Test
   def test_template_shifts_autofilter_conditional_formatting_data_validations_and_print_area
     base = Oxcel.to_bytes(constant_memory: false) do |wb|
       alert = wb.add_style(bg_color: "#FFC7CE")
-      wb.add_sheet("Invoice") do |sheet|
+      wb.add_sheet("Sales, 2026") do |sheet|
         sheet.add_row(["Invoice", nil, nil])
         sheet.add_row(["Date", "{{date}}", nil])
         sheet.add_row(%w[Item Status Amount])
@@ -900,14 +900,14 @@ class AdvancedFeaturesTest < Minitest::Test
         sheet.add_row(["Total", nil, "{{total}}"])
         sheet.autofilter(2, 0, 3, 2)
         sheet.add_conditional_format(3, 2, 3, 2, type: :cell, criteria: :greater_than, value: 1000, style: alert)
-        sheet.add_dropdown(3, 1, 3, 1, %w[Open Paid])
+        sheet.add_dropdown(3, 1, 499, 1, %w[Open Paid])
       end
     end
 
     wb_xml = read_zip_entry(base, "xl/workbook.xml")
     patched_wb_xml = wb_xml.sub(
       "</workbook>",
-      "<definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'Invoice'!$A$1:$C$5</definedName></definedNames></workbook>"
+      "<definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'Sales, 2026'!$A$1:$C$30</definedName></definedNames></workbook>"
     )
     tmpl = replace_zip_entry(base, "xl/workbook.xml", patched_wb_xml)
 
@@ -929,12 +929,51 @@ class AdvancedFeaturesTest < Minitest::Test
 
     assert_includes sheet_xml, 'autoFilter ref="A3:C6"'
     assert_includes sheet_xml, 'conditionalFormatting sqref="C4:C6"'
-    assert_includes sheet_xml, 'sqref="B4:B6"'
-    assert_includes out_wb_xml, "&apos;Invoice&apos;!$A$1:$C$7"
+    assert_includes sheet_xml, 'sqref="B4:B502"'
+    assert_includes out_wb_xml, "'Sales, 2026'!$A$1:$C$32"
 
-    rows = Oxcel.open_bytes(filled).read("Invoice", coerce_integers: true)
+    rows = Oxcel.open_bytes(filled).read("Sales, 2026", coerce_integers: true)
     assert_equal 7, rows.size
     assert_equal ["Total", nil, 7_500], rows[6]
+
+    degenerate_merge_tmpl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("M") do |sheet|
+        sheet.write_cell(0, 0, "Keep")
+        sheet.merge_range(1, 0, 2, 0, "TwoRow")
+        sheet.write_cell(1, 1, "{{items.name}}")
+        sheet.write_cell(2, 1, "Footer")
+      end
+    end
+    zero_merged = Oxcel::Template.render_bytes(degenerate_merge_tmpl, { items: [] })
+    Oxcel.open_bytes(zero_merged) do |reader|
+      assert_equal [], reader.merged_regions("M")
+    end
+  end
+
+  def test_schema_distinguishes_parenthetical_header_pairs_and_align_general
+    schema = Class.new do
+      include Oxcel::Schema
+
+      column :name, header: "氏名", required: true
+      column :name_kana, header: "氏名（カナ）", required: true
+      column :amount_ex, header: "金額（税抜）", type: :integer, required: true
+      column :amount_inc, header: "金額（税込）", type: :integer, required: true
+    end
+
+    bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      general_style = wb.add_style(align: :general)
+      wb.add_sheet("Data") do |sheet|
+        sheet.add_row(["氏名", "氏名（カナ）", "金額（税抜）", "金額（税込）"], style: general_style)
+        sheet.add_row(["山田太郎", "ヤマダタロウ", 10_000, 11_000])
+      end
+    end
+
+    result = schema.import(StringIO.new(bytes))
+    assert result.valid?, result.to_s
+    assert_equal(
+      { name: "山田太郎", name_kana: "ヤマダタロウ", amount_ex: 10_000, amount_inc: 11_000 },
+      result.rows[0]
+    )
   end
 
   private

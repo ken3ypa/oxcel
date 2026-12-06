@@ -517,24 +517,49 @@ module Oxcel
       end
 
       def match_header_row(raw_row, cols)
-        normalized_cells = raw_row.map { |cell| normalize_header_label(cell) }
+        exact_cells = raw_row.map { |cell| normalize_header_exact(cell) }
+        loose_cells = raw_row.map { |cell| normalize_header_loose(cell) }
         col_map = {}
+        used_indices = {}
 
         cols.each do |col|
-          candidates = ([col.header, col.name.to_s] + col.aliases).map { |label| normalize_header_label(label) }.uniq
-          idx = normalized_cells.index { |cell_label| !cell_label.empty? && candidates.include?(cell_label) }
-          col_map[col.name] = idx unless idx.nil?
+          candidates = ([col.header, col.name.to_s] + col.aliases).map { |label| normalize_header_exact(label) }.uniq
+          idx = exact_cells.each_index.find do |i|
+            !used_indices[i] && !exact_cells[i].empty? && candidates.include?(exact_cells[i])
+          end
+          unless idx.nil?
+            col_map[col.name] = idx
+            used_indices[idx] = true
+          end
+        end
+
+        cols.each do |col|
+          next if col_map.key?(col.name)
+
+          candidates = ([col.header, col.name.to_s] + col.aliases).map { |label| normalize_header_loose(label) }.uniq
+          idx = loose_cells.each_index.find do |i|
+            !used_indices[i] && !loose_cells[i].empty? && candidates.include?(loose_cells[i])
+          end
+          unless idx.nil?
+            col_map[col.name] = idx
+            used_indices[idx] = true
+          end
         end
 
         col_map
       end
 
-      def normalize_header_label(val)
+      def normalize_header_exact(val)
         return "" if val.nil?
 
-        text = val.to_s.tr("　", " ").gsub(/[\r\n]+/, " ").strip
-        text = text.sub(/\s*[（(][^）)]*[）)]\s*\z/, "")
-        text.gsub(/\s+/, " ").strip.downcase
+        val.to_s.tr("　", " ").gsub(/[\r\n]+/, " ").gsub(/\s+/, " ").strip.downcase
+      end
+
+      def normalize_header_loose(val)
+        text = normalize_header_exact(val)
+        return "" if text.empty?
+
+        text.sub(/\s*[（(][^）)]*[）)]\s*\z/, "").strip
       end
 
       def parse_and_validate_row(raw_row, line_num, cols, col_map)

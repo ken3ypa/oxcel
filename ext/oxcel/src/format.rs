@@ -45,6 +45,7 @@ pub fn parse_border(ruby: &Ruby, b: &str) -> Result<FormatBorder, Error> {
 
 pub fn parse_align(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
     match a {
+        "general" => Ok(FormatAlign::General),
         "left" => Ok(FormatAlign::Left),
         "center" => Ok(FormatAlign::Center),
         "right" => Ok(FormatAlign::Right),
