@@ -39,10 +39,11 @@ module Oxcel
       class Sheet
         attr_reader :name
 
-        def initialize(reader, name, coerce_integers: true)
+        def initialize(reader, name, coerce_integers: true, expand_merged: false)
           @reader = reader
           @name = name
           @coerce_integers = coerce_integers
+          @expand_merged = !!expand_merged
           @rows = nil
         end
 
@@ -93,15 +94,18 @@ module Oxcel
 
           raise ArgumentError, "offset must be >= 0" if offset < 0
 
+          target_width = pad_cells ? (@reader.dimensions(@name)&.last || 0) : 0
+
           row_num = 0
           yielded = 0
-          @reader.each_row(@name, coerce_integers: @coerce_integers) do |raw_row|
+          @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged) do |raw_row|
             row_num += 1
             next if row_num <= offset
             break if max_rows && yielded >= max_rows
 
-            cells = raw_row.each_with_index.map do |val, col_idx|
-              Cell.new(val, coordinate: [row_num, col_idx + 1])
+            width = pad_cells && target_width > raw_row.size ? target_width : raw_row.size
+            cells = Array.new(width) do |col_idx|
+              Cell.new(raw_row[col_idx], coordinate: [row_num, col_idx + 1])
             end
             yield cells
             yielded += 1
@@ -111,15 +115,17 @@ module Oxcel
         # Roo-compatible `parse`:
         # - `sheet.parse(headers: true)` => Array<Hash> including the header row at index 0 (matches Roo 4.0)
         # - `sheet.parse(id: "ID", name: /Name/)` => Array<Hash> mapped by header spec (excludes header row)
+        # - `allow_missing_headers: true` fills missing matched columns with nil instead of raising
         def parse(options = {})
           opts = options.dup
           clean = !!opts.delete(:clean)
           headers_opt = opts.delete(:headers)
+          allow_missing = !!opts.delete(:allow_missing_headers)
 
           result = []
           if headers_opt == true && opts.empty?
             header_names = nil
-            @reader.each_row(@name, coerce_integers: @coerce_integers) do |raw_row|
+            @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged) do |raw_row|
               row = clean ? clean_row(raw_row) : raw_row
               if header_names.nil?
                 header_names = row.map { |h| h.nil? ? "" : h.to_s }
@@ -130,18 +136,18 @@ module Oxcel
             end
           elsif !opts.empty?
             col_map = nil
-            @reader.each_row(@name, coerce_integers: @coerce_integers) do |raw_row|
+            @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged) do |raw_row|
               row = clean ? clean_row(raw_row) : raw_row
               if col_map.nil?
-                col_map = match_header_spec(row, opts)
+                col_map = match_header_spec(row, opts, allow_missing: allow_missing)
                 next
               end
               hash = {}
-              col_map.each { |key, idx| hash[key] = row[idx] }
+              col_map.each { |key, idx| hash[key] = idx.nil? ? nil : row[idx] }
               result << hash
             end
           else
-            @reader.each_row(@name, coerce_integers: @coerce_integers) do |raw_row|
+            @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged) do |raw_row|
               result << (clean ? clean_row(raw_row) : raw_row)
             end
           end
@@ -154,27 +160,29 @@ module Oxcel
           if headers.is_a?(Hash)
             parse(headers).each(&block)
           else
-            @reader.each_row(@name, coerce_integers: @coerce_integers, &block)
+            @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged, &block)
           end
         end
 
         private
 
         def loaded_rows
-          @rows ||= @reader.read(@name, coerce_integers: @coerce_integers)
+          @rows ||= @reader.read(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged)
         end
 
         def clean_row(row)
           row.map { |v| v.is_a?(String) ? v.strip : v }
         end
 
-        def match_header_spec(header_row, spec)
+        def match_header_spec(header_row, spec, allow_missing: false)
           spec.each_with_object({}) do |(key, matcher), acc|
             idx = header_row.index do |cell|
               s = cell.nil? ? "" : cell.to_s
               matcher.is_a?(Regexp) ? matcher.match?(s) : s == matcher.to_s
             end
-            raise ArgumentError, "header #{matcher.inspect} not found in #{header_row.inspect}" if idx.nil?
+            if idx.nil? && !allow_missing
+              raise ArgumentError, "header #{matcher.inspect} not found in #{header_row.inspect}"
+            end
 
             acc[key] = idx
           end
@@ -198,10 +206,11 @@ module Oxcel
       class Excelx
         attr_reader :default_sheet
 
-        def initialize(path_or_io, file_warning: :ignore, extension: nil, coerce_integers: true)
+        def initialize(path_or_io, file_warning: :ignore, extension: nil, coerce_integers: true, expand_merged: false)
           _ = file_warning
           @reader = Oxcel::Reader.new(path_or_io, format: extension)
           @coerce_integers = coerce_integers
+          @expand_merged = !!expand_merged
           @sheets_cache = {}
           @default_sheet = @reader.sheet_names.first
         end
@@ -228,7 +237,12 @@ module Oxcel
 
                        name
                      end
-          @sheets_cache[resolved] ||= Sheet.new(@reader, resolved, coerce_integers: @coerce_integers)
+          @sheets_cache[resolved] ||= Sheet.new(
+            @reader,
+            resolved,
+            coerce_integers: @coerce_integers,
+            expand_merged: @expand_merged
+          )
         end
 
         def first_row
@@ -286,7 +300,8 @@ module Oxcel
 
         def open(path_or_io, options = {})
           ext = options[:extension] || options["extension"]
-          Excelx.new(path_or_io, extension: ext)
+          expand_merged = options[:expand_merged] || options["expand_merged"] || false
+          Excelx.new(path_or_io, extension: ext, expand_merged: expand_merged)
         end
       end
     end

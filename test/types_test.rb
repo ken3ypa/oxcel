@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "ripper"
 require "oxcel"
 require "oxcel/rails"
 require "oxcel/diff"
@@ -20,6 +21,7 @@ class TypesTest < Minitest::Test
     Oxcel::Hyperlink,
     Oxcel::Cell,
     Oxcel::Style,
+    Oxcel::CellError,
     Oxcel::Reader,
     Oxcel::Sheet,
     Oxcel::Workbook,
@@ -55,33 +57,47 @@ class TypesTest < Minitest::Test
     assert_includes content, "mixes_in_class_methods(::Oxcel::Resource::ClassMethods)"
   end
 
-  def test_all_public_methods_are_declared_in_rbi_and_rbs
-    rbi = File.read(RBI_PATH)
-    rbs = File.read(RBS_PATH)
+  def test_rbi_matches_all_public_methods_and_keyword_args_per_scope
+    rbi_index = extract_rbi_methods(File.read(RBI_PATH))
 
-    missing_rbi = []
-    missing_rbs = []
+    missing = []
+    kwarg_mismatches = []
 
     PUBLIC_TARGETS.each do |mod|
-      instance_methods = mod.public_instance_methods(false) - IGNORED_HOOK_METHODS
-      singleton_methods = mod.singleton_methods(false) - IGNORED_HOOK_METHODS
+      scope = mod.name
+      declared_instance = rbi_index[:instance][scope] || {}
+      declared_singleton = rbi_index[:singleton][scope] || {}
 
-      instance_methods.each do |m|
-        missing_rbi << "#{mod}##{m}" unless rbi_declares_method?(rbi, m)
-        missing_rbs << "#{mod}##{m}" unless rbs_declares_method?(rbs, m)
+      (mod.public_instance_methods(false) - IGNORED_HOOK_METHODS).each do |name|
+        unless declared_instance.key?(name)
+          missing << "#{scope}##{name}"
+          next
+        end
+        actual_kw = keyword_names(mod.instance_method(name))
+        declared_kw = declared_instance[name]
+        unless actual_kw == declared_kw
+          kwarg_mismatches << "#{scope}##{name} (actual=#{actual_kw.inspect}, rbi=#{declared_kw.inspect})"
+        end
       end
 
-      singleton_methods.each do |m|
-        missing_rbi << "#{mod}.#{m}" unless rbi_declares_method?(rbi, m)
-        missing_rbs << "#{mod}.#{m}" unless rbs_declares_method?(rbs, m)
+      (mod.singleton_methods(false) - IGNORED_HOOK_METHODS).each do |name|
+        unless declared_singleton.key?(name)
+          missing << "#{scope}.#{name}"
+          next
+        end
+        actual_kw = keyword_names(mod.method(name))
+        declared_kw = declared_singleton[name]
+        unless actual_kw == declared_kw
+          kwarg_mismatches << "#{scope}.#{name} (actual=#{actual_kw.inspect}, rbi=#{declared_kw.inspect})"
+        end
       end
     end
 
-    assert_empty missing_rbi, "Methods missing from rbi/oxcel.rbi:\n  #{missing_rbi.join("\n  ")}"
-    assert_empty missing_rbs, "Methods missing from sig/oxcel.rbs:\n  #{missing_rbs.join("\n  ")}"
+    assert_empty missing, "Methods missing from rbi/oxcel.rbi:\n  #{missing.join("\n  ")}"
+    assert_empty kwarg_mismatches, "Keyword argument drift in rbi/oxcel.rbi:\n  #{kwarg_mismatches.join("\n  ")}"
   end
 
-  def test_rbs_file_parses_cleanly
+  def test_rbs_matches_all_public_methods_per_scope
     assert File.exist?(RBS_PATH), "Expected #{RBS_PATH} to exist"
     content = File.read(RBS_PATH)
 
@@ -93,26 +109,126 @@ class TypesTest < Minitest::Test
 
     _buffer, _directives, decls = RBS::Parser.parse_signature(content)
     refute_empty decls
+
+    rbs_index = extract_rbs_methods(decls)
+    missing = []
+
+    PUBLIC_TARGETS.each do |mod|
+      scope = mod.name
+      declared_instance = rbs_index[:instance][scope] || []
+      declared_singleton = rbs_index[:singleton][scope] || []
+
+      (mod.public_instance_methods(false) - IGNORED_HOOK_METHODS).each do |name|
+        missing << "#{scope}##{name}" unless declared_instance.include?(name)
+      end
+
+      (mod.singleton_methods(false) - IGNORED_HOOK_METHODS).each do |name|
+        missing << "#{scope}.#{name}" unless declared_singleton.include?(name)
+      end
+    end
+
+    assert_empty missing, "Methods missing from sig/oxcel.rbs:\n  #{missing.join("\n  ")}"
   end
 
   private
 
-  def rbi_declares_method?(content, name)
-    escaped = Regexp.escape(name.to_s)
-    content.match?(/^\s*def\s+(?:self\.)?#{escaped}(?:[\s(;]|$)/)
+  def keyword_names(method_obj)
+    method_obj.parameters.select { |type, _| type == :key || type == :keyreq }.map(&:last).sort
   end
 
-  def rbs_declares_method?(content, name)
-    str = name.to_s
-    escaped = Regexp.escape(str)
-    return true if content.match?(/^\s*def\s+(?:self\.)?#{escaped}\s*:/)
-    return true if content.match?(/^\s*alias\s+(?:self\.)?#{escaped}\s+/)
+  def extract_rbi_methods(source)
+    sexp = Ripper.sexp(source)
+    index = { instance: Hash.new { |h, k| h[k] = {} }, singleton: Hash.new { |h, k| h[k] = {} } }
+    walk_rbi_sexp(sexp, [], false, index)
+    index
+  end
 
-    base = str.end_with?("=") ? Regexp.escape(str.chop) : escaped
-    if str.end_with?("=")
-      content.match?(/^\s*attr_(?:accessor|writer)\s+#{base}\s*:/)
+  def walk_rbi_sexp(node, namespace, in_sclass, index)
+    return unless node.is_a?(Array)
+
+    case node[0]
+    when :module
+      name = extract_const_name(node[1])
+      walk_rbi_sexp(node[2], namespace + [name], false, index)
+    when :class
+      name = extract_const_name(node[1])
+      walk_rbi_sexp(node[3], namespace + [name], false, index)
+    when :sclass
+      walk_rbi_sexp(node[2], namespace, true, index)
+    when :def
+      method_name = node[1][1].to_sym
+      kwargs = extract_rbi_kwargs(node[2])
+      scope = namespace.join("::")
+      bucket = in_sclass ? index[:singleton] : index[:instance]
+      bucket[scope][method_name] = kwargs
+    when :defs
+      method_name = node[3][1].to_sym
+      kwargs = extract_rbi_kwargs(node[4])
+      scope = namespace.join("::")
+      index[:singleton][scope][method_name] = kwargs
     else
-      content.match?(/^\s*attr_(?:reader|accessor)\s+#{base}\s*:/)
+      node.each { |child| walk_rbi_sexp(child, namespace, in_sclass, index) if child.is_a?(Array) }
+    end
+  end
+
+  def extract_const_name(const_node)
+    return const_node[1][1] if const_node[0] == :const_ref
+    return const_node[2][1] if const_node[0] == :const_path_ref
+
+    const_node.to_s
+  end
+
+  def extract_rbi_kwargs(params_node)
+    params = params_node[0] == :paren ? params_node[1] : params_node
+    return [] unless params.is_a?(Array) && params[0] == :params
+
+    # Ripper :params layout: [req, opt, rest, post, kwargs, kwrest, block]
+    kw_list = params[5]
+    return [] unless kw_list.is_a?(Array)
+
+    kw_list.filter_map do |entry|
+      label = entry[0]
+      next unless label.is_a?(Array) && label[0] == :@label
+
+      label[1].chomp(":").to_sym
+    end.sort
+  end
+
+  def extract_rbs_methods(decls)
+    index = { instance: Hash.new { |h, k| h[k] = [] }, singleton: Hash.new { |h, k| h[k] = [] } }
+    walk_rbs_decls(decls, [], index)
+    index
+  end
+
+  def walk_rbs_decls(decls, namespace, index)
+    decls.each do |decl|
+      next unless decl.is_a?(RBS::AST::Declarations::Class) || decl.is_a?(RBS::AST::Declarations::Module)
+
+      scope_parts = namespace + [decl.name.name.to_s]
+      scope = scope_parts.join("::")
+
+      decl.members.each do |member|
+        case member
+        when RBS::AST::Declarations::Class, RBS::AST::Declarations::Module
+          walk_rbs_decls([member], scope_parts, index)
+        when RBS::AST::Members::MethodDefinition
+          index[:instance][scope] << member.name if member.instance?
+          index[:singleton][scope] << member.name if member.singleton?
+        when RBS::AST::Members::Alias
+          index[:instance][scope] << member.new_name if member.instance?
+          index[:singleton][scope] << member.new_name if member.singleton?
+        when RBS::AST::Members::AttrReader
+          bucket = member.kind == :singleton ? index[:singleton] : index[:instance]
+          bucket[scope] << member.name
+        when RBS::AST::Members::AttrWriter
+          bucket = member.kind == :singleton ? index[:singleton] : index[:instance]
+          bucket[scope] << :"#{member.name}="
+        when RBS::AST::Members::AttrAccessor
+          bucket = member.kind == :singleton ? index[:singleton] : index[:instance]
+          bucket[scope] << member.name
+          bucket[scope] << :"#{member.name}="
+        end
+      end
     end
   end
 end

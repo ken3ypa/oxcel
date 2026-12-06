@@ -4,15 +4,10 @@ use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, FormatUnderline}
 pub fn parse_color_hex(hex: &str) -> Result<Color, String> {
     let clean = hex.trim_start_matches('#');
     let expanded: String;
-    let hex6 = match clean.len() {
-        6 => clean,
-        3 => {
-            let mut chars = clean.chars();
-            let (r, g, b) = (
-                chars.next().unwrap(),
-                chars.next().unwrap(),
-                chars.next().unwrap(),
-            );
+    let hex6 = match clean.as_bytes() {
+        [_, _, _, _, _, _] => clean,
+        &[r, g, b] if r.is_ascii_hexdigit() && g.is_ascii_hexdigit() && b.is_ascii_hexdigit() => {
+            let (r, g, b) = (char::from(r), char::from(g), char::from(b));
             expanded = format!("{r}{r}{g}{g}{b}{b}");
             expanded.as_str()
         }
@@ -66,12 +61,12 @@ pub fn parse_align(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
 }
 
 pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
-    let mut fmt = Some(Format::new());
+    let mut fmt = Format::new();
     opts.foreach(|k: String, v: Value| {
         if v.is_nil() {
             return Ok(ForEach::Continue);
         }
-        let current = fmt.take().unwrap();
+        let current = std::mem::take(&mut fmt);
         let next = match k.as_str() {
             "bold" => {
                 if magnus::TryConvert::try_convert(v)? {
@@ -193,8 +188,8 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
                 ));
             }
         };
-        fmt = Some(next);
+        fmt = next;
         Ok(ForEach::Continue)
     })?;
-    Ok(fmt.unwrap())
+    Ok(fmt)
 }

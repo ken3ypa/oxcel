@@ -2,6 +2,30 @@
 members = ["ext/oxcel"]
 resolver = "2"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Safety & explicitness
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
+
+# No panics across the Ruby FFI boundary (tests exempted via clippy.toml)
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# Prevent silent lossy casts
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_lossless = "warn"
+
+# Async safety & hygiene
+await_holding_lock = "deny"
+large_futures = "warn"
+dbg_macro = "deny"
+todo = "warn"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

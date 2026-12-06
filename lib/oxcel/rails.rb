@@ -9,9 +9,13 @@ module Oxcel
   # Automatically registers the :xlsx MIME type and ActionController renderer via Railtie.
   # Supports both Oxcel::Resource exporters and procedural builders:
   #
-  #   render xlsx: OrderExporter.new(Order.find_each), filename: "orders.xlsx"
+  #   respond_to do |format|
+  #     format.xlsx do
+  #       render xlsx: OrderExporter.new(Order.find_each), filename: "orders.xlsx"
+  #     end
+  #   end
   #
-  #   render xlsx: "report", filename: "sales.xlsx", builder: ->(wb) { ... }
+  #   render xlsx: "report", filename: "sales.xlsx", builder: ->(workbook) { ... }
   module Rails
     MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -31,11 +35,12 @@ module Oxcel
                   target.to_bytes
                 else
                   constant_memory = options.fetch(:constant_memory, true)
-                  Oxcel.to_bytes(constant_memory: constant_memory) do |wb|
+                  escape_formulas = options.fetch(:escape_formulas, nil)
+                  Oxcel.to_bytes(constant_memory: constant_memory, escape_formulas: escape_formulas) do |workbook|
                     if options[:builder].respond_to?(:call)
-                      options[:builder].call(wb)
+                      options[:builder].call(workbook)
                     elsif block_given?
-                      yield wb
+                      yield workbook
                     end
                   end
                 end

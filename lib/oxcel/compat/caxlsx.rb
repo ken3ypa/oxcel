@@ -82,6 +82,8 @@ module Oxcel
             when :align, :valign, :text_wrap, :shrink, :indent, :rotation,
                  :border_top, :border_bottom, :border_left, :border_right, :border_color
               out[k] = v
+            else
+              warn "[oxcel/compat/caxlsx] unsupported style option: #{k.inspect} (ignored)"
             end
           end
           out
@@ -119,7 +121,7 @@ module Oxcel
         end
       end
 
-      # Lightweight shim for `sheet.sheet_view.pane { |p| p.state = :frozen; p.y_split = 1 }`
+      # Lightweight shim for `sheet.sheet_view.pane { |pane| pane.state = :frozen; pane.y_split = 1 }`
       class Pane
         attr_accessor :state, :x_split, :y_split
 
@@ -194,10 +196,16 @@ module Oxcel
           @sheet_view ||= SheetView.new(@oxcel_sheet)
         end
 
-        def add_comment(ref:, text:, author: nil)
-          _ = author
-          r, c = A1Ref.parse_cell(ref)
-          @oxcel_sheet.add_note(r, c, text.to_s)
+        def add_comment(ref:, text:, author: nil, width: nil, height: nil)
+          row_idx, col_idx = A1Ref.parse_cell(ref)
+          @oxcel_sheet.add_note(
+            row_idx,
+            col_idx,
+            text.to_s,
+            author: author,
+            width: width,
+            height: height
+          )
           self
         end
 
@@ -211,6 +219,8 @@ module Oxcel
               input_message: opts[:prompt],
               error_message: opts[:error]
             )
+          else
+            warn "[oxcel/compat/caxlsx] unsupported data validation options: #{opts.inspect} (ignored)"
           end
           self
         end
@@ -239,7 +249,16 @@ module Oxcel
 
         def parse_list_formula(formula)
           stripped = formula.to_s.strip
-          stripped = stripped[1..-2] if stripped.start_with?('"') && stripped.end_with?('"')
+          if stripped.start_with?('"') && stripped.end_with?('"') && stripped.length >= 2
+            return stripped[1..-2].split(",").map(&:strip)
+          end
+
+          # Range or formula reference (e.g. "=Sheet2!$A$1:$A$10", "Sheet2!$A$1:$A$10", "$A$1:$A$5")
+          if stripped.start_with?("=") || stripped.include?("!") || stripped.include?(":")
+            expr = stripped.start_with?("=") ? stripped : "=#{stripped}"
+            return Oxcel.formula(expr)
+          end
+
           stripped.split(",").map(&:strip)
         end
       end
@@ -274,8 +293,11 @@ module Oxcel
         attr_accessor :use_shared_strings, :use_autowidth
         attr_reader :workbook
 
-        def initialize(constant_memory: true)
-          @oxcel_workbook = Oxcel::Workbook.new(constant_memory: constant_memory)
+        def initialize(constant_memory: true, escape_formulas: nil)
+          @oxcel_workbook = Oxcel::Workbook.new(
+            constant_memory: constant_memory,
+            escape_formulas: escape_formulas
+          )
           @workbook = Workbook.new(@oxcel_workbook, constant_memory: constant_memory)
           @use_shared_strings = false
           @use_autowidth = false

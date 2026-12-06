@@ -60,21 +60,29 @@ module Oxcel
       @native.formulas(resolve_sheet(sheet))
     end
 
-    def read(sheet = nil, coerce_integers: nil)
+    def read(sheet = nil, coerce_integers: nil, expand_merged: false)
       coerce = resolve_coerce_integers(coerce_integers)
-      @native.read_sheet(resolve_sheet(sheet), coerce)
+      @native.read_sheet(resolve_sheet(sheet), coerce, !!expand_merged)
     end
 
-    # True O(1) streaming row iterator for .xlsx (supports lazy Enumerator like `.first(10)`)
-    def each_row(sheet = nil, coerce_integers: nil, skip_empty: false, &block)
+    # True O(1) streaming row iterator for .xlsx / .xlsb (supports lazy Enumerator like `.first(10)`)
+    def each_row(sheet = nil, coerce_integers: nil, skip_empty: false, expand_merged: false, &block)
       coerce = resolve_coerce_integers(coerce_integers)
-      return enum_for(:each_row, sheet, coerce_integers: coerce, skip_empty: skip_empty) unless block_given?
+      unless block_given?
+        return enum_for(
+          :each_row,
+          sheet,
+          coerce_integers: coerce,
+          skip_empty: skip_empty,
+          expand_merged: expand_merged
+        )
+      end
 
-      @native.each_row(resolve_sheet(sheet), coerce, !!skip_empty, &block)
+      @native.each_row(resolve_sheet(sheet), coerce, !!skip_empty, !!expand_merged, &block)
     end
     alias each each_row
 
-    def each_hash(sheet = nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true)
+    def each_hash(sheet = nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false)
       coerce = resolve_coerce_integers(coerce_integers)
       unless block_given?
         return enum_for(
@@ -83,12 +91,13 @@ module Oxcel
           headers: headers,
           coerce_integers: coerce,
           symbolize_keys: symbolize_keys,
-          skip_empty: skip_empty
+          skip_empty: skip_empty,
+          expand_merged: expand_merged
         )
       end
 
       header_row = headers&.map { |h| symbolize_keys ? h.to_sym : h.to_s }
-      each_row(sheet, coerce_integers: coerce, skip_empty: skip_empty) do |row|
+      each_row(sheet, coerce_integers: coerce, skip_empty: skip_empty, expand_merged: expand_merged) do |row|
         if header_row.nil?
           header_row = row.map do |h|
             s = h.nil? ? "" : h.to_s

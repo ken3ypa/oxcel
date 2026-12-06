@@ -1,5 +1,6 @@
 mod error;
 mod format;
+mod gvl;
 mod reader;
 mod writer;
 
@@ -26,11 +27,11 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     reader_cls.define_method("dimensions", method!(NativeReader::dimensions, 1))?;
     reader_cls.define_method("merged_regions", method!(NativeReader::merged_regions, 1))?;
     reader_cls.define_method("formulas", method!(NativeReader::formulas, 1))?;
-    reader_cls.define_method("read_sheet", method!(NativeReader::read_sheet, 2))?;
-    reader_cls.define_method("each_row", method!(NativeReader::each_row, 3))?;
+    reader_cls.define_method("read_sheet", method!(NativeReader::read_sheet, 3))?;
+    reader_cls.define_method("each_row", method!(NativeReader::each_row, 4))?;
 
     let writer_cls = module.define_class("NativeWriter", ruby.class_object())?;
-    writer_cls.define_singleton_method("new", function!(NativeWriter::new, 2))?;
+    writer_cls.define_singleton_method("new", function!(NativeWriter::new, 3))?;
     writer_cls.define_method("closed?", method!(NativeWriter::is_closed, 0))?;
     writer_cls.define_method("add_format", method!(NativeWriter::add_format, 1))?;
     writer_cls.define_method("add_sheet", method!(NativeWriter::add_sheet, 2))?;
@@ -55,7 +56,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
         method!(NativeWriter::set_screen_gridlines, 2),
     )?;
     writer_cls.define_method("protect", method!(NativeWriter::protect, 2))?;
-    writer_cls.define_method("insert_note", method!(NativeWriter::insert_note, 4))?;
+    writer_cls.define_method("insert_note", method!(NativeWriter::insert_note, 7))?;
     writer_cls.define_method("add_dropdown", method!(NativeWriter::add_dropdown, 9))?;
     writer_cls.define_method("set_page_setup", method!(NativeWriter::set_page_setup, 2))?;
     writer_cls.define_method("save", method!(NativeWriter::save, 1))?;

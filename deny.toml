@@ -1,0 +1,31 @@
+# cargo-deny configuration
+# Run: cargo deny check
+
+[advisories]
+yanked = "warn"
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono is required by calamine 0.39's dates feature until upstream migrates" },
+]
+
+[licenses]
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

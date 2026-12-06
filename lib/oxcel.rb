@@ -72,58 +72,77 @@ module Oxcel
       open(path_or_io, format: format, &:sheet_names)
     end
 
-    def read(path_or_io, sheet: nil, format: nil, coerce_integers: nil)
-      open(path_or_io, format: format) { |r| r.read(sheet, coerce_integers: coerce_integers) }
-    end
-
-    def each_row(path_or_io, sheet: nil, format: nil, coerce_integers: nil, skip_empty: false, &block)
-      if block_given?
-        open(path_or_io, format: format) do |r|
-          r.each_row(sheet, coerce_integers: coerce_integers, skip_empty: skip_empty, &block)
-        end
-      else
-        Reader.new(path_or_io, format: format).each_row(
-          sheet,
-          coerce_integers: coerce_integers,
-          skip_empty: skip_empty
-        )
+    def read(path_or_io, sheet: nil, format: nil, coerce_integers: nil, expand_merged: false)
+      open(path_or_io, format: format) do |reader|
+        reader.read(sheet, coerce_integers: coerce_integers, expand_merged: expand_merged)
       end
     end
 
-    def each_hash(path_or_io, sheet: nil, format: nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, &block)
+    def each_row(path_or_io, sheet: nil, format: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, &block)
       if block_given?
-        open(path_or_io, format: format) do |r|
-          r.each_hash(
+        open(path_or_io, format: format) do |reader|
+          reader.each_row(
+            sheet,
+            coerce_integers: coerce_integers,
+            skip_empty: skip_empty,
+            expand_merged: expand_merged,
+            &block
+          )
+        end
+      else
+        Enumerator.new do |yielder|
+          open(path_or_io, format: format) do |reader|
+            reader.each_row(
+              sheet,
+              coerce_integers: coerce_integers,
+              skip_empty: skip_empty,
+              expand_merged: expand_merged
+            ) { |row| yielder << row }
+          end
+        end
+      end
+    end
+
+    def each_hash(path_or_io, sheet: nil, format: nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false, &block)
+      if block_given?
+        open(path_or_io, format: format) do |reader|
+          reader.each_hash(
             sheet,
             headers: headers,
             coerce_integers: coerce_integers,
             symbolize_keys: symbolize_keys,
             skip_empty: skip_empty,
+            expand_merged: expand_merged,
             &block
           )
         end
       else
-        Reader.new(path_or_io, format: format).each_hash(
-          sheet,
-          headers: headers,
-          coerce_integers: coerce_integers,
-          symbolize_keys: symbolize_keys,
-          skip_empty: skip_empty
-        )
+        Enumerator.new do |yielder|
+          open(path_or_io, format: format) do |reader|
+            reader.each_hash(
+              sheet,
+              headers: headers,
+              coerce_integers: coerce_integers,
+              symbolize_keys: symbolize_keys,
+              skip_empty: skip_empty,
+              expand_merged: expand_merged
+            ) { |row| yielder << row }
+          end
+        end
       end
     end
 
-    def write(path, constant_memory: nil)
-      wb = Workbook.new(constant_memory: constant_memory)
-      yield wb if block_given?
-      wb.save(path)
+    def write(path, constant_memory: nil, escape_formulas: nil)
+      workbook = Workbook.new(constant_memory: constant_memory, escape_formulas: escape_formulas)
+      yield workbook if block_given?
+      workbook.save(path)
       path
     end
 
-    def to_bytes(constant_memory: nil)
-      wb = Workbook.new(constant_memory: constant_memory)
-      yield wb if block_given?
-      wb.to_bytes
+    def to_bytes(constant_memory: nil, escape_formulas: nil)
+      workbook = Workbook.new(constant_memory: constant_memory, escape_formulas: escape_formulas)
+      yield workbook if block_given?
+      workbook.to_bytes
     end
 
     def formula(expression)

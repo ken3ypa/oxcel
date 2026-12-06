@@ -127,4 +127,31 @@ module Oxcel
       "#<#{self.class.name} id=#{@id}>"
     end
   end
+
+  # Represents an Excel formula/cell error value (e.g. "#DIV/0!", "#N/A", "#REF!")
+  # returned when reading spreadsheets so error cells are distinct from plain strings.
+  class CellError
+    attr_reader :code
+
+    def initialize(code)
+      @code = code.to_s
+    end
+
+    def to_s
+      @code
+    end
+
+    def ==(other)
+      other.is_a?(CellError) && @code == other.code
+    end
+    alias eql? ==
+
+    def hash
+      [CellError, @code].hash
+    end
+
+    def inspect
+      "#<#{self.class.name} #{@code.inspect}>"
+    end
+  end
 end
