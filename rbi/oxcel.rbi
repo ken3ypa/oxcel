@@ -891,7 +891,8 @@ module Oxcel
         formula_differences: T::Array[::Oxcel::CellDiff],
         merged_differences: T::Hash[::String, T::Hash[::Symbol, T::Array[[::Integer, ::Integer, ::Integer, ::Integer]]]],
         truncated: T::Boolean,
-        sheet_names_matched: T.nilable(T::Boolean)
+        sheet_names_matched: T.nilable(T::Boolean),
+        compared_sheets: T.nilable(T::Array[::String])
       ).void
     end
     def initialize(
@@ -901,7 +902,8 @@ module Oxcel
       formula_differences: T.unsafe(nil),
       merged_differences: T.unsafe(nil),
       truncated: T.unsafe(nil),
-      sheet_names_matched: T.unsafe(nil)
+      sheet_names_matched: T.unsafe(nil),
+      compared_sheets: T.unsafe(nil)
     ); end
 
     sig { returns(T::Array[::String]) }

@@ -41,8 +41,8 @@ end
 
 Supported `Oxcel::Compat::Roo` APIs:
 
-- `Oxcel::Compat::Roo::Excelx.new(path_or_io, extension: nil, coerce_integers: true, expand_merged: false)`
-- `Oxcel::Compat::Roo::Spreadsheet.open(path_or_io, extension: nil, expand_merged: false)`
+- `Oxcel::Compat::Roo::Excelx.new(path_or_io, extension: nil, password: nil, coerce_integers: true, expand_merged: false)`
+- `Oxcel::Compat::Roo::Spreadsheet.open(path_or_io, extension: nil, password: nil, coerce_integers: true, expand_merged: false)`
 - `sheets`, `default_sheet`, `default_sheet=`, `sheet(index_or_name)`, `close`
 - 1-indexed `first_row`, `last_row`, `first_column`, `last_column`, `row(row_number)`, `cell(row_number, col_or_letter)` (safe on empty sheets: returns `nil` / `[]` instead of raising)
 - O(1) streaming `each_row_streaming(offset: 0, max_rows: nil, pad_cells: false)` yielding `Cell` objects with `.value`, `.coordinate`, `.empty?`, and `.to_s`

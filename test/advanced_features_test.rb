@@ -976,6 +976,90 @@ class AdvancedFeaturesTest < Minitest::Test
     )
   end
 
+  def test_four_round_audit_regressions
+    fixture = File.expand_path("fixtures/encrypted_agile.xlsx", __dir__)
+    roo_open = Oxcel::Compat::Roo::Spreadsheet.open(fixture, password: "oxcel-test-pass")
+    assert_equal 125_000, roo_open.cell(2, "C")
+    roo_open.close
+
+    offset_bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Off") do |sheet|
+        sheet.write_cell(2, 1, "H1")
+        sheet.write_cell(2, 2, "H2")
+        sheet.write_cell(3, 1, "V1")
+      end
+    end
+    roo_pad = Oxcel::Compat::Roo::Excelx.new(StringIO.new(offset_bytes))
+    padded = roo_pad.sheet("Off").each_row_streaming(offset: 2, pad_cells: true).to_a
+    assert_equal [3, 3], padded.map(&:size)
+    roo_pad.close
+
+    schema = Class.new do
+      include Oxcel::Schema
+
+      column :flag, header: "Flag", type: :boolean, default: false
+      column :amt, header: "Amt", type: :decimal, min: BigDecimal("0.01")
+      column :raw, header: "Raw", type: :string, strip: false
+    end
+    ws_bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |sheet|
+        sheet.add_row(%w[Flag Amt Raw])
+        sheet.add_row(["", nil, "   "])
+        sheet.add_row(["true", "0.00", "ok"])
+      end
+    end
+    res = schema.import(StringIO.new(ws_bytes))
+    assert_equal 2, res.total_rows
+    assert_equal({ flag: false, amt: nil, raw: "   " }, res.rows[0])
+    assert_includes res.errors[0].message, "0.01"
+
+    cf_bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      st = wb.add_style(bold: true)
+      wb.add_sheet("CF") do |sheet|
+        sheet.add_row(["OK"])
+        sheet.add_conditional_format(0, 0, 0, 0, type: :cell, criteria: :equal_to, value: :OK, style: st)
+      end
+    end
+    assert_xlsx_sheet(cf_bytes, "CF")
+
+    d1 = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("A") { |s| s.add_row([1]) }
+      wb.add_sheet("B") { |s| s.add_row([2]) }
+    end
+    d2 = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("A") { |s| s.add_row([1]) }
+      wb.add_sheet("C") { |s| s.add_row([3]) }
+    end
+    diff = Oxcel.diff(StringIO.new(d1), StringIO.new(d2), sheets: ["A"])
+    assert diff.identical?
+    assert_equal "Identical (1 sheet(s))", diff.summary
+
+    Tempfile.create(["cli_oob", ".xlsx"]) do |tmp|
+      File.binwrite(tmp.path, cf_bytes)
+      out = StringIO.new
+      err = StringIO.new
+      assert_equal 2, Oxcel::CLI.run(["head", "-s", "99", tmp.path], stdout: out, stderr: err)
+      assert_includes err.string, "Error:"
+    end
+
+    shared_base = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Sh") do |sheet|
+        sheet.add_row(%w[Name Qty Price Total])
+        sheet.add_row(["{{items.name}}", "{{items.qty}}", "{{items.price}}", Oxcel.formula("=B2*C2")])
+      end
+    end
+    sh_xml = read_zip_entry(shared_base, "xl/worksheets/sheet1.xml")
+    patched_sh_xml = sh_xml.sub("<f>B2*C2</f>", '<f t="shared" ref="D2:D2" si="0">B2*C2</f><v/>')
+    shared_tmpl = replace_zip_entry(shared_base, "xl/worksheets/sheet1.xml", patched_sh_xml)
+    shared_out = Oxcel::Template.render_bytes(
+      shared_tmpl,
+      { items: [{ name: "A", qty: 2, price: 10 }, { name: "B", qty: 3, price: 20 }] }
+    )
+    out_sh_xml = read_zip_entry(shared_out, "xl/worksheets/sheet1.xml")
+    assert_includes out_sh_xml, "<f>B3*C3</f>"
+    refute_includes out_sh_xml, "<v/>"
+  end
+
   private
 
   def read_zip_entry(zip_bytes, target_name)

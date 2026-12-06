@@ -63,7 +63,8 @@ module Oxcel
       formula_differences: [],
       merged_differences: {},
       truncated: false,
-      sheet_names_matched: nil
+      sheet_names_matched: nil,
+      compared_sheets: nil
     )
       @left_sheets = left_sheets
       @right_sheets = right_sheets
@@ -72,6 +73,7 @@ module Oxcel
       @merged_differences = merged_differences
       @truncated = truncated
       @sheet_names_matched = sheet_names_matched.nil? ? (left_sheets == right_sheets) : sheet_names_matched
+      @compared_sheets = compared_sheets || left_sheets
     end
 
     def sheet_names_match?
@@ -91,7 +93,7 @@ module Oxcel
     end
 
     def summary
-      return "Identical (#{@left_sheets.size} sheet(s))" if identical?
+      return "Identical (#{@compared_sheets.size} sheet(s))" if identical?
 
       parts = []
       unless @sheet_names_matched
@@ -243,7 +245,8 @@ module Oxcel
           formula_differences: formula_differences,
           merged_differences: merged_differences,
           truncated: truncated,
-          sheet_names_matched: sheet_names_matched
+          sheet_names_matched: sheet_names_matched,
+          compared_sheets: common_sheets
         )
       ensure
         left_reader.close if left_owned && left_reader

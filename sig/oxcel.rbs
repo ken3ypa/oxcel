@@ -273,7 +273,8 @@ module Oxcel
       ?formula_differences: Array[CellDiff],
       ?merged_differences: Hash[String, Hash[Symbol, Array[[Integer, Integer, Integer, Integer]]]],
       ?truncated: bool,
-      ?sheet_names_matched: bool?
+      ?sheet_names_matched: bool?,
+      ?compared_sheets: Array[String]?
     ) -> void
     def sheet_names_match?: () -> bool
     def identical?: () -> bool

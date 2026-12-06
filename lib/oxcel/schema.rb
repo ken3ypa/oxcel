@@ -453,6 +453,7 @@ module Oxcel
 
           return header_line if header_line.nil?
 
+          preserve_whitespace = cols.any? { |col| !col.strip }
           line_num = 0
           reader.each_row(
             target_sheet,
@@ -463,7 +464,11 @@ module Oxcel
           ) do |raw_row|
             line_num += 1
             next if line_num <= header_line
-            next if raw_row.all? { |cell| cell.nil? || (cell.is_a?(String) && cell.strip.empty?) }
+            if preserve_whitespace
+              next if raw_row.all? { |cell| cell.nil? || cell == "" }
+            else
+              next if raw_row.all? { |cell| cell.nil? || (cell.is_a?(String) && cell.strip.empty?) }
+            end
 
             record, row_errors = parse_and_validate_row(raw_row, line_num, cols, col_map)
             yield record, row_errors, line_num, false
@@ -758,10 +763,10 @@ module Oxcel
           messages << "does not match expected format #{col.format.inspect}"
         end
         if col.min && val < col.min
-          messages << "must be >= #{col.min}"
+          messages << "must be >= #{format_bound(col.min)}"
         end
         if col.max && val > col.max
-          messages << "must be <= #{col.max}"
+          messages << "must be <= #{format_bound(col.max)}"
         end
         if col.validator.respond_to?(:call)
           custom = col.validator.arity == 1 ? col.validator.call(val) : col.validator.call(val, record)
@@ -772,6 +777,10 @@ module Oxcel
           end
         end
         messages
+      end
+
+      def format_bound(bound)
+        bound.is_a?(BigDecimal) ? bound.to_s("F") : bound.to_s
       end
 
       def to_hankaku(str)
