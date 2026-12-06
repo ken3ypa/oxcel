@@ -59,7 +59,10 @@ module Oxcel
         when Hash
           flatten_hash(value, key, scalars, tables)
         when Array
-          if value.all? { |item| item.is_a?(Hash) }
+          if value.empty?
+            tables[key] = []
+            scalars[key] = ""
+          elsif value.all? { |item| item.is_a?(Hash) }
             tables[key] = value.map { |row| flatten_row_hash(row) }
           else
             scalars[key] = value.join(", ")
