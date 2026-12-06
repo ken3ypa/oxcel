@@ -156,7 +156,7 @@ module Oxcel
 
   # Represents an Excel formula/cell error value (e.g. "#DIV/0!", "#N/A", "#REF!")
   # returned when reading spreadsheets so error cells are distinct from plain strings.
-  class CellError
+  class ErrorValue
     attr_reader :code
 
     def initialize(code)
@@ -168,12 +168,12 @@ module Oxcel
     end
 
     def ==(other)
-      other.is_a?(CellError) && @code == other.code
+      other.is_a?(ErrorValue) && @code == other.code
     end
     alias eql? ==
 
     def hash
-      [CellError, @code].hash
+      [ErrorValue, @code].hash
     end
 
     def inspect

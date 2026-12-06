@@ -138,7 +138,7 @@ class PolishTest < Minitest::Test
 
   def test_resource_columns_shorthand_after_write_and_save_alias
     base_cls = Class.new do
-      include Oxcel::Resource
+      include Oxcel::Exporter
 
       sheet_name "Items"
       columns :id, :name, :price

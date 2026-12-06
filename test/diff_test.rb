@@ -24,9 +24,11 @@ class DiffTest < Minitest::Test
     end
 
     res = Oxcel.diff(StringIO.new(bytes_a), StringIO.new(bytes_b))
+    assert_instance_of Oxcel::Diff::Result, res
     assert res.identical?
     refute res.different?
-    assert res.sheet_names_match?
+    assert res.sheets_match?
+    assert res.sheet_types_match?
     assert_empty res.differences
     assert_includes res.summary, "Identical"
   end
@@ -78,18 +80,19 @@ class DiffTest < Minitest::Test
 
     full = Oxcel.diff(StringIO.new(bytes_a), StringIO.new(bytes_b))
     assert full.different?
-    refute full.sheet_names_match?
+    refute full.sheets_match?
+    assert full.sheet_types_match?
     assert_empty full.differences
 
     filtered = Oxcel.diff(StringIO.new(bytes_a), StringIO.new(bytes_b), sheets: ["Common"])
     assert filtered.identical?
   end
 
-  def test_col_index_to_letters
-    assert_equal "A", Oxcel::Diff.col_index_to_letters(0)
-    assert_equal "Z", Oxcel::Diff.col_index_to_letters(25)
-    assert_equal "AA", Oxcel::Diff.col_index_to_letters(26)
-    assert_equal "AB", Oxcel::Diff.col_index_to_letters(27)
-    assert_equal "XFD", Oxcel::Diff.col_index_to_letters(16_383)
+  def test_col_to_letters
+    assert_equal "A", Oxcel::A1.col_to_letters(0)
+    assert_equal "Z", Oxcel::A1.col_to_letters(25)
+    assert_equal "AA", Oxcel::A1.col_to_letters(26)
+    assert_equal "AB", Oxcel::A1.col_to_letters(27)
+    assert_equal "XFD", Oxcel::A1.col_to_letters(16_383)
   end
 end

@@ -109,52 +109,8 @@ module Oxcel
       self
     end
 
-    def insert_image(row, col, path_or_bytes, bytes: nil, scale_width: nil, scale_height: nil, alt_text: nil, fit_to_cell: false)
-      if path_or_bytes.respond_to?(:closed?) && path_or_bytes.closed?
-        raise IOError, "closed stream"
-      end
-
-      is_pathname = path_or_bytes.respond_to?(:to_path) && !path_or_bytes.is_a?(String) && !path_or_bytes.respond_to?(:pos)
-      is_bytes = if !bytes.nil?
-                   !!bytes
-                 elsif is_pathname
-                   false
-                 elsif path_or_bytes.respond_to?(:read)
-                   true
-                 else
-                   image_bytes_string?(path_or_bytes)
-                 end
-      source = if is_bytes
-                 if path_or_bytes.respond_to?(:read)
-                   if path_or_bytes.respond_to?(:flush)
-                     path_or_bytes.flush
-                   end
-                   if path_or_bytes.respond_to?(:rewind) && path_or_bytes.respond_to?(:pos) && path_or_bytes.pos > 0
-                     begin
-                       path_or_bytes.rewind
-                     rescue Errno::ESPIPE, IOError
-                       nil
-                     end
-                   end
-                   data = path_or_bytes.read
-                   raise FileError, "failed to read image bytes from IO" unless data.is_a?(String)
-
-                   data.b
-                 elsif is_pathname
-                   begin
-                     File.binread(path_or_bytes.to_path.to_s)
-                   rescue SystemCallError => error
-                     raise FileError, "Failed to read image #{path_or_bytes}: #{error.message}"
-                   end
-                 else
-                   path_or_bytes.to_s.b
-                 end
-               elsif path_or_bytes.respond_to?(:to_path)
-                 path_or_bytes.flush if path_or_bytes.respond_to?(:flush)
-                 path_or_bytes.to_path.to_s
-               else
-                 path_or_bytes.to_s
-               end
+    def add_image(row, col, path_or_bytes, bytes: nil, scale_width: nil, scale_height: nil, alt_text: nil, fit_to_cell: false)
+      source, is_bytes = resolve_image_source(path_or_bytes, bytes: bytes)
 
       options = {}
       options["scale_width"] = coerce_strict_float(scale_width, "scale_width") unless scale_width.nil?
@@ -231,6 +187,11 @@ module Oxcel
 
     def gridlines(visible)
       @native.set_screen_gridlines(@index, !!visible)
+      self
+    end
+
+    def hidden(flag = true)
+      @native.set_sheet_hidden(@index, !!flag)
       self
     end
 
@@ -339,6 +300,46 @@ module Oxcel
       end
     rescue ArgumentError
       raise ArgumentError, "#{label} must be a number, got #{val.inspect}"
+    end
+
+    def resolve_image_source(path_or_bytes, bytes:)
+      Input.ensure_open_stream!(path_or_bytes)
+
+      is_pathname = path_or_bytes.respond_to?(:to_path) && !path_or_bytes.is_a?(String) && !path_or_bytes.respond_to?(:pos)
+      is_bytes = if !bytes.nil?
+                   !!bytes
+                 elsif is_pathname
+                   false
+                 elsif path_or_bytes.respond_to?(:read)
+                   true
+                 else
+                   image_bytes_string?(path_or_bytes)
+                 end
+
+      source = if is_bytes
+                 read_image_bytes(path_or_bytes, is_pathname: is_pathname)
+               elsif path_or_bytes.respond_to?(:to_path)
+                 path_or_bytes.flush if path_or_bytes.respond_to?(:flush)
+                 path_or_bytes.to_path.to_s
+               else
+                 path_or_bytes.to_s
+               end
+
+      [source, is_bytes]
+    end
+
+    def read_image_bytes(source, is_pathname:)
+      if source.respond_to?(:read)
+        Input.read_io_bytes(source, error_message: "failed to read image bytes from IO", rewind: true)
+      elsif is_pathname
+        begin
+          File.binread(source.to_path.to_s)
+        rescue SystemCallError => error
+          raise FileError, "Failed to read image #{source}: #{error.message}"
+        end
+      else
+        source.to_s.b
+      end
     end
 
     def image_bytes_string?(val)

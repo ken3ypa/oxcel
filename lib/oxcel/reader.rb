@@ -20,32 +20,13 @@ module Oxcel
     def initialize(path_or_io, format: nil, password: nil)
       raise TypeError, "Oxcel::Reader cannot be passed as a path or IO" if path_or_io.is_a?(Reader)
       raise TypeError, "password must be a String or nil" unless password.nil? || password.is_a?(String)
-      raise IOError, "closed stream" if path_or_io.respond_to?(:closed?) && path_or_io.closed?
 
       fmt = format&.to_s
-      pw = password
-      if path_or_io.respond_to?(:to_path) && !path_or_io.is_a?(String)
-        raw_path = path_or_io.to_path
-        p = raw_path&.to_s
-        if p && !p.empty? && (!path_or_io.respond_to?(:read) || File.exist?(p))
-          path_or_io.flush if path_or_io.respond_to?(:flush)
-          initialize_from_native(NativeReader.open(p, fmt, pw), p)
-        elsif path_or_io.respond_to?(:read)
-          data = path_or_io.read
-          raise FileError, "IO stream returned nil" unless data.is_a?(String)
-
-          initialize_from_native(NativeReader.open_bytes(data.b, fmt, pw), nil)
-        else
-          initialize_from_native(NativeReader.open(p.to_s, fmt, pw), p.to_s)
-        end
-      elsif path_or_io.respond_to?(:read)
-        data = path_or_io.read
-        raise FileError, "IO stream returned nil" unless data.is_a?(String)
-
-        initialize_from_native(NativeReader.open_bytes(data.b, fmt, pw), nil)
+      kind, payload = Input.resolve_source(path_or_io)
+      if kind == :bytes
+        initialize_from_native(NativeReader.open_bytes(payload, fmt, password), nil)
       else
-        p = path_or_io.to_s
-        initialize_from_native(NativeReader.open(p, fmt, pw), p)
+        initialize_from_native(NativeReader.open(payload, fmt, password), payload)
       end
     end
 

@@ -170,7 +170,7 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<(Format, bool), Error> {
                 let c: String = magnus::TryConvert::try_convert(v)?;
                 current.set_background_color(parse_color(ruby, &c)?)
             }
-            "num_format" | "format" => {
+            "num_format" => {
                 let nf: String = magnus::TryConvert::try_convert(v)?;
                 if nf.is_empty() {
                     current

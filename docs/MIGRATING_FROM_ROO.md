@@ -105,8 +105,8 @@ end
 3. **Dates, times, and timezones**:
    - Pure Excel dates (no fractional time component) return Ruby `Date`.
    - Excel datetimes return UTC `Time` (preserving millisecond precision when present). Because Excel does not store timezone offsets, interpret the wall-clock fields in your application's expected timezone if users upload local-time spreadsheets.
-4. **Formula error cells (`Oxcel::CellError`)**:
-   - Cells containing Excel formula errors (`#DIV/0!`, `#N/A`, `#REF!`, `#NAME?`, `#VALUE!`, `#NUM!`, `#NULL!`) return `Oxcel::CellError` instances (`cell.code` / `cell.to_s` => `"#DIV/0!"`), keeping them distinct from plain text cells containing `"#DIV/0!"`.
+4. **Formula error cells (`Oxcel::ErrorValue`)**:
+   - Cells containing Excel formula errors (`#DIV/0!`, `#N/A`, `#REF!`, `#NAME?`, `#VALUE!`, `#NUM!`, `#NULL!`) return `Oxcel::ErrorValue` instances (`cell.code` / `cell.to_s` => `"#DIV/0!"`), keeping them distinct from plain text cells containing `"#DIV/0!"`.
 5. **Streaming row lengths**:
    - `Oxcel.each_row` yields cells up to the last populated cell in each row without padding trailing `nil`s (protecting against sheets whose `<dimension>` tag spans `XFD`). If you need fixed-width rows, either index `row[col_index]` (which returns `nil` when past the end), use `Oxcel.each_hash`, or pass `pad_cells: true` to `Oxcel::Compat::Roo#each_row_streaming`.
 6. **Uploaded files without extensions**:
@@ -114,4 +114,4 @@ end
 7. **Error handling**:
    - Replace `rescue Zip::Error, Roo::Error` with `rescue Oxcel::FileError, Oxcel::Error` (all Oxcel runtime/format errors inherit from `Oxcel::Error < StandardError`).
 8. **Sorbet / Tapioca (`# typed: strict`)**:
-   - `oxcel` bundles `rbi/oxcel.rbi`. Run `bin/tapioca gem oxcel` and Sorbet gets strict signatures for `Oxcel`, `Oxcel::Reader`, `Oxcel::CellError`, and `Oxcel::Compat::Roo`.
+   - `oxcel` bundles `rbi/oxcel.rbi`. Run `bin/tapioca gem oxcel` and Sorbet gets strict signatures for `Oxcel`, `Oxcel::Reader`, `Oxcel::ErrorValue`, and `Oxcel::Compat::Roo`.

@@ -31,18 +31,11 @@ module Oxcel
     def add_style(**options)
       raise ClosedWorkbookError, "workbook already saved" if closed?
 
-      if options.key?(:format) && options.key?(:num_format) &&
-         !options[:format].nil? && !options[:num_format].nil? &&
-         options[:format].to_s != options[:num_format].to_s
-        raise ArgumentError, "cannot specify conflicting :format and :num_format options"
-      end
-
       normalized = {}
       options.each do |k, v|
         next if v.nil?
 
         key = k.to_s
-        key = "num_format" if key == "format"
         if %w[bold italic strikethrough text_wrap shrink].include?(key)
           next unless v
 
@@ -64,9 +57,21 @@ module Oxcel
       @styles[normalized] ||= Style.new(@native.add_format(normalized), self)
     end
 
-    def add_sheet(name = nil, constant_memory: @constant_memory)
+    def with_escape_formulas(enabled)
+      return yield if enabled.nil?
+
+      previous = @native.set_escape_formulas(!!enabled)
+      begin
+        yield
+      ensure
+        @native.set_escape_formulas(previous)
+      end
+    end
+
+    def add_sheet(name = nil, constant_memory: @constant_memory, hidden: false)
       sheet_name = name.nil? ? next_default_sheet_name : name.to_s.dup.freeze
       idx = @native.add_sheet(sheet_name, !!constant_memory)
+      @native.set_sheet_hidden(idx, true) if hidden
       @sheet_names << sheet_name
       sheet = Sheet.new(@native, idx, sheet_name, self)
       yield sheet if block_given?
@@ -74,8 +79,7 @@ module Oxcel
     end
 
     def save(path)
-      target = path.respond_to?(:to_path) ? path.to_path.to_s : path.to_s
-      @native.save(target)
+      @native.save(Input.coerce_path(path))
     end
 
     def to_bytes

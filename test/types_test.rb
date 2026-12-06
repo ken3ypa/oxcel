@@ -23,17 +23,17 @@ class TypesTest < Minitest::Test
     Oxcel::Hyperlink,
     Oxcel::Cell,
     Oxcel::Style,
-    Oxcel::CellError,
+    Oxcel::ErrorValue,
     Oxcel::RichText,
     Oxcel::Reader,
     Oxcel::Sheet,
     Oxcel::Workbook,
-    Oxcel::Resource,
-    Oxcel::Resource::Config,
-    Oxcel::Resource::ClassMethods,
-    Oxcel::ImportError,
-    Oxcel::ImportResult,
+    Oxcel::Exporter,
+    Oxcel::Exporter::Config,
+    Oxcel::Exporter::ClassMethods,
     Oxcel::Schema,
+    Oxcel::Schema::Issue,
+    Oxcel::Schema::Result,
     Oxcel::Schema::Config,
     Oxcel::Schema::ClassMethods,
     Oxcel::Template,
@@ -42,15 +42,14 @@ class TypesTest < Minitest::Test
     Oxcel::Testing::MinitestAssertions,
     Oxcel::Testing::SheetMatcher,
     Oxcel::Testing::RSpecMatchers,
-    Oxcel::CellDiff,
-    Oxcel::DiffResult,
     Oxcel::Diff,
+    Oxcel::Diff::CellDiff,
+    Oxcel::Diff::Result,
     Oxcel::Rails,
     Oxcel::Compat::Roo::Cell,
     Oxcel::Compat::Roo::Sheet,
     Oxcel::Compat::Roo::Excelx,
     Oxcel::Compat::Roo::Spreadsheet,
-    Oxcel::Compat::Caxlsx::A1Ref,
     Oxcel::Compat::Caxlsx::Styles,
     Oxcel::Compat::Caxlsx::Pane,
     Oxcel::Compat::Caxlsx::SheetView,
@@ -68,7 +67,7 @@ class TypesTest < Minitest::Test
 
     content = File.read(RBI_PATH)
     assert_includes content, "# typed: true"
-    assert_includes content, "mixes_in_class_methods(::Oxcel::Resource::ClassMethods)"
+    assert_includes content, "mixes_in_class_methods(::Oxcel::Exporter::ClassMethods)"
   end
 
   def test_rbi_matches_all_public_methods_and_keyword_args_per_scope

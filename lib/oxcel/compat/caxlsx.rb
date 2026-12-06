@@ -7,42 +7,7 @@ module Oxcel
   module Compat
     # Drop-in migration adapter for the `caxlsx` (`Axlsx::Package`) gem backed by Oxcel's
     # constant-memory Rust writer (`rust_xlsxwriter`).
-    #
-    #   require "oxcel/compat/caxlsx"
-    #
-    #   package = Oxcel::Compat::Caxlsx::Package.new
-    #   package.use_shared_strings = true
-    #   package.workbook.add_worksheet(name: "Sheet1") do |sheet|
-    #     sheet.add_row(["ID", "Name"], types: %i[string string])
-    #     sheet.add_row(["1", "Alice"], types: %i[string string])
-    #   end
-    #   package.serialize("out.xlsx")
-    #   bytes = package.to_stream.read
     module Caxlsx
-      # Utility for parsing A1 cell references ("A1", "B2:D5") and normalizing ARGB colors.
-      module A1Ref
-        module_function
-
-        def parse_cell(ref)
-          Oxcel::A1.parse_cell(ref)
-        end
-
-        def parse_range(range_str)
-          r1, c1, r2, c2 = Oxcel::A1.parse_range(range_str)
-          [r1 <= r2 ? r1 : r2, c1 <= c2 ? c1 : c2, r1 <= r2 ? r2 : r1, c1 <= c2 ? c2 : c1]
-        end
-
-        def normalize_color(hex)
-          return nil if hex.nil?
-
-          raw = hex.to_s.strip.delete_prefix("#")
-          return nil if raw.empty?
-
-          raw = raw[2, 6] if raw.length == 8 && raw.match?(/\A[0-9a-fA-F]{8}\z/)
-          "##{raw}"
-        end
-      end
-
       # Translates caxlsx `wb.styles.add_style(...)` options into `Oxcel::Style`.
       class Styles
         BUILTIN_NUM_FMTS = {
@@ -86,6 +51,22 @@ module Oxcel
 
         private
 
+        def normalize_color(hex)
+          return nil if hex.nil?
+
+          raw = hex.to_s.strip.delete_prefix("#")
+          return nil if raw.empty?
+
+          raw = raw[2, 6] if raw.length == 8 && raw.match?(/\A[0-9a-fA-F]{8}\z/)
+          "##{raw}"
+        end
+
+        def normalize_style_symbol(value)
+          return nil if value.nil?
+
+          value.to_s.gsub(/([a-z])([A-Z])/, '\1_\2').downcase.to_sym
+        end
+
         def translate_style(opts)
           out = {}
           opts.each do |k, v|
@@ -98,7 +79,7 @@ module Oxcel
               out[:underline] = case v
                                 when true then :single
                                 when false, nil then false
-                                else normalize_border_style(v)
+                                else normalize_style_symbol(v)
                                 end
             when :strike, :strikethrough
               out[:strikethrough] = !!v
@@ -107,9 +88,9 @@ module Oxcel
             when :font_name
               out[:font_name] = v
             when :fg_color, :font_color
-              out[:font_color] = A1Ref.normalize_color(v)
+              out[:font_color] = normalize_color(v)
             when :bg_color
-              out[:bg_color] = A1Ref.normalize_color(v)
+              out[:bg_color] = normalize_color(v)
             when :format_code, :num_format, :format
               out[:num_format] = v
             when :num_fmt
@@ -125,9 +106,9 @@ module Oxcel
             when :border
               translate_border(v, out)
             when :border_top, :border_bottom, :border_left, :border_right
-              out[k] = normalize_border_style(v)
+              out[k] = normalize_style_symbol(v)
             when :border_color
-              out[:border_color] = A1Ref.normalize_color(v)
+              out[:border_color] = normalize_color(v)
             when :align, :valign, :text_wrap, :shrink, :indent, :rotation
               out[k] = v
             else
@@ -139,10 +120,10 @@ module Oxcel
 
         def translate_alignment(align_hash, out)
           if align_hash.key?(:horizontal)
-            h = align_hash[:horizontal]
-            out[:align] = case h.to_s
+            horiz = align_hash[:horizontal]
+            out[:align] = case horiz.to_s
                           when "centerContinuous", "center_continuous" then :center_across
-                          else h
+                          else horiz
                           end
           end
           out[:valign] = align_hash[:vertical] if align_hash.key?(:vertical)
@@ -161,19 +142,13 @@ module Oxcel
           out[:shrink] = !!align_hash[:shrink_to_fit] if align_hash.key?(:shrink_to_fit)
         end
 
-        def normalize_border_style(style)
-          return nil if style.nil?
-
-          style.to_s.gsub(/([a-z])([A-Z])/, '\1_\2').downcase.to_sym
-        end
-
         def translate_border(border_opt, out)
           return if border_opt.nil? || border_opt == false
 
           if border_opt.is_a?(Array)
             border_opt.each { |item| translate_border(item, out) }
           elsif border_opt.is_a?(Hash)
-            style = normalize_border_style(border_opt[:style] || :thin)
+            style = normalize_style_symbol(border_opt[:style] || :thin)
             edges = border_opt[:edges]
             if edges.nil?
               out[:border] = style
@@ -187,9 +162,9 @@ module Oxcel
                 end
               end
             end
-            out[:border_color] = A1Ref.normalize_color(border_opt[:color]) if border_opt[:color]
+            out[:border_color] = normalize_color(border_opt[:color]) if border_opt[:color]
           else
-            out[:border] = normalize_border_style(border_opt)
+            out[:border] = normalize_style_symbol(border_opt)
           end
         end
       end
@@ -216,9 +191,7 @@ module Oxcel
           @pane
         end
 
-        private
-
-        def apply_pane
+        def apply_pane!
           return if @pane.nil?
           return if @pane.state == :split
 
@@ -277,21 +250,14 @@ module Oxcel
         end
 
         def merge_cells(range_str, text = nil, style: nil)
-          r1, c1, r2, c2 = A1Ref.parse_range(range_str)
+          r1, c1, r2, c2 = Oxcel::A1.parse_range(range_str)
           if r1 == r2 && c1 == c2
-            if !text.nil?
-              @oxcel_sheet.write_cell(r1, c1, text.to_s, style: style)
-              @written_cells[[r1, c1]] = [text.to_s, style] if @written_cells
-            elsif !style.nil?
-              cached = @written_cells ? @written_cells[[r1, c1]] : (@last_row_idx == r1 ? @last_row_cells&.[](c1) : nil)
-              val = cached ? cached[0] : ""
-              @oxcel_sheet.write_cell(r1, c1, val, style: style)
-              @written_cells[[r1, c1]] = [val, style] if @written_cells
-            end
+            write_single_merged_cell(r1, c1, text, style)
             return self
           end
+
           if text.nil?
-            cached = @written_cells ? @written_cells[[r1, c1]] : (@last_row_idx == r1 ? @last_row_cells&.[](c1) : nil)
+            cached = lookup_cached_cell(r1, c1)
             cached_val = cached ? cached[0] : nil
             resolved_style = style.nil? ? cached&.dig(1) : style
             if (!@constant_memory || (r1 == r2 && @last_row_idx == r1)) && !cached_val.nil? && !cached_val.is_a?(String)
@@ -305,13 +271,14 @@ module Oxcel
             resolved_text = text.to_s
             resolved_style = style
           end
+
           @oxcel_sheet.merge_range(r1, c1, r2, c2, resolved_text, style: resolved_style)
           @written_cells[[r1, c1]] = [resolved_text, resolved_style] if @written_cells
           self
         end
 
         def auto_filter=(range_str)
-          r1, c1, r2, c2 = A1Ref.parse_range(range_str)
+          r1, c1, r2, c2 = Oxcel::A1.parse_range(range_str)
           @oxcel_sheet.autofilter(r1, c1, r2, c2)
           range_str
         end
@@ -321,7 +288,7 @@ module Oxcel
         end
 
         def add_comment(ref:, text:, author: nil, width: nil, height: nil)
-          row_idx, col_idx = A1Ref.parse_cell(ref)
+          row_idx, col_idx = Oxcel::A1.parse_cell(ref)
           @oxcel_sheet.add_note(
             row_idx,
             col_idx,
@@ -334,7 +301,7 @@ module Oxcel
         end
 
         def add_data_validation(range_str, opts = {})
-          r1, c1, r2, c2 = A1Ref.parse_range(range_str)
+          r1, c1, r2, c2 = Oxcel::A1.parse_range(range_str)
           validation_type = opts[:type] || opts["type"]
           formula1 = opts[:formula1] || opts["formula1"]
           if validation_type.to_s == "list" && formula1
@@ -351,14 +318,31 @@ module Oxcel
           self
         end
 
-        def _oxcel_apply_autowidth
-          @oxcel_sheet.autofit(cjk: true) unless @has_manual_widths
+        def finalize!(autowidth: false)
+          @sheet_view&.apply_pane!
+          @oxcel_sheet.autofit(cjk: true) if autowidth && !@has_manual_widths
         end
 
         private
 
-        def _oxcel_apply_pane
-          @sheet_view&.send(:apply_pane)
+        def lookup_cached_cell(row, col)
+          if @written_cells
+            @written_cells[[row, col]]
+          elsif @last_row_idx == row
+            @last_row_cells&.[](col)
+          end
+        end
+
+        def write_single_merged_cell(row, col, text, style)
+          if !text.nil?
+            @oxcel_sheet.write_cell(row, col, text.to_s, style: style)
+            @written_cells[[row, col]] = [text.to_s, style] if @written_cells
+          elsif !style.nil?
+            cached = lookup_cached_cell(row, col)
+            val = cached ? cached[0] : ""
+            @oxcel_sheet.write_cell(row, col, val, style: style)
+            @written_cells[[row, col]] = [val, style] if @written_cells
+          end
         end
 
         def unwrap_cell_entry(val, fallback_style)
@@ -375,17 +359,17 @@ module Oxcel
 
         def coerce_values(values, types)
           values.each_with_index.map do |val, idx|
-            t = types.is_a?(Array) ? types[idx] : types
-            next val if t.nil? || val.nil?
+            type = types.is_a?(Array) ? types[idx] : types
+            next val if type.nil? || val.nil?
 
             if val.is_a?(Oxcel::Cell)
               inner, cell_style = unwrap_cell_entry(val, nil)
               next val if inner.nil?
 
-              coerced_inner = coerce_single_value(inner, t)
+              coerced_inner = coerce_single_value(inner, type)
               Oxcel::Cell.new(coerced_inner, style: cell_style)
             else
-              coerce_single_value(val, t)
+              coerce_single_value(val, type)
             end
           end
         end
@@ -475,8 +459,7 @@ module Oxcel
 
         def serialize(path)
           prepare_worksheets_for_save
-          target = path.respond_to?(:to_path) ? path.to_path.to_s : path.to_s
-          @oxcel_workbook.save(target)
+          @oxcel_workbook.save(Input.coerce_path(path))
           true
         end
 
@@ -489,8 +472,7 @@ module Oxcel
 
         def prepare_worksheets_for_save
           @workbook.worksheets.each do |ws|
-            ws.send(:_oxcel_apply_pane)
-            ws._oxcel_apply_autowidth if @use_autowidth
+            ws.finalize!(autowidth: @use_autowidth)
           end
         end
       end

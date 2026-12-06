@@ -1,6 +1,6 @@
 ---
 name: oxcel
-description: Use, configure, and migrate Ruby/Rails apps to oxcel (unified Rust-backed Excel reader and writer using calamine and rust_xlsxwriter). Covers `Oxcel::Resource` declarative exports, O(1) streaming reads (`each_row` / `each_hash`), formula-injection escaping, merged-cell expansion, report formatting, Rails `render xlsx:`, migrating from caxlsx / roo with `Oxcel::Compat` + `Oxcel.diff`, and Sorbet/Tapioca (`rbi/`) + RBS (`sig/`) type integration.
+description: Use, configure, and migrate Ruby/Rails apps to oxcel (unified Rust-backed Excel reader and writer using calamine and rust_xlsxwriter). Covers `Oxcel::Exporter` declarative exports, O(1) streaming reads (`each_row` / `each_hash`), formula-injection escaping, merged-cell expansion, report formatting, Rails `render xlsx:`, migrating from caxlsx / roo with `Oxcel::Compat` + `Oxcel.diff`, and Sorbet/Tapioca (`rbi/`) + RBS (`sig/`) type integration.
 ---
 
 # oxcel
@@ -11,8 +11,8 @@ Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and
 
 | Task | Preferred API | Why |
 |---|---|---|
-| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative DSL, pre-compiled extractors, optional `fast_pluck true` zero-AR-instantiation path, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS), `escape_formulas true` |
-| Generate upload templates & validate user Excel uploads | `Oxcel::Schema` | Single bidirectional schema for template generation (dropdowns, notes, styles) and O(1) streaming import with A1 error coordinates (`Oxcel::ImportError`) |
+| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Exporter` | Declarative DSL, pre-compiled extractors, optional `fast_pluck true` zero-AR-instantiation path, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS), `escape_formulas true` |
+| Generate upload templates & validate user Excel uploads | `Oxcel::Schema` | Single bidirectional schema for template generation (dropdowns, notes, styles) and O(1) streaming import with A1 error coordinates (`Oxcel::Schema::Issue`) |
 | Fill an existing styled `.xlsx` template | `Oxcel::Template` | Rust-backed GVL-free placeholder replacement (`{{key}}`, repeating `{{items.col}}` rows) preserving logos, styles, borders, and auto-shifting merged regions, autofilters, conditional formats, data validations, and `_xlnm.Print_Area` |
 | Read password-protected `.xlsx` / `.xlsb` | `password:` option | Native RustCrypto MS-OFFCRYPTO decryption (Agile & Standard) without external tools; in CLI use `--password-env VAR` |
 | Custom multi-sheet report (images, charts, tables, conditional formats, rich text) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell`, `Oxcel.rich_text`, CJK-aware `autofit(cjk: true)` |
@@ -27,11 +27,11 @@ Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and
 
 ## Core Usage Patterns
 
-### 1. Declarative Export (`Oxcel::Resource`)
+### 1. Declarative Export (`Oxcel::Exporter`)
 
 ```ruby
 class OrderExporter
-  include Oxcel::Resource
+  include Oxcel::Exporter
 
   sheet_name "Orders"
   constant_memory true
@@ -91,7 +91,7 @@ preview_rows = Oxcel.each_row("huge.xlsx", coerce_integers: true).first(10)
 
 # Hash streaming with symbolized keys and merged-cell value expansion
 Oxcel.each_hash("orders.xlsx", coerce_integers: true, symbolize_keys: true, expand_merged: true) do |row|
-  # Values are String, Integer, Float, Date, Time (UTC), Boolean, Oxcel::CellError, or nil
+  # Values are String, Integer, Float, Date, Time (UTC), Boolean, Oxcel::ErrorValue, or nil
 end
 
 # Extensionless Tempfile / UploadedFile / ActiveStorage blob bytes
@@ -165,13 +165,13 @@ end
    result = Oxcel.diff("before.xlsx", "after.xlsx", tolerance: 1e-9, check_formulas: true, check_merged: true)
    raise result.to_s if result.different?
    ```
-3. Refactor hot paths to native `Oxcel::Resource` / `Oxcel.each_row`.
+3. Refactor hot paths to native `Oxcel::Exporter` / `Oxcel.each_row`.
 
 See [docs/MIGRATING_FROM_CAXLSX.md](../../docs/MIGRATING_FROM_CAXLSX.md) and [docs/MIGRATING_FROM_ROO.md](../../docs/MIGRATING_FROM_ROO.md) for full API tables.
 
 ## Type Checking (Sorbet / Tapioca & RBS)
 
-- **Sorbet / Tapioca**: `oxcel` bundles `rbi/oxcel.rbi`. Running `bin/tapioca gem oxcel` imports full strict signatures automatically (including `mixes_in_class_methods` for `Oxcel::Resource` subclasses, `Oxcel::CellError`, `Oxcel.diff`, and `Oxcel::Compat::*`). No `sorbet-runtime` dependency is added.
+- **Sorbet / Tapioca**: `oxcel` bundles `rbi/oxcel.rbi`. Running `bin/tapioca gem oxcel` imports full strict signatures automatically (including `mixes_in_class_methods` for `Oxcel::Exporter` subclasses, `Oxcel::ErrorValue`, `Oxcel.diff`, and `Oxcel::Compat::*`). No `sorbet-runtime` dependency is added.
 - **RBS / Steep / Ruby LSP**: `oxcel` bundles `sig/oxcel.rbs` covering the full public API.
 
 ## Common Pitfalls & Rules
@@ -180,7 +180,7 @@ See [docs/MIGRATING_FROM_CAXLSX.md](../../docs/MIGRATING_FROM_CAXLSX.md) and [do
 2. **Formula injection**: Enable `escape_formulas: true` whenever exporting user-supplied text to Excel.
 3. **0-indexed native coordinates**: All native `Oxcel::Sheet` & `Oxcel::Reader` coordinates (`row`, `col`, `merge_range`, `autofilter`, `formulas`, `merged_regions`) are **0-indexed**. Only `Oxcel::Compat::Roo` uses 1-indexed rows/columns.
 4. **Always pass `coerce_integers: true` when reading IDs/counts**: Excel stores numbers as floats; `coerce_integers: true` converts exact whole numbers (`42.0`) to Ruby `Integer` (`42`).
-5. **Timezones & error cells**: Excel has no timezone offset; datetimes read back as UTC `Time`. Formula errors read back as `Oxcel::CellError` (`#DIV/0!`, `#N/A`, etc.), distinct from `String`.
+5. **Timezones & error cells**: Excel has no timezone offset; datetimes read back as UTC `Time`. Formula errors read back as `Oxcel::ErrorValue` (`#DIV/0!`, `#N/A`, etc.), distinct from `String`.
 6. **Hex colors**: Native `add_style` / `tab_color` requires `"#RRGGBB"` or `"#RGB"` (leading `#`).
 7. **Cross-workbook styles**: An `Oxcel::Style` belongs to the `Oxcel::Workbook` that created it; reusing it on another workbook raises `ArgumentError`.
 8. **Errors**: Rescue `Oxcel::FileError` (corrupt/unreadable/unwritable file), `Oxcel::ClosedWorkbookError` (mutating after `save`/`to_bytes`), or base `Oxcel::Error < StandardError`.

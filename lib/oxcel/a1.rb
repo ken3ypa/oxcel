@@ -10,10 +10,15 @@ module Oxcel
   #   Oxcel::A1.parse_cell("B3")        # => [2, 1]
   #   Oxcel::A1.parse_range("A1:D10")   # => [0, 0, 9, 3]
   module A1
+    MAX_ROWS = 1_048_576
+    MAX_COLUMNS = 16_384
+    MAX_ROW_INDEX = MAX_ROWS - 1
+    MAX_COLUMN_INDEX = MAX_COLUMNS - 1
+
     module_function
 
     def col_to_letters(index)
-      raise ArgumentError, "column index must be an Integer in 0..16383" unless index.is_a?(Integer) && index >= 0 && index < 16_384
+      raise ArgumentError, "column index must be an Integer in 0..#{MAX_COLUMN_INDEX}" unless index.is_a?(Integer) && index >= 0 && index < MAX_COLUMNS
 
       letters = +""
       n = index + 1
@@ -31,13 +36,13 @@ module Oxcel
       idx = 0
       s.each_byte { |b| idx = idx * 26 + (b - 64) }
       col = idx - 1
-      raise ArgumentError, "column letter out of Excel bounds: #{letters.inspect}" if col >= 16_384
+      raise ArgumentError, "column letter out of Excel bounds: #{letters.inspect}" if col >= MAX_COLUMNS
 
       col
     end
 
     def format_cell(row, col)
-      raise ArgumentError, "row must be an Integer in 0..1048575" unless row.is_a?(Integer) && row >= 0 && row < 1_048_576
+      raise ArgumentError, "row must be an Integer in 0..#{MAX_ROW_INDEX}" unless row.is_a?(Integer) && row >= 0 && row < MAX_ROWS
 
       "#{col_to_letters(col)}#{row + 1}"
     end
@@ -49,7 +54,7 @@ module Oxcel
 
       row = m[2].to_i - 1
       col = letters_to_col(m[1])
-      if row < 0 || row >= 1_048_576 || col >= 16_384
+      if row < 0 || row >= MAX_ROWS || col >= MAX_COLUMNS
         raise ArgumentError, "A1 cell reference out of Excel bounds: #{ref.inspect}"
       end
 

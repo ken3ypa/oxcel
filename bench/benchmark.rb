@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Reproducible, isolated-subprocess benchmark comparing Speed, Peak RSS (OS maxrss),
-# and Ruby Object Allocations across Oxcel, Oxcel::Resource, Caxlsx, and Roo.
+# and Ruby Object Allocations across Oxcel, Oxcel::Exporter, Caxlsx, and Roo.
 #
 # Usage:
 #   ROWS=100000 bundle exec ruby -Ilib bench/benchmark.rb
@@ -52,7 +52,7 @@ if ENV["OXCEL_BENCH_CASE"]
   when "oxcel_resource_write"
     RowItem = Struct.new(:id, :name, :email, :amount, :active, :note)
     class BenchExporter
-      include Oxcel::Resource
+      include Oxcel::Exporter
       sheet_name "Data"
       constant_memory true
       header_style bold: true
@@ -119,7 +119,7 @@ begin
 
   printf "Oxcel.write (constant_memory): %.3fs | Peak RSS: %6.1f MB | Allocs: %10d\n",
          w_oxcel[:elapsed], w_oxcel[:peak_rss_mb], w_oxcel[:allocs]
-  printf "Oxcel::Resource (declarative): %.3fs | Peak RSS: %6.1f MB | Allocs: %10d\n",
+  printf "Oxcel::Exporter (declarative): %.3fs | Peak RSS: %6.1f MB | Allocs: %10d\n",
          w_res[:elapsed], w_res[:peak_rss_mb], w_res[:allocs]
   printf "Caxlsx (pure Ruby):            %.3fs | Peak RSS: %6.1f MB | Allocs: %10d\n",
          w_caxlsx[:elapsed], w_caxlsx[:peak_rss_mb], w_caxlsx[:allocs]

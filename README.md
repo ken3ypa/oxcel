@@ -32,7 +32,7 @@ Early `v0.2` release. The public API may change before `1.0`.
 
 | Task | API | Details |
 |---|---|---|
-| Export large datasets | `Oxcel::Resource` | Declarative DSL, `constant_memory: true` (~30 MB RSS at 100k rows), ActiveRecord `fast_pluck true`, `escape_formulas: true`, Rails `render xlsx:` |
+| Export large datasets | `Oxcel::Exporter` | Declarative DSL, `constant_memory: true` (~30 MB RSS at 100k rows), ActiveRecord `fast_pluck true`, `escape_formulas: true`, Rails `render xlsx:` |
 | Upload templates and validation | `Oxcel::Schema` | Generates formatted `.xlsx` templates (dropdowns with automatic hidden-sheet spill past 255 bytes, header notes) and stream-validates uploads with A1 error coordinates (`C14`) |
 | Fill designer `.xlsx` templates | `Oxcel::Template` | Replaces `{{key}}` / `{{nested.key}}` and expands repeating `{{items.col}}` rows while shifting per-row formulas, `mergeCells`, `autoFilter`, `conditionalFormatting`, `dataValidations`, and `_xlnm.Print_Area` |
 | Stream-read spreadsheets | `Oxcel.each_row`, `each_hash`, `open` | Reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` with O(1) streaming for `.xlsx`/`.xlsb`, O(1) `dimensions`, and sweep-line `expand_merged: true` |
@@ -71,11 +71,11 @@ gem "oxcel", github: "ken3ypa/oxcel"
 
 ## Exporting spreadsheets
 
-Use `Oxcel::Resource` for declarative, streaming exports. Setting `fast_pluck true` streams plain ActiveRecord columns via `in_batches` and `pluck` without instantiating model objects:
+Use `Oxcel::Exporter` for declarative, streaming exports. Setting `fast_pluck true` streams plain ActiveRecord columns via `in_batches` and `pluck` without instantiating model objects:
 
 ```ruby
 class OrderExporter
-  include Oxcel::Resource
+  include Oxcel::Exporter
 
   sheet_name "Orders"
   constant_memory true
@@ -136,9 +136,9 @@ class OrderImportSchema
   header_row :auto
   expand_merged true
 
-  column :order_code, header: "Order Code", aliases: ["注文番号"], required: true, format: /\AORD-\d+\z/, width: 18
+  column :order_code, header: "Order Code", aliases: ["注文番号"], required: true, pattern: /\AORD-\d+\z/, width: 18
   column :status, header: "Status", required: true, in: %w[Open Paid Hold], width: 14
-  column :amount, header: "Amount", type: :integer, required: true, min: 0, strip_commas: true, normalize_zenkaku: true, num_format: "#,##0", width: 14
+  column :amount, header: "Amount", type: :integer, required: true, min: 0, strip_commas: true, strip_currency: true, normalize_zenkaku: true, num_format: "#,##0", width: 14
   column :ordered_on, header: "Order Date", type: :date, num_format: "yyyy/mm/dd", width: 14
 end
 
@@ -154,7 +154,7 @@ if result.valid?
   Order.insert_all(result.rows)
 else
   result.errors.each do |error|
-    puts "#{error.cell} (#{error.column}): #{error.message}"
+    puts "#{error.cell_ref} (#{error.column}): #{error.message}"
   end
 end
 ```
@@ -211,7 +211,7 @@ end
 Notes on reader behavior:
 
 - Pure Excel dates return `Date`. Datetimes return UTC `Time` with millisecond precision because Excel stores wall-clock timestamps without a timezone offset.
-- Excel formula error cells (`#DIV/0!`, `#N/A`, `#REF!`, etc.) return `Oxcel::CellError` so they remain distinct from strings.
+- Excel formula error cells (`#DIV/0!`, `#N/A`, `#REF!`, etc.) return `Oxcel::ErrorValue` so they remain distinct from strings.
 - `Reader#dimensions` reads the sheet header in O(1) for `.xlsx` and `.xlsb`, falling back to a range scan only when the header is missing or ambiguous, or for `.xls` and `.ods`.
 - Opening a password-protected workbook without `password:` raises `Oxcel::FileError`. Passing `password:` on an unencrypted file opens it normally.
 
@@ -246,7 +246,7 @@ Oxcel.write("dashboard.xlsx", constant_memory: false, escape_formulas: true) do 
     )
     sheet.add_note(2, 1, "Negative margin", author: "Finance", width: 200, height: 90)
     sheet.add_dropdown(1, 2, 20, 2, %w[OK NG Hold])
-    sheet.insert_image(5, 0, "assets/logo.png", scale_width: 0.5, scale_height: 0.5)
+    sheet.add_image(5, 0, "assets/logo.png", scale_width: 0.5, scale_height: 0.5)
     sheet.autofit(cjk: true, min_width: 10, max_width: 45)
   end
 end
@@ -322,7 +322,7 @@ expect(bytes).to have_sheet("Orders").with_rows([%w[ID Name], [1, "Alice"]])
 | Library | Wall time | Peak RSS | Allocations | vs caxlsx |
 |---|---:|---:|---:|---|
 | Oxcel.write (constant memory) | 0.300s | 30.1 MB | 900k | 15.8x faster, 5.5x less RAM |
-| Oxcel::Resource | 0.364s | 30.2 MB | 1.00M | 13.0x faster, 5.5x less RAM |
+| Oxcel::Exporter | 0.364s | 30.2 MB | 1.00M | 13.0x faster, 5.5x less RAM |
 | caxlsx 4.5 | 4.720s | 166.9 MB | 5.19M | baseline |
 
 ### Read

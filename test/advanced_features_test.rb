@@ -142,8 +142,8 @@ class AdvancedFeaturesTest < Minitest::Test
           ]
         )
 
-        sheet.insert_image(6, 0, TINY_PNG, scale_width: 2.0, scale_height: 2.0, alt_text: "Logo")
-        sheet.insert_image(7, 0, StringIO.new(TINY_PNG), fit_to_cell: true)
+        sheet.add_image(6, 0, TINY_PNG, scale_width: 2.0, scale_height: 2.0, alt_text: "Logo")
+        sheet.add_image(7, 0, StringIO.new(TINY_PNG), fit_to_cell: true)
         sheet.autofit(cjk: true, min_width: 10, max_width: 45)
       end
     end
@@ -222,9 +222,9 @@ class AdvancedFeaturesTest < Minitest::Test
       header_row :auto
       expand_merged true
 
-      column :order_code, header: "注文番号", aliases: ["Order Code"], required: true, format: /\AORD-\d+\z/, width: 18, note: "Format: ORD-0001"
+      column :order_code, header: "注文番号", aliases: ["Order Code"], required: true, pattern: /\AORD-\d+\z/, width: 18, note: "Format: ORD-0001"
       column :status, header: "ステータス", required: true, in: %w[未処理 確定 キャンセル], width: 14
-      column :amount, header: "金額", type: :integer, required: true, min: 0, strip_commas: true, normalize_zenkaku: true, num_format: "#,##0", width: 14
+      column :amount, header: "金額", type: :integer, required: true, min: 0, strip_commas: true, strip_currency: true, normalize_zenkaku: true, num_format: "#,##0", width: 14
       column :ordered_on, header: "注文日", type: :date, num_format: "yyyy/mm/dd", width: 14
       column :active, header: "有効", type: :boolean, default: true, width: 10
       column :memo, header: "備考", validate: ->(val) { "too long" if val.length > 20 }
@@ -274,7 +274,11 @@ class AdvancedFeaturesTest < Minitest::Test
       result.rows[0]
     )
 
-    error_cells = result.errors.map { |err| [err.cell, err.column] }
+    error_cells = result.errors.map { |err| [err.cell_ref, err.column] }
+    assert_instance_of Oxcel::Schema::Result, result
+    assert_instance_of Oxcel::Schema::Issue, result.errors.first
+    assert_equal 4, result.errors.first.row
+    assert_equal 5, result.errors.first.row_number
     assert_includes error_cells, ["A5", :order_code]
     assert_includes error_cells, ["B5", :status]
     assert_includes error_cells, ["C5", :amount]
@@ -405,7 +409,7 @@ class AdvancedFeaturesTest < Minitest::Test
     end
 
     exporter_class = Class.new do
-      include Oxcel::Resource
+      include Oxcel::Exporter
 
       sheet_name "FastOrders"
       fast_pluck true
@@ -587,7 +591,9 @@ class AdvancedFeaturesTest < Minitest::Test
     assert_equal(-1_250, offset_result.rows[0][:amount])
     assert_equal Date.new(2026, 12, 6), offset_result.rows[0][:issued_on]
     assert_equal Time.utc(2026, 12, 6, 14, 30, 0), offset_result.rows[0][:logged_at]
-    assert_equal "B4", offset_result.errors[0].cell
+    assert_equal "B4", offset_result.errors[0].cell_ref
+    assert_equal 3, offset_result.errors[0].row
+    assert_equal 4, offset_result.errors[0].row_number
   end
 
   def test_diff_detects_leading_row_and_column_shifts
@@ -738,7 +744,7 @@ class AdvancedFeaturesTest < Minitest::Test
       include Oxcel::Schema
 
       sheet_name "Items"
-      column :price, header: "価格", type: :float, min: 0, strip_commas: true, normalize_zenkaku: true
+      column :price, header: "価格", type: :float, min: 0, strip_commas: true, strip_currency: true, normalize_zenkaku: true
       column :category, header: "カテゴリ", in: (1..40).map { |i| "Category_Item_#{i}" }
     end
 
@@ -766,7 +772,7 @@ class AdvancedFeaturesTest < Minitest::Test
     assert_equal 12_500.0, result.rows[0][:price]
     assert_equal 99.5, result.rows[1][:price]
     assert_equal 2, result.error_count
-    assert_equal %w[A4 A5], result.errors.map(&:cell)
+    assert_equal %w[A4 A5], result.errors.map(&:cell_ref)
   end
 
   def test_template_prevents_second_order_injection_strips_ctrl_and_ignores_rph_furigana
@@ -1206,10 +1212,10 @@ class AdvancedFeaturesTest < Minitest::Test
 
     png_1x1 = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82".b
     assert_raises(ArgumentError) do
-      Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.insert_image(0, 0, png_1x1, scale_width: -1.0) } }
+      Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.add_image(0, 0, png_1x1, scale_width: -1.0) } }
     end
     assert_raises(ArgumentError) do
-      Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.insert_image(0, 0, png_1x1, scale_height: Float::NAN) } }
+      Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.add_image(0, 0, png_1x1, scale_height: Float::NAN) } }
     end
 
     pkg = Oxcel::Compat::Caxlsx::Package.new
@@ -1273,7 +1279,7 @@ class AdvancedFeaturesTest < Minitest::Test
       include Oxcel::Schema
 
       column :name, strip: true, required: true
-      column :price, type: :decimal, strip_commas: true
+      column :price, type: :decimal, strip_commas: true, strip_currency: true
     end
     bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
       wb.add_sheet("S") do |s|
@@ -1575,7 +1581,7 @@ class AdvancedFeaturesTest < Minitest::Test
     sc_res = sc.import(StringIO.new(sc_upload))
     assert_equal 1, sc_res.valid_count
     assert_equal 2, sc_res.error_count
-    assert_equal %w[A3 B3], sc_res.errors.map(&:cell)
+    assert_equal %w[A3 B3], sc_res.errors.map(&:cell_ref)
 
     pkg = Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)
     pkg.workbook.add_worksheet do |sh|
@@ -1704,7 +1710,7 @@ class AdvancedFeaturesTest < Minitest::Test
 
     sheet = wb.add_sheet("S")
     assert_raises(TypeError) { sheet.dup }
-    bm_err = assert_raises(Oxcel::Error) { sheet.insert_image(0, 0, "BM_nonexistent_logo.png") }
+    bm_err = assert_raises(Oxcel::Error) { sheet.add_image(0, 0, "BM_nonexistent_logo.png") }
     refute_includes bm_err.message, "Unknown image type"
 
     seg = ["hello", s1]
@@ -1738,7 +1744,7 @@ class AdvancedFeaturesTest < Minitest::Test
       col = column :amount, type: :integer, normalize_zenkaku: true, strip_commas: true
       column :code, in: (1..500).map { |i| "CODE_#{format('%04d', i)}_" + ("X" * 70) }
       column :when_date, type: :date
-      raise "expected ColumnSpec" unless col.is_a?(Oxcel::Schema::ColumnSpec)
+      raise "expected Column" unless col.is_a?(Oxcel::Schema::Column)
     end
     tpl_bytes = schema_cls.template_bytes(sample_rows: [{ amount: 100, code: "CODE_0001_" + ("X" * 70), when_date: Date.new(2026, 12, 6) }])
     roundtrip = schema_cls.import(StringIO.new(tpl_bytes))
@@ -1760,12 +1766,12 @@ class AdvancedFeaturesTest < Minitest::Test
     assert_equal Date.new(2026, 12, 6), zen_res.rows[0][:when_date]
 
     res_cls = Class.new do
-      include Oxcel::Resource
+      include Oxcel::Exporter
 
       escape_formulas true
       autofilter true
       col = column :val
-      raise "expected ColumnDef" unless col.is_a?(Oxcel::Resource::ColumnDef)
+      raise "expected Column" unless col.is_a?(Oxcel::Exporter::Column)
 
       after_write do |sh|
         sh.add_row(["Total"])

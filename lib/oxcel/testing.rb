@@ -22,21 +22,9 @@ module Oxcel
 
       def open_source(source)
         return source if source.is_a?(Oxcel::Reader)
+        return Oxcel::Reader.from_bytes(source.b) if Input.spreadsheet_bytes?(source)
 
-        if source.is_a?(String)
-          raw = source.b
-          if raw.start_with?("PK\x03\x04".b) || raw.start_with?("\xD0\xCF\x11\xE0".b)
-            return Oxcel::Reader.from_bytes(raw)
-          end
-        end
-
-        if source.respond_to?(:read) && source.respond_to?(:rewind)
-          begin
-            source.rewind if !source.respond_to?(:pos) || source.pos > 0
-          rescue Errno::ESPIPE, IOError
-            nil
-          end
-        end
+        Input.rewind_io(source) if source.respond_to?(:read)
         Oxcel::Reader.new(source)
       end
 

@@ -237,7 +237,7 @@ class FuzzPropertyTest < Minitest::Test
       end
     end
     res_cls = Class.new do
-      include Oxcel::Resource
+      include Oxcel::Exporter
 
       fast_pluck true
       column :id

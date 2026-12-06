@@ -12,20 +12,20 @@ end
 
 require_relative "oxcel/configuration"
 require_relative "oxcel/a1"
+require_relative "oxcel/input"
+require_relative "oxcel/callable"
 require_relative "oxcel/types"
 require_relative "oxcel/reader"
 require_relative "oxcel/sheet"
 require_relative "oxcel/workbook"
-require_relative "oxcel/resource"
+require_relative "oxcel/exporter"
 require_relative "oxcel/schema"
 require_relative "oxcel/template"
 
 module Oxcel
-  private_constant :NativeReader, :NativeWriter, :NativeTemplate
+  private_constant :NativeReader, :NativeWriter, :NativeTemplate, :Input, :Callable
 
   autoload :Diff, File.expand_path("oxcel/diff", __dir__)
-  autoload :CellDiff, File.expand_path("oxcel/diff", __dir__)
-  autoload :DiffResult, File.expand_path("oxcel/diff", __dir__)
 
   module Compat
     autoload :Roo, File.expand_path("oxcel/compat/roo", __dir__)
@@ -81,58 +81,60 @@ module Oxcel
     end
 
     def each_row(path_or_io, sheet: nil, format: nil, password: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
-      if block_given?
-        open(path_or_io, format: format, password: password) do |reader|
-          reader.each_row(
-            sheet,
+      unless block_given?
+        return Enumerator.new do |yielder|
+          each_row(
+            path_or_io,
+            sheet: sheet,
+            format: format,
+            password: password,
             coerce_integers: coerce_integers,
             skip_empty: skip_empty,
             expand_merged: expand_merged,
-            preserve_leading_empty: preserve_leading_empty,
-            &block
-          )
+            preserve_leading_empty: preserve_leading_empty
+          ) { |row| yielder << row }
         end
-      else
-        Enumerator.new do |yielder|
-          open(path_or_io, format: format, password: password) do |reader|
-            reader.each_row(
-              sheet,
-              coerce_integers: coerce_integers,
-              skip_empty: skip_empty,
-              expand_merged: expand_merged,
-              preserve_leading_empty: preserve_leading_empty
-            ) { |row| yielder << row }
-          end
-        end
+      end
+
+      open(path_or_io, format: format, password: password) do |reader|
+        reader.each_row(
+          sheet,
+          coerce_integers: coerce_integers,
+          skip_empty: skip_empty,
+          expand_merged: expand_merged,
+          preserve_leading_empty: preserve_leading_empty,
+          &block
+        )
       end
     end
 
     def each_hash(path_or_io, sheet: nil, format: nil, password: nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false, &block)
-      if block_given?
-        open(path_or_io, format: format, password: password) do |reader|
-          reader.each_hash(
-            sheet,
+      unless block_given?
+        return Enumerator.new do |yielder|
+          each_hash(
+            path_or_io,
+            sheet: sheet,
+            format: format,
+            password: password,
             headers: headers,
             coerce_integers: coerce_integers,
             symbolize_keys: symbolize_keys,
             skip_empty: skip_empty,
-            expand_merged: expand_merged,
-            &block
-          )
+            expand_merged: expand_merged
+          ) { |row| yielder << row }
         end
-      else
-        Enumerator.new do |yielder|
-          open(path_or_io, format: format, password: password) do |reader|
-            reader.each_hash(
-              sheet,
-              headers: headers,
-              coerce_integers: coerce_integers,
-              symbolize_keys: symbolize_keys,
-              skip_empty: skip_empty,
-              expand_merged: expand_merged
-            ) { |row| yielder << row }
-          end
-        end
+      end
+
+      open(path_or_io, format: format, password: password) do |reader|
+        reader.each_hash(
+          sheet,
+          headers: headers,
+          coerce_integers: coerce_integers,
+          symbolize_keys: symbolize_keys,
+          skip_empty: skip_empty,
+          expand_merged: expand_merged,
+          &block
+        )
       end
     end
 

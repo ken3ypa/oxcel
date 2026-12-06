@@ -6,7 +6,7 @@
 module Oxcel
   VERSION = T.let(T.unsafe(nil), ::String)
 
-  CellValue = T.type_alias { T.nilable(T.any(::String, ::Integer, ::Float, T::Boolean, ::Date, ::Time, ::Oxcel::CellError)) }
+  CellValue = T.type_alias { T.nilable(T.any(::String, ::Integer, ::Float, T::Boolean, ::Date, ::Time, ::Oxcel::ErrorValue)) }
   SheetSelector = T.type_alias { T.nilable(T.any(::String, ::Symbol, ::Integer)) }
   FormatOption = T.type_alias { T.nilable(T.any(::String, ::Symbol)) }
   StyleOption = T.type_alias { T.nilable(T.any(::Oxcel::Style, T::Hash[T.any(::Symbol, ::String), T.untyped])) }
@@ -187,7 +187,7 @@ module Oxcel
     def inspect; end
   end
 
-  class CellError
+  class ErrorValue
     sig { params(code: T.untyped).void }
     def initialize(code); end
 
@@ -444,7 +444,7 @@ module Oxcel
         fit_to_cell: T::Boolean
       ).returns(T.self_type)
     end
-    def insert_image(
+    def add_image(
       row,
       col,
       path_or_bytes,
@@ -548,6 +548,9 @@ module Oxcel
     sig { params(visible: T::Boolean).returns(T.self_type) }
     def gridlines(visible); end
 
+    sig { params(flag: T::Boolean).returns(T.self_type) }
+    def hidden(flag = T.unsafe(nil)); end
+
     sig { params(password: T.nilable(::String)).returns(T.self_type) }
     def protect(password: T.unsafe(nil)); end
 
@@ -616,13 +619,23 @@ module Oxcel
     def add_style(**options); end
 
     sig do
+      type_parameters(:U)
+        .params(
+          enabled: T.nilable(T::Boolean),
+          block: T.proc.returns(T.type_parameter(:U))
+        ).returns(T.type_parameter(:U))
+    end
+    def with_escape_formulas(enabled, &block); end
+
+    sig do
       params(
         name: T.nilable(T.any(::String, ::Symbol)),
         constant_memory: T::Boolean,
+        hidden: T::Boolean,
         block: T.nilable(T.proc.params(sheet: ::Oxcel::Sheet).void)
       ).returns(::Oxcel::Sheet)
     end
-    def add_sheet(name = T.unsafe(nil), constant_memory: T.unsafe(nil), &block); end
+    def add_sheet(name = T.unsafe(nil), constant_memory: T.unsafe(nil), hidden: T.unsafe(nil), &block); end
 
     sig { params(path: PathLike).void }
     def save(path); end
@@ -634,12 +647,14 @@ module Oxcel
     def inspect; end
   end
 
-  module Resource
-    mixes_in_class_methods(::Oxcel::Resource::ClassMethods)
+  module Exporter
+    mixes_in_class_methods(::Oxcel::Exporter::ClassMethods)
 
+    MAX_SHEET_NAME_LENGTH = T.let(T.unsafe(nil), ::Integer)
+    MAX_ROW_HEIGHT = T.let(T.unsafe(nil), ::Float)
     STYLE_KEYS = T.let(T.unsafe(nil), T::Array[::Symbol])
 
-    class ColumnDef < ::Struct
+    class Column < ::Struct
       extend T::Generic
 
       Elem = type_member { { fixed: T.untyped } }
@@ -682,10 +697,10 @@ module Oxcel
     end
 
     class Config
-      sig { returns(T::Array[::Oxcel::Resource::ColumnDef]) }
+      sig { returns(T::Array[::Oxcel::Exporter::Column]) }
       def columns; end
 
-      sig { params(val: T::Array[::Oxcel::Resource::ColumnDef]).returns(T::Array[::Oxcel::Resource::ColumnDef]) }
+      sig { params(val: T::Array[::Oxcel::Exporter::Column]).returns(T::Array[::Oxcel::Exporter::Column]) }
       def columns=(val); end
 
       sig { returns(T.nilable(::String)) }
@@ -760,16 +775,16 @@ module Oxcel
       sig { params(val: T::Array[::Proc]).returns(T::Array[::Proc]) }
       def after_write_hooks=(val); end
 
-      sig { returns(::Oxcel::Resource::Config) }
+      sig { returns(::Oxcel::Exporter::Config) }
       def deep_copy; end
     end
 
     module ClassMethods
-      sig { returns(::Oxcel::Resource::Config) }
-      def _oxcel_config; end
+      sig { returns(::Oxcel::Exporter::Config) }
+      def _oxcel_exporter_config; end
 
-      sig { returns(T::Array[::Oxcel::Resource::ColumnDef]) }
-      def _oxcel_columns; end
+      sig { returns(T::Array[::Oxcel::Exporter::Column]) }
+      def _oxcel_exporter_columns; end
 
       sig { params(name: T.nilable(T.any(::String, ::Symbol))).returns(::String) }
       def sheet_name(name = T.unsafe(nil)); end
@@ -813,7 +828,7 @@ module Oxcel
           if: T.untyped,
           inline_style: T.untyped,
           block: T.untyped
-        ).returns(::Oxcel::Resource::ColumnDef)
+        ).returns(::Oxcel::Exporter::Column)
       end
       def column(
         name,
@@ -873,116 +888,125 @@ module Oxcel
     def inspect; end
   end
 
-  class CellDiff
-    sig { params(sheet: ::String, row: ::Integer, col: ::Integer, left: T.untyped, right: T.untyped).void }
-    def initialize(sheet:, row:, col:, left:, right:); end
-
-    sig { returns(::String) }
-    def sheet; end
-
-    sig { returns(::Integer) }
-    def row; end
-
-    sig { returns(::Integer) }
-    def col; end
-
-    sig { returns(T.untyped) }
-    def left; end
-
-    sig { returns(T.untyped) }
-    def right; end
-
-    sig { returns(::String) }
-    def cell_ref; end
-
-    sig { params(other: T.untyped).returns(T::Boolean) }
-    def ==(other); end
-
-    sig { params(other: T.untyped).returns(T::Boolean) }
-    def eql?(other); end
-
-    sig { returns(::Integer) }
-    def hash; end
-
-    sig { returns(T::Hash[::Symbol, T.untyped]) }
-    def to_h; end
-
-    sig { returns(::String) }
-    def to_s; end
-
-    sig { returns(::String) }
-    def inspect; end
-  end
-
-  class DiffResult
-    sig do
-      params(
-        left_sheets: T::Array[::String],
-        right_sheets: T::Array[::String],
-        differences: T::Array[::Oxcel::CellDiff],
-        formula_differences: T::Array[::Oxcel::CellDiff],
-        merged_differences: T::Hash[::String, T::Hash[::Symbol, T::Array[[::Integer, ::Integer, ::Integer, ::Integer]]]],
-        truncated: T::Boolean,
-        sheet_names_matched: T.nilable(T::Boolean),
-        compared_sheets: T.nilable(T::Array[::String]),
-        missing_sheets: T.nilable(T::Array[::String]),
-        sheet_type_mismatches: T.nilable(T::Array[::String])
-      ).void
-    end
-    def initialize(
-      left_sheets:,
-      right_sheets:,
-      differences:,
-      formula_differences: T.unsafe(nil),
-      merged_differences: T.unsafe(nil),
-      truncated: T.unsafe(nil),
-      sheet_names_matched: T.unsafe(nil),
-      compared_sheets: T.unsafe(nil),
-      missing_sheets: T.unsafe(nil),
-      sheet_type_mismatches: T.unsafe(nil)
-    ); end
-
-    sig { returns(T::Array[::String]) }
-    def left_sheets; end
-
-    sig { returns(T::Array[::String]) }
-    def right_sheets; end
-
-    sig { returns(T::Array[::Oxcel::CellDiff]) }
-    def differences; end
-
-    sig { returns(T::Array[::Oxcel::CellDiff]) }
-    def formula_differences; end
-
-    sig { returns(T::Hash[::String, T::Hash[::Symbol, T::Array[[::Integer, ::Integer, ::Integer, ::Integer]]]]) }
-    def merged_differences; end
-
-    sig { returns(T::Boolean) }
-    def truncated; end
-
-    sig { returns(T::Boolean) }
-    def sheet_names_match?; end
-
-    sig { returns(T::Boolean) }
-    def identical?; end
-
-    sig { returns(T::Boolean) }
-    def different?; end
-
-    sig { returns(T::Boolean) }
-    def truncated?; end
-
-    sig { returns(::String) }
-    def summary; end
-
-    sig { returns(::String) }
-    def to_s; end
-
-    sig { returns(::String) }
-    def inspect; end
-  end
-
   module Diff
+    class CellDiff
+      sig { params(sheet: ::String, row: ::Integer, col: ::Integer, left: T.untyped, right: T.untyped).void }
+      def initialize(sheet:, row:, col:, left:, right:); end
+
+      sig { returns(::String) }
+      def sheet; end
+
+      sig { returns(::Integer) }
+      def row; end
+
+      sig { returns(::Integer) }
+      def col; end
+
+      sig { returns(T.untyped) }
+      def left; end
+
+      sig { returns(T.untyped) }
+      def right; end
+
+      sig { returns(::String) }
+      def cell_ref; end
+
+      sig { params(other: T.untyped).returns(T::Boolean) }
+      def ==(other); end
+
+      sig { params(other: T.untyped).returns(T::Boolean) }
+      def eql?(other); end
+
+      sig { returns(::Integer) }
+      def hash; end
+
+      sig { returns(T::Hash[::Symbol, T.untyped]) }
+      def to_h; end
+
+      sig { returns(::String) }
+      def to_s; end
+
+      sig { returns(::String) }
+      def inspect; end
+    end
+
+    class Result
+      sig do
+        params(
+          left_sheets: T::Array[::String],
+          right_sheets: T::Array[::String],
+          differences: T::Array[::Oxcel::Diff::CellDiff],
+          formula_differences: T::Array[::Oxcel::Diff::CellDiff],
+          merged_differences: T::Hash[::String, T::Hash[::Symbol, T::Array[[::Integer, ::Integer, ::Integer, ::Integer]]]],
+          truncated: T::Boolean,
+          sheets_matched: T.nilable(T::Boolean),
+          compared_sheets: T.nilable(T::Array[::String]),
+          missing_sheets: T.nilable(T::Array[::String]),
+          sheet_type_mismatches: T.nilable(T::Array[::String])
+        ).void
+      end
+      def initialize(
+        left_sheets:,
+        right_sheets:,
+        differences:,
+        formula_differences: T.unsafe(nil),
+        merged_differences: T.unsafe(nil),
+        truncated: T.unsafe(nil),
+        sheets_matched: T.unsafe(nil),
+        compared_sheets: T.unsafe(nil),
+        missing_sheets: T.unsafe(nil),
+        sheet_type_mismatches: T.unsafe(nil)
+      ); end
+
+      sig { returns(T::Array[::String]) }
+      def left_sheets; end
+
+      sig { returns(T::Array[::String]) }
+      def right_sheets; end
+
+      sig { returns(T::Array[::Oxcel::Diff::CellDiff]) }
+      def differences; end
+
+      sig { returns(T::Array[::Oxcel::Diff::CellDiff]) }
+      def formula_differences; end
+
+      sig { returns(T::Hash[::String, T::Hash[::Symbol, T::Array[[::Integer, ::Integer, ::Integer, ::Integer]]]]) }
+      def merged_differences; end
+
+      sig { returns(T::Boolean) }
+      def truncated; end
+
+      sig { returns(T::Array[::String]) }
+      def missing_sheets; end
+
+      sig { returns(T::Array[::String]) }
+      def sheet_type_mismatches; end
+
+      sig { returns(T::Boolean) }
+      def sheets_match?; end
+
+      sig { returns(T::Boolean) }
+      def sheet_types_match?; end
+
+      sig { returns(T::Boolean) }
+      def identical?; end
+
+      sig { returns(T::Boolean) }
+      def different?; end
+
+      sig { returns(T::Boolean) }
+      def truncated?; end
+
+      sig { returns(::String) }
+      def summary; end
+
+      sig { returns(::String) }
+      def to_s; end
+
+      sig { returns(::String) }
+      def inspect; end
+    end
+
     sig do
       params(
         left: T.untyped,
@@ -996,7 +1020,7 @@ module Oxcel
         max_diffs: T.nilable(::Integer),
         check_formulas: T::Boolean,
         check_merged: T::Boolean
-      ).returns(::Oxcel::DiffResult)
+      ).returns(::Oxcel::Diff::Result)
     end
     def self.compare(
       left,
@@ -1011,9 +1035,6 @@ module Oxcel
       check_formulas: T.unsafe(nil),
       check_merged: T.unsafe(nil)
     ); end
-
-    sig { params(index: ::Integer).returns(::String) }
-    def self.col_index_to_letters(index); end
   end
 
   module Rails
@@ -1023,108 +1044,112 @@ module Oxcel
     def self.install!; end
   end
 
-  class ImportError
-    sig { params(row: ::Integer, col: ::Integer, column: ::Symbol, value: T.untyped, message: ::String).void }
-    def initialize(row:, col:, column:, value:, message:); end
-
-    sig { returns(::Integer) }
-    def row; end
-
-    sig { returns(::Integer) }
-    def col; end
-
-    sig { returns(::Symbol) }
-    def column; end
-
-    sig { returns(T.untyped) }
-    def value; end
-
-    sig { returns(::String) }
-    def message; end
-
-    sig { returns(::String) }
-    def cell; end
-
-    sig { returns(T::Hash[::Symbol, T.untyped]) }
-    def to_h; end
-
-    sig { params(other: T.untyped).returns(T::Boolean) }
-    def ==(other); end
-
-    sig { params(other: T.untyped).returns(T::Boolean) }
-    def eql?(other); end
-
-    sig { returns(::Integer) }
-    def hash; end
-
-    sig { returns(::String) }
-    def to_s; end
-
-    sig { returns(::String) }
-    def inspect; end
-  end
-
-  class ImportResult
-    sig do
-      params(
-        rows: T::Array[T::Hash[::Symbol, T.untyped]],
-        errors: T::Array[::Oxcel::ImportError],
-        total_rows: ::Integer,
-        header_row_number: T.nilable(::Integer),
-        truncated: T::Boolean
-      ).void
-    end
-    def initialize(rows:, errors:, total_rows:, header_row_number: T.unsafe(nil), truncated: T.unsafe(nil)); end
-
-    sig { returns(T::Array[T::Hash[::Symbol, T.untyped]]) }
-    def rows; end
-
-    sig { returns(T::Array[::Oxcel::ImportError]) }
-    def errors; end
-
-    sig { returns(::Integer) }
-    def total_rows; end
-
-    sig { returns(T.nilable(::Integer)) }
-    def header_row_number; end
-
-    sig { returns(T::Boolean) }
-    def truncated; end
-
-    sig { returns(T::Boolean) }
-    def valid?; end
-
-    sig { returns(T::Boolean) }
-    def invalid?; end
-
-    sig { returns(T::Boolean) }
-    def truncated?; end
-
-    sig { returns(::Integer) }
-    def valid_count; end
-
-    sig { returns(::Integer) }
-    def error_count; end
-
-    sig { returns(::String) }
-    def summary; end
-
-    sig { returns(::String) }
-    def to_s; end
-
-    sig { returns(::String) }
-    def inspect; end
-  end
-
   module Schema
     mixes_in_class_methods(::Oxcel::Schema::ClassMethods)
 
+    MAX_SHEET_NAME_LENGTH = T.let(T.unsafe(nil), ::Integer)
     SUPPORTED_TYPES = T.let(T.unsafe(nil), T::Array[::Symbol])
     AUTO_HEADER_SCAN_LIMIT = T.let(T.unsafe(nil), ::Integer)
     TRUE_STRINGS = T.let(T.unsafe(nil), T::Array[::String])
     FALSE_STRINGS = T.let(T.unsafe(nil), T::Array[::String])
 
-    class ColumnSpec < ::Struct
+    class Issue
+      sig { params(row: ::Integer, col: ::Integer, column: ::Symbol, value: T.untyped, message: ::String).void }
+      def initialize(row:, col:, column:, value:, message:); end
+
+      sig { returns(::Integer) }
+      def row; end
+
+      sig { returns(::Integer) }
+      def col; end
+
+      sig { returns(::Symbol) }
+      def column; end
+
+      sig { returns(T.untyped) }
+      def value; end
+
+      sig { returns(::String) }
+      def message; end
+
+      sig { returns(::Integer) }
+      def row_number; end
+
+      sig { returns(::String) }
+      def cell_ref; end
+
+      sig { returns(T::Hash[::Symbol, T.untyped]) }
+      def to_h; end
+
+      sig { params(other: T.untyped).returns(T::Boolean) }
+      def ==(other); end
+
+      sig { params(other: T.untyped).returns(T::Boolean) }
+      def eql?(other); end
+
+      sig { returns(::Integer) }
+      def hash; end
+
+      sig { returns(::String) }
+      def to_s; end
+
+      sig { returns(::String) }
+      def inspect; end
+    end
+
+    class Result
+      sig do
+        params(
+          rows: T::Array[T::Hash[::Symbol, T.untyped]],
+          errors: T::Array[::Oxcel::Schema::Issue],
+          total_rows: ::Integer,
+          header_row_number: T.nilable(::Integer),
+          truncated: T::Boolean
+        ).void
+      end
+      def initialize(rows:, errors:, total_rows:, header_row_number: T.unsafe(nil), truncated: T.unsafe(nil)); end
+
+      sig { returns(T::Array[T::Hash[::Symbol, T.untyped]]) }
+      def rows; end
+
+      sig { returns(T::Array[::Oxcel::Schema::Issue]) }
+      def errors; end
+
+      sig { returns(::Integer) }
+      def total_rows; end
+
+      sig { returns(T.nilable(::Integer)) }
+      def header_row_number; end
+
+      sig { returns(T::Boolean) }
+      def truncated; end
+
+      sig { returns(T::Boolean) }
+      def valid?; end
+
+      sig { returns(T::Boolean) }
+      def invalid?; end
+
+      sig { returns(T::Boolean) }
+      def truncated?; end
+
+      sig { returns(::Integer) }
+      def valid_count; end
+
+      sig { returns(::Integer) }
+      def error_count; end
+
+      sig { returns(::String) }
+      def summary; end
+
+      sig { returns(::String) }
+      def to_s; end
+
+      sig { returns(::String) }
+      def inspect; end
+    end
+
+    class Column < ::Struct
       extend T::Generic
 
       Elem = type_member { { fixed: T.untyped } }
@@ -1166,10 +1191,10 @@ module Oxcel
       def allowed_values=(val); end
 
       sig { returns(T.nilable(::Regexp)) }
-      def format; end
+      def pattern; end
 
       sig { params(val: T.nilable(::Regexp)).returns(T.nilable(::Regexp)) }
-      def format=(val); end
+      def pattern=(val); end
 
       sig { returns(T.untyped) }
       def min; end
@@ -1194,6 +1219,12 @@ module Oxcel
 
       sig { params(val: T::Boolean).returns(T::Boolean) }
       def strip_commas=(val); end
+
+      sig { returns(T::Boolean) }
+      def strip_currency; end
+
+      sig { params(val: T::Boolean).returns(T::Boolean) }
+      def strip_currency=(val); end
 
       sig { returns(T::Boolean) }
       def normalize_zenkaku; end
@@ -1233,10 +1264,10 @@ module Oxcel
     end
 
     class Config
-      sig { returns(T::Array[::Oxcel::Schema::ColumnSpec]) }
+      sig { returns(T::Array[::Oxcel::Schema::Column]) }
       def columns; end
 
-      sig { params(val: T::Array[::Oxcel::Schema::ColumnSpec]).returns(T::Array[::Oxcel::Schema::ColumnSpec]) }
+      sig { params(val: T::Array[::Oxcel::Schema::Column]).returns(T::Array[::Oxcel::Schema::Column]) }
       def columns=(val); end
 
       sig { returns(T.nilable(::String)) }
@@ -1283,7 +1314,7 @@ module Oxcel
       sig { returns(::Oxcel::Schema::Config) }
       def _oxcel_schema_config; end
 
-      sig { returns(T::Array[::Oxcel::Schema::ColumnSpec]) }
+      sig { returns(T::Array[::Oxcel::Schema::Column]) }
       def _oxcel_schema_columns; end
 
       sig { params(name: T.nilable(T.any(::String, ::Symbol))).returns(::String) }
@@ -1312,18 +1343,19 @@ module Oxcel
           type: T.any(::Symbol, ::String),
           required: T::Boolean,
           in: T.nilable(T::Array[T.untyped]),
-          format: T.nilable(::Regexp),
+          pattern: T.nilable(::Regexp),
           min: T.untyped,
           max: T.untyped,
           strip: T::Boolean,
           strip_commas: T::Boolean,
+          strip_currency: T::Boolean,
           normalize_zenkaku: T::Boolean,
           default: T.untyped,
           width: T.nilable(::Numeric),
           num_format: T.nilable(::String),
           note: T.nilable(::String),
           validate: T.nilable(::Proc)
-        ).returns(::Oxcel::Schema::ColumnSpec)
+        ).returns(::Oxcel::Schema::Column)
       end
       def column(
         name,
@@ -1332,11 +1364,12 @@ module Oxcel
         type: T.unsafe(nil),
         required: T.unsafe(nil),
         in: T.unsafe(nil),
-        format: T.unsafe(nil),
+        pattern: T.unsafe(nil),
         min: T.unsafe(nil),
         max: T.unsafe(nil),
         strip: T.unsafe(nil),
         strip_commas: T.unsafe(nil),
+        strip_currency: T.unsafe(nil),
         normalize_zenkaku: T.unsafe(nil),
         default: T.unsafe(nil),
         width: T.unsafe(nil),
@@ -1364,7 +1397,7 @@ module Oxcel
           format: FormatOption,
           password: T.nilable(::String),
           max_errors: T.nilable(::Integer)
-        ).returns(::Oxcel::ImportResult)
+        ).returns(::Oxcel::Schema::Result)
       end
       def import(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), password: T.unsafe(nil), max_errors: T.unsafe(nil)); end
 
@@ -1389,12 +1422,12 @@ module Oxcel
     sig do
       params(
         template: T.untyped,
-        output_path: PathLike,
         data: T.nilable(T::Hash[T.untyped, T.untyped]),
+        to: PathLike,
         escape_formulas: T.nilable(T::Boolean)
       ).returns(PathLike)
     end
-    def self.render(template, output_path, data = T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+    def self.render(template, data = T.unsafe(nil), to:, escape_formulas: T.unsafe(nil)); end
   end
 
   class CLI
@@ -1659,17 +1692,6 @@ module Oxcel
     end
 
     module Caxlsx
-      module A1Ref
-        sig { params(ref: ::String).returns([::Integer, ::Integer]) }
-        def self.parse_cell(ref); end
-
-        sig { params(range_str: ::String).returns([::Integer, ::Integer, ::Integer, ::Integer]) }
-        def self.parse_range(range_str); end
-
-        sig { params(hex: T.nilable(::String)).returns(T.nilable(::String)) }
-        def self.normalize_color(hex); end
-      end
-
       class Styles
         BUILTIN_NUM_FMTS = T.let(T.unsafe(nil), T::Hash[::Integer, ::String])
 
@@ -1709,6 +1731,9 @@ module Oxcel
 
         sig { params(block: T.nilable(T.proc.params(pane: ::Oxcel::Compat::Caxlsx::Pane).void)).returns(::Oxcel::Compat::Caxlsx::Pane) }
         def pane(&block); end
+
+        sig { void }
+        def apply_pane!; end
       end
 
       class Worksheet
@@ -1757,8 +1782,8 @@ module Oxcel
         sig { params(range_str: ::String, opts: T::Hash[T.any(::Symbol, ::String), T.untyped]).returns(T.self_type) }
         def add_data_validation(range_str, opts = T.unsafe(nil)); end
 
-        sig { void }
-        def _oxcel_apply_autowidth; end
+        sig { params(autowidth: T::Boolean).void }
+        def finalize!(autowidth: T.unsafe(nil)); end
       end
 
       class Workbook
@@ -1977,7 +2002,7 @@ module Oxcel
         max_diffs: T.nilable(::Integer),
         check_formulas: T::Boolean,
         check_merged: T::Boolean
-      ).returns(::Oxcel::DiffResult)
+      ).returns(::Oxcel::Diff::Result)
     end
     def diff(
       left,

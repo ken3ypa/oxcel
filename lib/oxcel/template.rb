@@ -16,46 +16,26 @@ module Oxcel
       NativeTemplate.render_bytes(bytes, scalars, tables, escape)
     end
 
-    def render(template, output_path, data = {}, escape_formulas: nil)
+    def render(template, data = {}, to:, escape_formulas: nil)
       bytes = render_bytes(template, data, escape_formulas: escape_formulas)
-      target = output_path.respond_to?(:to_path) ? output_path.to_path.to_s : output_path.to_s
+      target = Input.coerce_path(to)
       begin
         File.binwrite(target, bytes)
       rescue SystemCallError => error
         raise FileError, "Failed to write rendered template to #{target.inspect}: #{error.message}"
       end
-      output_path
+      to
     end
 
     def read_template_bytes(template)
       raise TypeError, "Oxcel::Reader cannot be passed as a template" if template.is_a?(Reader)
-      raise IOError, "closed stream" if template.respond_to?(:closed?) && template.closed?
-
-      if template.respond_to?(:to_path) && !template.is_a?(String)
-        path = template.to_path&.to_s
-        if path && !path.empty? && (!template.respond_to?(:read) || File.exist?(path))
-          template.flush if template.respond_to?(:flush)
-          File.binread(path)
-        elsif template.respond_to?(:read)
-          data = template.read
-          raise FileError, "Template IO returned nil" unless data.is_a?(String)
-
-          data.b
-        else
-          File.binread(path.to_s)
-        end
-      elsif template.respond_to?(:read)
-        data = template.read
-        raise FileError, "Template IO returned nil" unless data.is_a?(String)
-
-        data.b
-      elsif template.is_a?(String) && template.b.start_with?("PK\x03\x04".b)
-        template.b
-      elsif template.is_a?(String) && template.b.include?("\x00".b)
+      return template.b if Input.zip_bytes?(template)
+      if template.is_a?(String) && template.b.include?("\x00".b)
         raise FileError, "Invalid xlsx template bytes"
-      else
-        File.binread(template.to_s)
       end
+
+      kind, payload = Input.resolve_source(template, io_error_message: "Template IO returned nil")
+      kind == :bytes ? payload : File.binread(payload)
     rescue SystemCallError => error
       label = template.inspect
       label = "#{label[0, 117]}..." if label.length > 120
