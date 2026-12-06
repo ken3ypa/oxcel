@@ -49,25 +49,38 @@ module Oxcel
 
         def first_row
           rows = loaded_rows
-          rows.empty? ? nil : 1
+          idx = rows.index { |row| row.any? { |cell| !cell.nil? } }
+          idx ? idx + 1 : nil
         end
 
         def last_row
           rows = loaded_rows
-          rows.empty? ? nil : rows.size
+          idx = rows.rindex { |row| row.any? { |cell| !cell.nil? } }
+          idx ? idx + 1 : nil
         end
 
         def first_column
           rows = loaded_rows
-          rows.empty? || rows.all?(&:empty?) ? nil : 1
+          min_col = nil
+          rows.each do |row|
+            idx = row.index { |cell| !cell.nil? }
+            next if idx.nil?
+
+            min_col = idx if min_col.nil? || idx < min_col
+          end
+          min_col ? min_col + 1 : nil
         end
 
         def last_column
           rows = loaded_rows
-          return nil if rows.empty?
+          max_col = nil
+          rows.each do |row|
+            idx = row.rindex { |cell| !cell.nil? }
+            next if idx.nil?
 
-          max = rows.map(&:size).max || 0
-          max > 0 ? max : nil
+            max_col = idx if max_col.nil? || idx > max_col
+          end
+          max_col ? max_col + 1 : nil
         end
 
         # 1-indexed row lookup (matches Roo::Base#row).
@@ -172,7 +185,12 @@ module Oxcel
         private
 
         def loaded_rows
-          @rows ||= @reader.read(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged)
+          @rows ||= @reader.each_row(
+            @name,
+            coerce_integers: @coerce_integers,
+            expand_merged: @expand_merged,
+            preserve_leading_empty: true
+          ).to_a
         end
 
         def clean_row(row)

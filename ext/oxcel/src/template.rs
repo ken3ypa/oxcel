@@ -93,9 +93,17 @@ fn value_to_template_val(ruby: &Ruby, val: Value) -> Result<TemplateVal, Error> 
     Ok(TemplateVal::Str(s))
 }
 
+fn is_valid_xml_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(cp, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
+}
+
 fn xml_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
+        if !is_valid_xml_char(ch) {
+            continue;
+        }
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -108,13 +116,67 @@ fn xml_escape(input: &str) -> String {
     out
 }
 
+fn decode_numeric_entity(entity: &str) -> Option<char> {
+    let code = if let Some(hex) = entity
+        .strip_prefix("#x")
+        .or_else(|| entity.strip_prefix("#X"))
+    {
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        let dec = entity.strip_prefix('#')?;
+        dec.parse::<u32>().ok()?
+    };
+    char::from_u32(code)
+}
+
 fn xml_unescape(input: &str) -> String {
-    input
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';') {
+            let entity = &after[..semi];
+            match entity {
+                "lt" => {
+                    out.push('<');
+                    rest = &after[semi + 1..];
+                    continue;
+                }
+                "gt" => {
+                    out.push('>');
+                    rest = &after[semi + 1..];
+                    continue;
+                }
+                "quot" => {
+                    out.push('"');
+                    rest = &after[semi + 1..];
+                    continue;
+                }
+                "apos" => {
+                    out.push('\'');
+                    rest = &after[semi + 1..];
+                    continue;
+                }
+                "amp" => {
+                    out.push('&');
+                    rest = &after[semi + 1..];
+                    continue;
+                }
+                _ => {
+                    if let Some(ch) = decode_numeric_entity(entity) {
+                        out.push(ch);
+                        rest = &after[semi + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn sanitize_formula_str(s: &str, escape_formulas: bool) -> String {
@@ -134,6 +196,7 @@ fn parse_shared_strings(xml: &str) -> Vec<String> {
     let mut reader = XmlReader::from_str(xml);
     let mut strings = Vec::new();
     let mut in_si = false;
+    let mut in_rph = false;
     let mut in_t = false;
     let mut current = String::new();
     let mut buf = Vec::new();
@@ -144,9 +207,13 @@ fn parse_shared_strings(xml: &str) -> Vec<String> {
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
                 "si" => {
                     in_si = true;
+                    in_rph = false;
                     current.clear();
                 }
-                "t" if in_si => {
+                "rPh" if in_si => {
+                    in_rph = true;
+                }
+                "t" if in_si && !in_rph => {
                     in_t = true;
                 }
                 _ => {}
@@ -155,17 +222,21 @@ fn parse_shared_strings(xml: &str) -> Vec<String> {
                 "si" => {
                     strings.push(std::mem::take(&mut current));
                     in_si = false;
+                    in_rph = false;
                     in_t = false;
+                }
+                "rPh" => {
+                    in_rph = false;
                 }
                 "t" => {
                     in_t = false;
                 }
                 _ => {}
             },
-            Ok(Event::Text(e)) if in_si && in_t => {
+            Ok(Event::Text(e)) if in_si && in_t && !in_rph => {
                 current.push_str(&xml_unescape(e.as_ref()));
             }
-            Ok(Event::CData(e)) if in_si && in_t => {
+            Ok(Event::CData(e)) if in_si && in_t && !in_rph => {
                 current.push_str(e.as_ref());
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -224,7 +295,15 @@ fn extract_cell_text(cell_xml: &str, shared_strings: &[String]) -> Option<String
         }
         Some("inlineStr") => {
             let mut combined = String::new();
-            let mut rest = cell_xml;
+            let mut stripped = cell_xml.to_string();
+            while let Some(rph_start) = stripped.find("<rPh") {
+                if let Some(rph_end_rel) = stripped[rph_start..].find("</rPh>") {
+                    stripped.replace_range(rph_start..rph_start + rph_end_rel + "</rPh>".len(), "");
+                } else {
+                    break;
+                }
+            }
+            let mut rest = stripped.as_str();
             while let Some(t_start) = rest.find("<t") {
                 let after = &rest[t_start..];
                 let Some(gt) = after.find('>') else {
@@ -570,23 +649,7 @@ fn render_cell_xml(
                 }
             }
 
-            let mut replaced = text.clone();
-            let mut changed = false;
-            for key in placeholders {
-                if let Some(resolved) = resolve_key(key, scalars, row_scope) {
-                    let needle_exact = format!("{{{{{key}}}}}");
-                    let replacement = resolved.to_display_string();
-                    if replaced.contains(&needle_exact) {
-                        replaced = replaced.replace(&needle_exact, &replacement);
-                        changed = true;
-                    } else {
-                        replaced =
-                            replace_whitespace_tolerant_placeholder(&replaced, key, &replacement);
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
+            if let Some(replaced) = render_interpolated_text(&text, scalars, row_scope) {
                 let val = TemplateVal::Str(replaced);
                 return render_cell_with_value(col, new_row, style_attr, &val, escape_formulas);
             }
@@ -614,24 +677,37 @@ fn render_cell_xml(
     out
 }
 
-fn replace_whitespace_tolerant_placeholder(text: &str, key: &str, replacement: &str) -> String {
+fn render_interpolated_text(
+    text: &str,
+    scalars: &HashMap<String, TemplateVal>,
+    row_scope: Option<(&str, &HashMap<String, TemplateVal>)>,
+) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut changed = false;
     while let Some(start) = rest.find("{{") {
         let after = &rest[start + 2..];
-        if let Some(end) = after.find("}}") {
-            if after[..end].trim() == key {
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let key = after[..end].trim();
+        if !key.is_empty() {
+            if let Some(resolved) = resolve_key(key, scalars, row_scope) {
                 out.push_str(&rest[..start]);
-                out.push_str(replacement);
+                out.push_str(&resolved.to_display_string());
                 rest = &after[end + 2..];
+                changed = true;
                 continue;
             }
         }
-        out.push_str(&rest[..start + 2]);
-        rest = &rest[start + 2..];
+        out.push_str(&rest[..start + 2 + end + 2]);
+        rest = &after[end + 2..];
+    }
+    if !changed {
+        return None;
     }
     out.push_str(rest);
-    out
+    Some(out)
 }
 
 fn detect_table_for_row<'a>(
@@ -976,7 +1052,10 @@ fn render_template_pure(
                 continue;
             }
 
-            if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+            if name.starts_with("xl/worksheets/")
+                && name.ends_with(".xml")
+                && !name.contains("/_rels/")
+            {
                 let mut sheet_xml = String::new();
                 entry
                     .read_to_string(&mut sheet_xml)

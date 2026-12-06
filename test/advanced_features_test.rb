@@ -5,6 +5,7 @@ require "bigdecimal"
 require "date"
 require "stringio"
 require "tempfile"
+require "tmpdir"
 require "zlib"
 require "oxcel"
 require "oxcel/cli"
@@ -640,6 +641,217 @@ class AdvancedFeaturesTest < Minitest::Test
           refute_empty reader.sheet_names
           refute_empty reader.read
         end
+      end
+    end
+  end
+
+  def test_autofit_cjk_width_bounds_do_not_panic_and_validate_inputs
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes(constant_memory: false) do |wb|
+        wb.add_sheet("S") do |s|
+          s.add_row(["Hello"])
+          s.autofit(cjk: true, min_width: 40, max_width: 20)
+        end
+      end
+    end
+
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes(constant_memory: false) do |wb|
+        wb.add_sheet("S") do |s|
+          s.add_row(["Hello"])
+          s.autofit(cjk: true, min_width: Float::NAN)
+        end
+      end
+    end
+
+    bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S1") do |s|
+        s.add_row(["Hello"])
+        s.autofit(cjk: true, max_width: 5)
+      end
+      wb.add_sheet("S2") do |s|
+        s.add_row(["Hello"])
+        s.autofit(cjk: true, min_width: 80)
+      end
+    end
+    assert_xlsx_sheet(bytes, "S1")
+    assert_xlsx_sheet(bytes, "S2")
+  end
+
+  def test_read_and_each_row_expand_merged_parity_beyond_used_bounds
+    bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("BannerOnly") do |s|
+        s.merge_range(0, 0, 2, 2, "Banner")
+      end
+    end
+
+    expected = Array.new(3) { %w[Banner Banner Banner] }
+    Oxcel.open_bytes(bytes) do |reader|
+      assert_equal expected, reader.read("BannerOnly", expand_merged: true)
+      assert_equal expected, reader.each_row("BannerOnly", expand_merged: true).to_a
+    end
+  end
+
+  def test_caxlsx_merge_cells_preserves_anchor_value_and_autowidth
+    require "oxcel/compat/caxlsx"
+    pkg = Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)
+    pkg.use_autowidth = true
+    pkg.workbook.add_worksheet(name: "Report") do |sheet|
+      title_style = pkg.workbook.styles.add_style(
+        b: true,
+        alignment: { horizontal: :left, vertical: :center }
+      )
+      sheet.add_row(["Total Title", nil, nil], style: title_style)
+      sheet.merge_cells("A1:C1")
+      sheet.add_data_validation("A2:A5", type: "list", formula1: '"A,B"')
+    end
+
+    bytes = pkg.to_stream.read
+    Oxcel.open_bytes(bytes) do |reader|
+      assert_equal [["Total Title"]], reader.read("Report")
+      assert_equal [["Total Title", "Total Title", "Total Title"]], reader.read("Report", expand_merged: true)
+      assert_equal [[0, 0, 0, 2]], reader.merged_regions("Report")
+    end
+  end
+
+  def test_roo_compat_offset_sheet_coordinates_match_streaming
+    bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Offset") do |s|
+        s.write_cell(2, 1, "Header")
+        s.write_cell(3, 1, 999)
+      end
+    end
+
+    roo = Oxcel::Compat::Roo::Excelx.new(StringIO.new(bytes))
+    sheet = roo.sheet("Offset")
+    assert_equal 3, sheet.first_row
+    assert_equal 4, sheet.last_row
+    assert_equal 2, sheet.first_column
+    assert_equal 2, sheet.last_column
+    assert_equal "Header", sheet.cell(3, "B")
+    assert_equal 999, sheet.cell(4, "B")
+    assert_equal [nil, 999], sheet.row(4)
+  end
+
+  def test_schema_fullwidth_yen_nan_rejection_and_long_dropdown_spill
+    schema = Class.new do
+      include Oxcel::Schema
+
+      sheet_name "Items"
+      column :price, header: "価格", type: :float, min: 0, strip_commas: true, normalize_zenkaku: true
+      column :category, header: "カテゴリ", in: (1..40).map { |i| "Category_Item_#{i}" }
+    end
+
+    template = schema.template_bytes
+    Oxcel.open_bytes(template) do |reader|
+      assert_equal %w[Items _oxcel_lists], reader.sheet_names
+      meta = reader.sheets_metadata
+      assert_equal :visible, meta[0][:visibility]
+      assert_equal :hidden, meta[1][:visibility]
+    end
+
+    upload = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Items") do |sh|
+        sh.add_row(%w[価格 カテゴリ])
+        sh.add_row(["￥１２，５００", "Category_Item_1"])
+        sh.add_row(["＄９９．５", "Category_Item_2"])
+        sh.add_row(["NaN", "Category_Item_1"])
+        sh.add_row(["Infinity", "Category_Item_1"])
+      end
+    end
+
+    result = schema.import(StringIO.new(upload))
+    assert result.invalid?
+    assert_equal 2, result.valid_count
+    assert_equal 12_500.0, result.rows[0][:price]
+    assert_equal 99.5, result.rows[1][:price]
+    assert_equal 2, result.error_count
+    assert_equal %w[A4 A5], result.errors.map(&:cell)
+  end
+
+  def test_template_prevents_second_order_injection_strips_ctrl_and_ignores_rph_furigana
+    tmpl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |sh|
+        sh.add_row(["{{a}} / {{b}}", "{{ctrl}}", "{{customer}}"])
+      end
+    end
+
+    filled = Oxcel::Template.render_bytes(
+      tmpl,
+      { a: "{{b}}", b: "SECRET", ctrl: "hello\x00\x0Bworld", customer: "山田" }
+    )
+    rows = Oxcel.open_bytes(filled).read("S")
+    assert_equal ["{{b}} / SECRET", "helloworld", "山田"], rows[0]
+
+    require "zlib"
+    raw_sheet_xml = <<~XML
+      <?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <dimension ref="A1:A1"/>
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>{{customer}}&#10;御中</t><rPh sb="0" eb="2"><t>オンチュウ</t></rPh></is></c>
+          </row>
+        </sheetData>
+      </worksheet>
+    XML
+    patched = replace_zip_entry(tmpl, "xl/worksheets/sheet1.xml", raw_sheet_xml)
+    rendered = Oxcel::Template.render_bytes(patched, { customer: "株式会社テスト" })
+    assert_equal [["株式会社テスト\n御中"]], Oxcel.open_bytes(rendered).read("S")
+  end
+
+  def test_reader_unlinked_tempfile_pathname_and_closed_workbook_add_style
+    require "pathname"
+
+    bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      s1 = wb.add_style(bold: true, italic: nil)
+      s2 = wb.add_style(bold: true)
+      assert_equal s1.id, s2.id
+      wb.add_sheet("S") { |s| s.add_row(["OK"], style: s1) }
+    end
+
+    wb = Oxcel::Workbook.new(constant_memory: false)
+    wb.add_sheet("S") { |s| s.add_row([1]) }
+    wb.to_bytes
+    assert_raises(Oxcel::ClosedWorkbookError) { wb.add_style(bold: true) }
+
+    tf = Tempfile.new("oxcel_unlinked_test")
+    begin
+      tf.binmode
+      tf.write(bytes)
+      tf.rewind
+      tf.unlink
+      assert_equal [["OK"]], Oxcel.open(tf) { |r| r.read("S") }
+    ensure
+      tf.close
+    end
+
+    Tempfile.create(["oxcel_pathname", ".xlsx"]) do |file|
+      file.binmode
+      file.write(bytes)
+      file.flush
+      pn = Pathname.new(file.path)
+      out = Oxcel::Template.render_bytes(pn, {})
+      assert_equal [["OK"]], Oxcel.open_bytes(out).read("S")
+    end
+  end
+
+  private
+
+  def replace_zip_entry(zip_bytes, target_name, new_content)
+    Tempfile.create(["zip_patch", ".xlsx"]) do |tmp|
+      tmp.binmode
+      tmp.write(zip_bytes)
+      tmp.flush
+      Dir.mktmpdir do |dir|
+        system("unzip", "-qq", tmp.path, "-d", dir, exception: true)
+        File.binwrite(File.join(dir, target_name), new_content)
+        out_path = File.join(dir, "patched.xlsx")
+        Dir.chdir(dir) do
+          entries = Dir.glob("**/*", File::FNM_DOTMATCH).reject { |p| File.directory?(p) || p == "patched.xlsx" || p.end_with?("/.", "/..") }
+          system("zip", "-qq", "-r", out_path, *entries, exception: true)
+        end
+        File.binread(out_path)
       end
     end
   end

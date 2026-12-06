@@ -501,8 +501,16 @@ impl NativeWriter {
     }
 
     pub fn add_format(ruby: &Ruby, rb_self: &Self, opts: RHash) -> Result<usize, Error> {
+        let st = rb_self.borrow_state_mut(ruby)?;
+        if st.workbook.is_none() {
+            return Err(closed_err(ruby, "workbook already closed"));
+        }
+        drop(st);
         let fmt = build_format(ruby, opts)?;
         let mut st = rb_self.borrow_state_mut(ruby)?;
+        if st.workbook.is_none() {
+            return Err(closed_err(ruby, "workbook already closed"));
+        }
         let id = st.formats.len();
         st.formats.push(fmt);
         Ok(id)
@@ -886,8 +894,36 @@ impl NativeWriter {
                 format!("invalid sheet index: {sheet_idx}"),
             )
         })?;
-        let min_w = min_width.unwrap_or(8.0);
-        let max_w = max_width.unwrap_or(60.0);
+        if let Some(min_w) = min_width {
+            if !min_w.is_finite() || min_w < 0.0 {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "min_width must be a finite number >= 0",
+                ));
+            }
+        }
+        if let Some(max_w) = max_width {
+            if !max_w.is_finite() || max_w < 0.0 {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "max_width must be a finite number >= 0",
+                ));
+            }
+        }
+        let (min_w, max_w) = match (min_width, max_width) {
+            (Some(lo), Some(hi)) => {
+                if lo > hi {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        format!("min_width ({lo}) cannot be greater than max_width ({hi})"),
+                    ));
+                }
+                (lo, hi)
+            }
+            (Some(lo), None) => (lo, 60.0_f64.max(lo)),
+            (None, Some(hi)) => (8.0_f64.min(hi), hi),
+            (None, None) => (8.0, 60.0),
+        };
         for (col_idx, raw_width) in widths.iter().enumerate() {
             if *raw_width <= 0.0 {
                 continue;
@@ -899,6 +935,18 @@ impl NativeWriter {
             }
         }
         Ok(())
+    }
+
+    pub fn set_sheet_hidden(
+        ruby: &Ruby,
+        rb_self: &Self,
+        sheet_idx: usize,
+        hidden: bool,
+    ) -> Result<(), Error> {
+        rb_self.with_worksheet(ruby, sheet_idx, |ws| {
+            ws.set_hidden(hidden);
+            Ok(())
+        })
     }
 
     #[allow(

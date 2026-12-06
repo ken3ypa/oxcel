@@ -60,6 +60,20 @@ pub fn parse_align(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
     }
 }
 
+pub fn parse_valign(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
+    match a {
+        "top" => Ok(FormatAlign::Top),
+        "center" | "vcenter" | "middle" => Ok(FormatAlign::VerticalCenter),
+        "bottom" => Ok(FormatAlign::Bottom),
+        "justify" | "vjustify" => Ok(FormatAlign::VerticalJustify),
+        "distributed" | "vdistributed" => Ok(FormatAlign::VerticalDistributed),
+        other => Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("unknown valign: {other:?}"),
+        )),
+    }
+}
+
 pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
     let mut fmt = Format::new();
     opts.foreach(|k: String, v: Value| {
@@ -131,9 +145,13 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
                 let nf: String = magnus::TryConvert::try_convert(v)?;
                 current.set_num_format(&nf)
             }
-            "align" | "valign" => {
+            "align" => {
                 let a: String = magnus::TryConvert::try_convert(v)?;
                 current.set_align(parse_align(ruby, &a)?)
+            }
+            "valign" => {
+                let a: String = magnus::TryConvert::try_convert(v)?;
+                current.set_align(parse_valign(ruby, &a)?)
             }
             "border" => {
                 let b: String = magnus::TryConvert::try_convert(v)?;

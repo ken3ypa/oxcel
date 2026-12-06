@@ -1572,6 +1572,9 @@ module Oxcel
 
         sig { params(range_str: ::String, opts: T::Hash[::Symbol, T.untyped]).returns(T.self_type) }
         def add_data_validation(range_str, opts = T.unsafe(nil)); end
+
+        sig { void }
+        def _oxcel_apply_autowidth; end
       end
 
       class Workbook

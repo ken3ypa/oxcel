@@ -357,6 +357,8 @@ module Oxcel
 
         header_styles = cols.map { |col| col.required ? required_header_style : optional_header_style }
         data_styles = cols.map { |col| col.num_format ? workbook.add_style(num_format: col.num_format) : nil }
+        list_sheet_name = sheet_name == "_oxcel_lists" ? "_oxcel_dropdown_lists" : "_oxcel_lists"
+        long_lists = []
 
         workbook.add_sheet(sheet_name, constant_memory: false) do |sheet|
           sheet.row_height(0, 24)
@@ -370,11 +372,18 @@ module Oxcel
             sheet.add_note(0, col_idx, note_text, width: 200, height: 90) if note_text
 
             if col.allowed_values && !col.allowed_values.empty? && dropdown_rows > 0
+              dropdown_source = if col.allowed_values.join(",").bytesize <= 255
+                                  col.allowed_values
+                                else
+                                  list_col_letter = A1.col_to_letters(long_lists.size)
+                                  long_lists << col.allowed_values
+                                  Oxcel.formula("='#{list_sheet_name}'!$#{list_col_letter}$1:$#{list_col_letter}$#{col.allowed_values.size}")
+                                end
               sheet.add_dropdown(
                 1, col_idx, dropdown_rows, col_idx,
-                col.allowed_values,
+                dropdown_source,
                 input_title: col.header,
-                input_message: "Select one of: #{col.allowed_values.join(', ')}"
+                input_message: "Select one of: #{col.allowed_values.first(5).join(', ')}#{col.allowed_values.size > 5 ? ', ...' : ''}"
               )
             end
           end
@@ -392,6 +401,17 @@ module Oxcel
             last_row = [sheet.row_count - 1, 0].max
             sheet.autofilter(0, 0, last_row, cols.size - 1)
           end
+        end
+
+        unless long_lists.empty?
+          list_sheet = workbook.add_sheet(list_sheet_name, constant_memory: false) do |hidden|
+            long_lists.each_with_index do |values, list_col_idx|
+              values.each_with_index do |val, row_idx|
+                hidden.write_cell(row_idx, list_col_idx, val)
+              end
+            end
+          end
+          workbook.instance_variable_get(:@native).set_sheet_hidden(list_sheet.instance_variable_get(:@index), true)
         end
       end
 
@@ -616,7 +636,7 @@ module Oxcel
 
       def clean_numeric_string(str, col)
         cleaned = str.strip
-        cleaned = cleaned.gsub(/[,¥$€£]/, "") if col.strip_commas
+        cleaned = cleaned.gsub(/[,¥￥$＄€£]/, "") if col.strip_commas
         cleaned
       end
 
@@ -631,19 +651,27 @@ module Oxcel
       end
 
       def coerce_float(val, col)
-        return [val.to_f, nil] if val.is_a?(Numeric)
+        if val.is_a?(Numeric)
+          num = val.to_f
+          return num.finite? ? [num, nil] : [nil, "must be a number"]
+        end
 
         cleaned = clean_numeric_string(val.to_s, col)
-        [Float(cleaned), nil]
+        num = Float(cleaned)
+        num.finite? ? [num, nil] : [nil, "must be a number"]
       rescue ArgumentError
         [nil, "must be a number"]
       end
 
       def coerce_decimal(val, col)
-        return [BigDecimal(val.to_s), nil] if val.is_a?(Numeric)
+        if val.is_a?(Numeric)
+          dec = BigDecimal(val.to_s)
+          return dec.finite? ? [dec, nil] : [nil, "must be a decimal number"]
+        end
 
         cleaned = clean_numeric_string(val.to_s, col)
-        [BigDecimal(cleaned), nil]
+        dec = BigDecimal(cleaned)
+        dec.finite? ? [dec, nil] : [nil, "must be a decimal number"]
       rescue ArgumentError
         [nil, "must be a decimal number"]
       end
@@ -723,8 +751,8 @@ module Oxcel
 
       def to_hankaku(str)
         str.tr(
-          "０-９Ａ-Ｚａ-ｚ　，．＋－−／：＿＠",
-          "0-9A-Za-z ,.+--/:_@"
+          "０-９Ａ-Ｚａ-ｚ　，．＋－−／：＿＠￥＄",
+          "0-9A-Za-z ,.+--/:_@¥$"
         )
       end
     end

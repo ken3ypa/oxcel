@@ -151,20 +151,29 @@ module Oxcel
       class Worksheet
         attr_reader :name
 
-        def initialize(oxcel_sheet)
+        def initialize(oxcel_sheet, constant_memory: true)
           @oxcel_sheet = oxcel_sheet
           @name = oxcel_sheet.name
+          @constant_memory = constant_memory
+          @written_cells = constant_memory ? nil : {}
+          @has_manual_widths = false
         end
 
         def row_count
           @oxcel_sheet.row_count
         end
 
-        # Supports caxlsx `add_row(values, style: s_or_array, types: sym_or_array, height: num)`.
         def add_row(values = [], style: nil, types: nil, height: nil)
           coerced = types.nil? ? values : coerce_values(values, types)
           row_idx = @oxcel_sheet.row_count
           @oxcel_sheet.row_height(row_idx, height) if height
+
+          if @written_cells
+            coerced.each_with_index do |val, col_idx|
+              cell_style = style.is_a?(Array) ? style[col_idx] : style
+              @written_cells[[row_idx, col_idx]] = [val, cell_style]
+            end
+          end
 
           if style.is_a?(Array)
             @oxcel_sheet.add_row(coerced, styles: style)
@@ -176,13 +185,22 @@ module Oxcel
         end
 
         def column_widths(*widths)
+          @has_manual_widths = true if widths.any?
           @oxcel_sheet.column_widths(*widths)
           self
         end
 
-        def merge_cells(range_str, text = "", style: nil)
+        def merge_cells(range_str, text = nil, style: nil)
           r1, c1, r2, c2 = A1Ref.parse_range(range_str)
-          @oxcel_sheet.merge_range(r1, c1, r2, c2, text, style: style)
+          if text.nil?
+            cached = @written_cells&.dig([r1, c1])
+            resolved_text = cached ? cached[0].to_s : ""
+            resolved_style = style.nil? ? cached&.dig(1) : style
+          else
+            resolved_text = text.to_s
+            resolved_style = style
+          end
+          @oxcel_sheet.merge_range(r1, c1, r2, c2, resolved_text, style: resolved_style)
           self
         end
 
@@ -211,11 +229,13 @@ module Oxcel
 
         def add_data_validation(range_str, opts = {})
           r1, c1, r2, c2 = A1Ref.parse_range(range_str)
-          if opts[:type] == :list && opts[:formula1]
-            values = parse_list_formula(opts[:formula1])
+          validation_type = opts[:type] || opts["type"]
+          formula1 = opts[:formula1] || opts["formula1"]
+          if validation_type.to_s == "list" && formula1
+            values = parse_list_formula(formula1)
             @oxcel_sheet.add_dropdown(
               r1, c1, r2, c2, values,
-              input_title: opts[:promptTitle],
+              input_title: opts[:promptTitle] || opts[:prompt_title],
               input_message: opts[:prompt],
               error_message: opts[:error]
             )
@@ -223,6 +243,10 @@ module Oxcel
             warn "[oxcel/compat/caxlsx] unsupported data validation options: #{opts.inspect} (ignored)"
           end
           self
+        end
+
+        def _oxcel_apply_autowidth
+          @oxcel_sheet.autofit(cjk: true) unless @has_manual_widths
         end
 
         private
@@ -281,7 +305,7 @@ module Oxcel
 
         def add_worksheet(name: "Sheet1", constant_memory: @constant_memory)
           oxcel_sheet = @oxcel_workbook.add_sheet(name, constant_memory: constant_memory)
-          ws = Worksheet.new(oxcel_sheet)
+          ws = Worksheet.new(oxcel_sheet, constant_memory: constant_memory)
           @worksheets << ws
           yield ws if block_given?
           ws
@@ -304,12 +328,22 @@ module Oxcel
         end
 
         def serialize(path)
+          apply_autowidth_if_enabled
           @oxcel_workbook.save(path.to_s)
           true
         end
 
         def to_stream
+          apply_autowidth_if_enabled
           StringIO.new(@oxcel_workbook.to_bytes)
+        end
+
+        private
+
+        def apply_autowidth_if_enabled
+          return unless @use_autowidth
+
+          @workbook.worksheets.each(&:_oxcel_apply_autowidth)
         end
       end
     end

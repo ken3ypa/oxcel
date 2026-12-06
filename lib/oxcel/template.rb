@@ -23,7 +23,16 @@ module Oxcel
     end
 
     def read_template_bytes(template)
-      if template.respond_to?(:read)
+      if template.respond_to?(:to_path) && !template.is_a?(String)
+        path = template.to_path&.to_s
+        if path && !path.empty? && (!template.respond_to?(:read) || File.exist?(path))
+          File.binread(path)
+        elsif template.respond_to?(:read)
+          template.read.b
+        else
+          File.binread(path.to_s)
+        end
+      elsif template.respond_to?(:read)
         template.read.b
       elsif template.is_a?(String) && template.encoding == Encoding::BINARY && template.start_with?("PK\x03\x04".b)
         template

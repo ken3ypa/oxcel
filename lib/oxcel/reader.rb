@@ -17,8 +17,15 @@ module Oxcel
     def initialize(path_or_io, format: nil)
       fmt = format&.to_s
       if path_or_io.respond_to?(:to_path) && !path_or_io.is_a?(String)
-        p = path_or_io.to_path.to_s
-        initialize_from_native(NativeReader.open(p, fmt), p)
+        raw_path = path_or_io.to_path
+        p = raw_path&.to_s
+        if p && !p.empty? && (!path_or_io.respond_to?(:read) || File.exist?(p))
+          initialize_from_native(NativeReader.open(p, fmt), p)
+        elsif path_or_io.respond_to?(:read)
+          initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt), nil)
+        else
+          initialize_from_native(NativeReader.open(p.to_s, fmt), p.to_s)
+        end
       elsif path_or_io.respond_to?(:read)
         initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt), nil)
       else
