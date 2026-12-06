@@ -10,7 +10,8 @@ use sha2::{Sha256, Sha384, Sha512};
 use zeroize::Zeroizing;
 
 const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-const MAX_SPIN_COUNT: u32 = 10_000_000;
+const MAX_SPIN_COUNT: u32 = 2_000_000;
+const MAX_SALT_SIZE: usize = 64;
 const MAX_ENCRYPTION_INFO_BYTES: u64 = 1_048_576;
 const MAX_ENCRYPTED_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 const SEGMENT_SIZE: usize = 4096;
@@ -337,6 +338,7 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
     let mut data_cipher_alg = None;
     let mut data_cipher_chaining = None;
     let mut captured_key_data = false;
+    let mut captured_data_integrity = false;
 
     let mut hmac_key_enc = None;
     let mut hmac_val_enc = None;
@@ -425,6 +427,12 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
                         }
                     }
                     "dataIntegrity" => {
+                        if captured_data_integrity {
+                            return Err(
+                                "Duplicate dataIntegrity element in EncryptionInfo".to_string()
+                            );
+                        }
+                        captured_data_integrity = true;
                         for attr_res in e.attributes() {
                             let attr = attr_res.map_err(|err| {
                                 format!("Invalid EncryptionInfo XML attribute: {err}")
@@ -586,21 +594,21 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
     }
 
     let resolved_data_salt = data_salt.ok_or_else(|| "Missing keyData saltValue".to_string())?;
-    if resolved_data_salt.is_empty() || resolved_data_salt.len() > 65_536 {
+    if resolved_data_salt.is_empty() || resolved_data_salt.len() > MAX_SALT_SIZE {
         return Err("Invalid keyData saltValue length".to_string());
     }
     if let Some(ss) = data_salt_size {
-        if ss != resolved_data_salt.len() {
+        if ss == 0 || ss > MAX_SALT_SIZE || ss != resolved_data_salt.len() {
             return Err("keyData saltSize does not match saltValue length".to_string());
         }
     }
 
     let resolved_key_salt = key_salt.ok_or_else(|| "Missing encryptedKey saltValue".to_string())?;
-    if resolved_key_salt.is_empty() || resolved_key_salt.len() > 65_536 {
+    if resolved_key_salt.is_empty() || resolved_key_salt.len() > MAX_SALT_SIZE {
         return Err("Invalid encryptedKey saltValue length".to_string());
     }
     if let Some(ss) = key_salt_size {
-        if ss != resolved_key_salt.len() {
+        if ss == 0 || ss > MAX_SALT_SIZE || ss != resolved_key_salt.len() {
             return Err("encryptedKey saltSize does not match saltValue length".to_string());
         }
     }
@@ -730,13 +738,16 @@ fn decrypt_agile_package(
     }
 
     if let Some((ref enc_hmac_key, ref enc_hmac_val)) = params.data_integrity {
-        let hmac_key_iv = pad_or_truncate(
-            &params
+        let hmac_key_hash = Zeroizing::new(
+            params
                 .data_hash_alg
                 .hash_pair(&params.data_salt, &BLK_HMAC_KEY),
+        );
+        let hmac_key_iv = Zeroizing::new(pad_or_truncate(
+            &hmac_key_hash,
             params.data_block_size,
             0x36,
-        );
+        ));
         let mut hmac_key = Zeroizing::new(enc_hmac_key.clone());
         aes_cbc_decrypt_in_place(secret_key, &hmac_key_iv, &mut hmac_key)?;
         if hmac_key.len() < params.data_hash_size {
@@ -744,13 +755,16 @@ fn decrypt_agile_package(
         }
         hmac_key.truncate(params.data_hash_size);
 
-        let hmac_val_iv = pad_or_truncate(
-            &params
+        let hmac_val_hash = Zeroizing::new(
+            params
                 .data_hash_alg
                 .hash_pair(&params.data_salt, &BLK_HMAC_VALUE),
+        );
+        let hmac_val_iv = Zeroizing::new(pad_or_truncate(
+            &hmac_val_hash,
             params.data_block_size,
             0x36,
-        );
+        ));
         let mut expected_hmac = Zeroizing::new(enc_hmac_val.clone());
         aes_cbc_decrypt_in_place(secret_key, &hmac_val_iv, &mut expected_hmac)?;
         if expected_hmac.len() < params.data_hash_size {
@@ -758,7 +772,7 @@ fn decrypt_agile_package(
         }
         expected_hmac.truncate(params.data_hash_size);
 
-        let actual_hmac = params.data_hash_alg.hmac(&hmac_key, &pkg_bytes);
+        let actual_hmac = Zeroizing::new(params.data_hash_alg.hmac(&hmac_key, &pkg_bytes));
         if !ct_eq(&actual_hmac, &expected_hmac) {
             return Err("EncryptedPackage HMAC integrity verification failed".to_string());
         }
@@ -784,10 +798,12 @@ fn decrypt_agile_package(
     for (seg_idx, chunk) in pkg_bytes.chunks_mut(SEGMENT_SIZE).enumerate() {
         let seg_u32 = u32::try_from(seg_idx)
             .map_err(|_| "EncryptedPackage exceeds maximum segment count".to_string())?;
-        let seg_hash = params
-            .data_hash_alg
-            .hash_pair(&params.data_salt, &seg_u32.to_le_bytes());
-        let seg_iv = pad_or_truncate(&seg_hash, params.data_block_size, 0x36);
+        let seg_hash = Zeroizing::new(
+            params
+                .data_hash_alg
+                .hash_pair(&params.data_salt, &seg_u32.to_le_bytes()),
+        );
+        let seg_iv = Zeroizing::new(pad_or_truncate(&seg_hash, params.data_block_size, 0x36));
         aes_cbc_decrypt_in_place(secret_key, &seg_iv, chunk)?;
     }
     pkg_bytes.truncate(orig_size);
@@ -795,8 +811,11 @@ fn decrypt_agile_package(
 }
 
 fn read_le_u32(slice: &[u8], offset: usize) -> Result<u32, String> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| "Truncated Standard EncryptionInfo stream".to_string())?;
     let bytes: [u8; 4] = slice
-        .get(offset..offset + 4)
+        .get(offset..end)
         .ok_or_else(|| "Truncated Standard EncryptionInfo stream".to_string())?
         .try_into()
         .map_err(|_| "Truncated Standard EncryptionInfo stream".to_string())?;
@@ -1346,5 +1365,36 @@ mod tests {
         info[24..28].copy_from_slice(&0x0000_8004u32.to_le_bytes());
         info[28..32].copy_from_slice(&256u32.to_le_bytes());
         assert!(derive_standard_secret_key(&info, "pw").is_err());
+    }
+
+    #[test]
+    fn agile_xml_rejects_excessive_spin_salt_duplicate_integrity_and_offset_overflow() {
+        let high_spin_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+            <keyData saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="2000001" saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/></keyEncryptor></keyEncryptors>
+        </encryption>"#;
+        assert!(parse_agile_xml(high_spin_xml).is_err());
+
+        let dup_integrity_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+            <keyData saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <dataIntegrity encryptedHmacKey="AAAAAAAAAAAAAAAAAAAAAA==" encryptedHmacValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <dataIntegrity encryptedHmacKey="AAAAAAAAAAAAAAAAAAAAAA==" encryptedHmacValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="10" saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/></keyEncryptor></keyEncryptors>
+        </encryption>"#;
+        assert!(parse_agile_xml(dup_integrity_xml).is_err());
+
+        let huge_salt_b64 = "A".repeat(120);
+        let huge_salt_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+                <keyData saltSize="90" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="{huge_salt_b64}"/>
+                <keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="10" saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/></keyEncryptor></keyEncryptors>
+            </encryption>"#
+        );
+        assert!(parse_agile_xml(&huge_salt_xml).is_err());
+
+        assert!(read_le_u32(&[0u8; 8], usize::MAX).is_err());
     }
 }

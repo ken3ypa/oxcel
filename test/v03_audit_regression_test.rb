@@ -6,6 +6,8 @@ require "date"
 require "open3"
 require "rbconfig"
 require "stringio"
+require "tempfile"
+require "tmpdir"
 require "oxcel"
 require "oxcel/diff"
 require "oxcel/rails"
@@ -347,5 +349,76 @@ class V03AuditRegressionTest < Minitest::Test
     ws.merge_cells("A1:A1")
     bytes = pkg.to_stream.read
     assert_equal [["ok"]], Oxcel.open_bytes(bytes).read("S")
+  end
+
+  def test_reader_iso_dates_leap_second_gregorian_negative_serial_and_sparse_guard
+    base = Oxcel.to_bytes do |wb|
+      wb.add_sheet("S") { |s| s.add_row(["x"]) }
+    end
+
+    iso_xlsx = replace_zip_entry(
+      base,
+      "xl/worksheets/sheet1.xml",
+      '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' \
+      '<sheetData>' \
+      '<row r="1">' \
+      '<c r="A1" t="d"><v>1582-10-10</v></c>' \
+      '<c r="B1" t="d"><v>2026-03-15T10:20:30z</v></c>' \
+      '<c r="C1" t="d"><v>2026-03-15T19:20:30+09:00</v></c>' \
+      '<c r="D1" t="d"><v>2026-03-15T23:59:60Z</v></c>' \
+      '</row>' \
+      '</sheetData></worksheet>'
+    )
+
+    rows = Oxcel.open_bytes(iso_xlsx).read("S")
+    assert_equal Date.new(1582, 10, 10, Date::GREGORIAN), rows[0][0]
+    assert_equal Time.utc(2026, 3, 15, 10, 20, 30), rows[0][1]
+    assert_equal Time.utc(2026, 3, 15, 10, 20, 30), rows[0][2]
+    assert_kind_of Time, rows[0][3]
+
+    sparse_xlsx = replace_zip_entry(
+      base,
+      "xl/worksheets/sheet1.xml",
+      '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' \
+      '<dimension ref="A1:XFD1048576"/>' \
+      '<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>'
+    )
+    assert_raises(Oxcel::Error) { Oxcel.open_bytes(sparse_xlsx).read("S") }
+    assert_raises(Oxcel::Error) { Oxcel.open_bytes(sparse_xlsx).formulas("S") }
+
+    two_rows = Oxcel.to_bytes do |wb|
+      wb.add_sheet("S") do |s|
+        s.add_row([1])
+        s.add_row([2])
+      end
+    end
+    reader = Oxcel.open_bytes(two_rows)
+    assert_raises(Oxcel::ClosedWorkbookError) do
+      reader.each_row("S") do |_row|
+        reader.close
+      end
+    end
+  end
+
+  private
+
+  def replace_zip_entry(zip_bytes, target_name, new_content)
+    Tempfile.create(["zip_patch", ".xlsx"]) do |tmp|
+      tmp.binmode
+      tmp.write(zip_bytes)
+      tmp.flush
+      Dir.mktmpdir do |dir|
+        system("unzip", "-qq", tmp.path, "-d", dir, exception: true)
+        File.binwrite(File.join(dir, target_name), new_content)
+        out_path = File.join(dir, "patched.xlsx")
+        Dir.chdir(dir) do
+          entries = Dir.glob("**/*", File::FNM_DOTMATCH).reject { |p| File.directory?(p) || p == "patched.xlsx" || p.end_with?("/.", "/..") }
+          system("zip", "-qq", "-r", out_path, *entries, exception: true)
+        end
+        File.binread(out_path)
+      end
+    end
   end
 end
