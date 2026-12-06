@@ -118,10 +118,11 @@ module Oxcel
             preserve_leading_empty: true
           ) do |raw_row|
             row_num += 1
+            target_width = raw_row.size if pad_cells && raw_row.size > target_width
             next if row_num <= offset
             break if max_rows && yielded >= max_rows
 
-            width = pad_cells && target_width > raw_row.size ? target_width : raw_row.size
+            width = pad_cells ? target_width : raw_row.size
             cells = Array.new(width) do |col_idx|
               Cell.new(raw_row[col_idx], coordinate: [row_num, col_idx + 1])
             end
@@ -323,8 +324,22 @@ module Oxcel
 
         def open(path_or_io, options = {})
           ext = options[:extension] || options["extension"]
+          password = options[:password] || options["password"]
           expand_merged = options[:expand_merged] || options["expand_merged"] || false
-          Excelx.new(path_or_io, extension: ext, expand_merged: expand_merged)
+          coerce_integers = if options.key?(:coerce_integers)
+                              options[:coerce_integers]
+                            elsif options.key?("coerce_integers")
+                              options["coerce_integers"]
+                            else
+                              true
+                            end
+          Excelx.new(
+            path_or_io,
+            extension: ext,
+            password: password,
+            coerce_integers: coerce_integers,
+            expand_merged: expand_merged
+          )
         end
       end
     end

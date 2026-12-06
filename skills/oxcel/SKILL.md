@@ -160,9 +160,9 @@ end
 1. Start with the lazy-loaded (`autoload`) compatibility adapter for minimal diff first:
    - `Oxcel::Compat::Caxlsx::Package` (or explicit `require "oxcel/compat/caxlsx"`)
    - `Oxcel::Compat::Roo::Excelx` / `Spreadsheet` (or explicit `require "oxcel/compat/roo"`)
-2. Verify cell-value parity in tests or shadow runs using O(1) streaming diff (note: `Oxcel.diff` compares values and sheet names only, not styles):
+2. Verify cell-value, formula, and merged-region parity in tests or shadow runs using O(1) streaming diff (styles and column widths are not compared):
    ```ruby
-   result = Oxcel.diff("before.xlsx", "after.xlsx", tolerance: 1e-9)
+   result = Oxcel.diff("before.xlsx", "after.xlsx", tolerance: 1e-9, check_formulas: true, check_merged: true)
    raise result.to_s if result.different?
    ```
 3. Refactor hot paths to native `Oxcel::Resource` / `Oxcel.each_row`.

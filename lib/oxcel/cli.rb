@@ -40,7 +40,7 @@ module Oxcel
         @stderr.puts("Run `oxcel help` for available commands.")
         2
       end
-    rescue Oxcel::Error, OptionParser::ParseError, ArgumentError => error
+    rescue Oxcel::Error, OptionParser::ParseError, ArgumentError, IndexError => error
       @stderr.puts("Error: #{error.message}")
       2
     end

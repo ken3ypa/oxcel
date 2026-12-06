@@ -579,10 +579,19 @@ fn rewrite_formula_tag_body(inner_xml: &str, orig_row: u32, new_row: u32) -> Str
         return inner_xml.to_string();
     };
     let f_body_end = f_body_start + f_close_rel;
+    let f_open_tag = &inner_xml[f_start..f_body_start];
+    let cleaned_f_open = if extract_attr(f_open_tag, "t") == Some("shared") {
+        let s1 = remove_attr(f_open_tag, "t");
+        let s2 = remove_attr(&s1, "ref");
+        remove_attr(&s2, "si")
+    } else {
+        f_open_tag.to_string()
+    };
     let updated_formula =
         rewrite_formula_row_refs(&inner_xml[f_body_start..f_body_end], orig_row, new_row);
     let mut out = String::with_capacity(inner_xml.len() + 8);
-    out.push_str(&inner_xml[..f_body_start]);
+    out.push_str(&inner_xml[..f_start]);
+    out.push_str(&cleaned_f_open);
     out.push_str(&updated_formula);
     out.push_str(&inner_xml[f_body_end..]);
     out
@@ -592,14 +601,31 @@ fn strip_formula_cached_value(inner_xml: &str) -> String {
     if !inner_xml.contains("<f") {
         return inner_xml.to_string();
     }
-    let Some(v_start) = inner_xml.find("<v") else {
-        return inner_xml.to_string();
-    };
-    if let Some(v_end_rel) = inner_xml[v_start..].find("</v>") {
-        let mut out = String::with_capacity(inner_xml.len());
-        out.push_str(&inner_xml[..v_start]);
-        out.push_str(&inner_xml[v_start + v_end_rel + "</v>".len()..]);
-        return out;
+    let mut search_from = 0;
+    while let Some(rel) = inner_xml[search_from..].find("<v") {
+        let v_start = search_from + rel;
+        let next_byte = inner_xml.as_bytes().get(v_start + 2).copied();
+        if !matches!(next_byte, Some(b'>' | b' ' | b'/')) {
+            search_from = v_start + 2;
+            continue;
+        }
+        let Some(open_end_rel) = inner_xml[v_start..].find('>') else {
+            break;
+        };
+        let open_end = v_start + open_end_rel;
+        if inner_xml.as_bytes().get(open_end.saturating_sub(1)) == Some(&b'/') {
+            let mut out = String::with_capacity(inner_xml.len());
+            out.push_str(&inner_xml[..v_start]);
+            out.push_str(&inner_xml[open_end + 1..]);
+            return out;
+        }
+        if let Some(v_end_rel) = inner_xml[open_end + 1..].find("</v>") {
+            let mut out = String::with_capacity(inner_xml.len());
+            out.push_str(&inner_xml[..v_start]);
+            out.push_str(&inner_xml[open_end + 1 + v_end_rel + "</v>".len()..]);
+            return out;
+        }
+        break;
     }
     inner_xml.to_string()
 }

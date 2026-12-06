@@ -65,7 +65,7 @@ raise result.to_s if result.different?
 `Oxcel.diff` streams both files in lockstep, ignores trailing `nil` differences by default (`ignore_trailing_nils: true`), and reports exact A1 coordinates (`Orders!C42`) when cell values diverge.
 
 > [!NOTE]
-> `Oxcel.diff` compares **cell values and sheet names only**. It does not compare styles, borders, column widths, merged ranges, notes, or data validations. Always visually inspect generated business reports in Excel or LibreOffice before cutting over.
+> By default, `Oxcel.diff` compares cell values and sheet names. Pass `check_formulas: true` and `check_merged: true` to also compare formula expressions and merged-cell regions. Visual styles, borders, column widths, notes, and data validations are not compared, so always inspect generated business reports in Excel or LibreOffice before cutting over.
 
 ### Compatibility Adapter Limitations
 
@@ -73,8 +73,8 @@ raise result.to_s if result.different?
 
 - **Supported**: `add_row` (`style:`, `types:`, `height:`), `column_widths`, `merge_cells`, `auto_filter=`, `sheet_view.pane` (frozen panes), `add_comment` (`ref:`, `text:`, `author:`, `width:`, `height:`), `add_data_validation` (`type: :list` with either quoted literals like `'"Open,Closed"'` or sheet range references like `"Lists!$A$1:$A$10"`), and core style options (`b`, `i`, `u`, `strike`, `sz`, `font_name`, `fg_color`, `bg_color`, `format_code`, `alignment`, `border`).
 - **Warnings on unsupported options**: Unrecognized style keys and non-`:list` data validations emit a `warn` message rather than failing silently. Watch your test stderr during Phase 1 migration.
-- **No-op attributes**: `package.use_shared_strings=` and `package.use_autowidth=` are accepted for source compatibility but have no effect (`rust_xlsxwriter` manages string storage internally, and `constant_memory: true` writes inline strings).
-- **Not supported**: Charts, embedded images, pivot tables, conditional formatting, and cell-level rich text runs.
+- **Compatibility attributes**: `package.use_autowidth = true` applies CJK-aware `autofit(cjk: true)` to sheets without manual `column_widths`. `package.use_shared_strings=` is accepted for source compatibility and ignored (`rust_xlsxwriter` manages string storage internally, and `constant_memory: true` writes inline strings).
+- **Not supported in the compatibility adapter**: Charts, embedded images, tables, conditional formatting, and cell-level rich text runs (all of these are supported in native `Oxcel::Sheet`, except pivot tables).
 
 ---
 

@@ -165,7 +165,7 @@ module Oxcel
     def add_conditional_format(first_row, first_col, last_row, last_col, type:, criteria: nil, value: nil, min_value: nil, max_value: nil, formula: nil, style: nil, bar_color: nil, min_color: nil, mid_color: nil, max_color: nil)
       options = { "type" => type.to_s }
       options["criteria"] = criteria.to_s unless criteria.nil?
-      options["value"] = value unless value.nil?
+      options["value"] = value.is_a?(Symbol) ? value.to_s : value unless value.nil?
       options["min_value"] = min_value.to_f unless min_value.nil?
       options["max_value"] = max_value.to_f unless max_value.nil?
       options["formula"] = formula.to_s unless formula.nil?
