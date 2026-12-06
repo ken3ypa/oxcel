@@ -181,7 +181,7 @@ fn pad_or_truncate(src: &[u8], target_len: usize, fill: u8) -> Vec<u8> {
     out
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf = [0u8; 4];
     let mut count = 0usize;
@@ -306,7 +306,7 @@ fn aes_ecb_decrypt_in_place(key: &[u8], data: &mut [u8]) -> Result<(), String> {
     Ok(())
 }
 
-struct AgileParams {
+pub(crate) struct AgileParams {
     data_salt: Vec<u8>,
     data_block_size: usize,
     data_key_bits: usize,
@@ -324,7 +324,7 @@ struct AgileParams {
     enc_key_value: Vec<u8>,
 }
 
-fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
+pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
     let mut reader = XmlReader::from_str(xml);
     let mut buf = Vec::new();
 

@@ -96,7 +96,13 @@ module Oxcel
             raise ArgumentError, "row_number must be an Integer >= 1"
           end
 
-          (loaded_rows[row_number - 1] || []).dup
+          raw = loaded_rows[row_number - 1]
+          return [] if raw.nil?
+
+          out = raw.dup
+          width = last_column || 0
+          out.fill(nil, out.size...width) if out.size < width
+          out
         end
 
         def cell(row_number, col)
