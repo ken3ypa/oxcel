@@ -836,7 +836,120 @@ class AdvancedFeaturesTest < Minitest::Test
     end
   end
 
+  def test_encrypted_agile_xlsx_decryption_across_reader_schema_roo_and_cli
+    fixture = File.expand_path("fixtures/encrypted_agile.xlsx", __dir__)
+    encrypted_bytes = File.binread(fixture)
+
+    err_missing = assert_raises(Oxcel::FileError) { Oxcel.read(fixture) }
+    assert_includes err_missing.message, "password-protected"
+
+    err_wrong = assert_raises(Oxcel::FileError) { Oxcel.read(fixture, password: "wrong-password") }
+    assert_includes err_wrong.message, "Invalid password"
+
+    expected = [
+      %w[ID Customer Amount],
+      [1, "株式会社サンプル", 125_000],
+      [2, "テスト商事", 88_500]
+    ]
+    assert_equal expected, Oxcel.read(fixture, password: "oxcel-test-pass", coerce_integers: true)
+    assert_equal expected, Oxcel.open_bytes(encrypted_bytes, password: "oxcel-test-pass") { |r| r.read(coerce_integers: true) }
+    assert_equal ["Secret"], Oxcel.sheet_names(fixture, password: "oxcel-test-pass")
+    assert_equal expected, Oxcel.each_row(fixture, password: "oxcel-test-pass", coerce_integers: true).to_a
+
+    hashes = Oxcel.each_hash(fixture, password: "oxcel-test-pass", coerce_integers: true, symbolize_keys: true).to_a
+    assert_equal({ ID: 1, Customer: "株式会社サンプル", Amount: 125_000 }, hashes[0])
+
+    schema = Class.new do
+      include Oxcel::Schema
+
+      column :id, header: "ID", type: :integer, required: true
+      column :customer, header: "Customer", required: true
+      column :amount, header: "Amount", type: :integer, required: true
+    end
+    import_res = schema.import(fixture, password: "oxcel-test-pass")
+    assert import_res.valid?, import_res.to_s
+    assert_equal 2, import_res.valid_count
+    assert_equal "株式会社サンプル", import_res.rows[0][:customer]
+
+    roo = Oxcel::Compat::Roo::Excelx.new(fixture, password: "oxcel-test-pass")
+    assert_equal 125_000, roo.cell(2, "C")
+    roo.close
+
+    ENV["OXCEL_TEST_PW"] = "oxcel-test-pass"
+    begin
+      out = StringIO.new
+      err = StringIO.new
+      assert_equal 0, Oxcel::CLI.run(["head", "--password-env", "OXCEL_TEST_PW", fixture], stdout: out, stderr: err)
+      assert_includes out.string, "株式会社サンプル"
+    ensure
+      ENV.delete("OXCEL_TEST_PW")
+    end
+
+    plain_xls = File.expand_path("fixtures/sample.xls", __dir__)
+    assert_equal ["Legacy"], Oxcel.sheet_names(plain_xls, password: "unused")
+  end
+
+  def test_template_shifts_autofilter_conditional_formatting_data_validations_and_print_area
+    base = Oxcel.to_bytes(constant_memory: false) do |wb|
+      alert = wb.add_style(bg_color: "#FFC7CE")
+      wb.add_sheet("Invoice") do |sheet|
+        sheet.add_row(["Invoice", nil, nil])
+        sheet.add_row(["Date", "{{date}}", nil])
+        sheet.add_row(%w[Item Status Amount])
+        sheet.add_row(["{{items.name}}", "{{items.status}}", "{{items.amount}}"])
+        sheet.add_row(["Total", nil, "{{total}}"])
+        sheet.autofilter(2, 0, 3, 2)
+        sheet.add_conditional_format(3, 2, 3, 2, type: :cell, criteria: :greater_than, value: 1000, style: alert)
+        sheet.add_dropdown(3, 1, 3, 1, %w[Open Paid])
+      end
+    end
+
+    wb_xml = read_zip_entry(base, "xl/workbook.xml")
+    patched_wb_xml = wb_xml.sub(
+      "</workbook>",
+      "<definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'Invoice'!$A$1:$C$5</definedName></definedNames></workbook>"
+    )
+    tmpl = replace_zip_entry(base, "xl/workbook.xml", patched_wb_xml)
+
+    filled = Oxcel::Template.render_bytes(
+      tmpl,
+      {
+        date: "2026-12-06",
+        items: [
+          { name: "Plan A", status: "Paid", amount: 5_000 },
+          { name: "Plan B", status: "Open", amount: 2_000 },
+          { name: "Plan C", status: "Paid", amount: 500 }
+        ],
+        total: 7_500
+      }
+    )
+
+    sheet_xml = read_zip_entry(filled, "xl/worksheets/sheet1.xml")
+    out_wb_xml = read_zip_entry(filled, "xl/workbook.xml")
+
+    assert_includes sheet_xml, 'autoFilter ref="A3:C6"'
+    assert_includes sheet_xml, 'conditionalFormatting sqref="C4:C6"'
+    assert_includes sheet_xml, 'sqref="B4:B6"'
+    assert_includes out_wb_xml, "&apos;Invoice&apos;!$A$1:$C$7"
+
+    rows = Oxcel.open_bytes(filled).read("Invoice", coerce_integers: true)
+    assert_equal 7, rows.size
+    assert_equal ["Total", nil, 7_500], rows[6]
+  end
+
   private
+
+  def read_zip_entry(zip_bytes, target_name)
+    Tempfile.create(["zip_read", ".xlsx"]) do |tmp|
+      tmp.binmode
+      tmp.write(zip_bytes)
+      tmp.flush
+      Dir.mktmpdir do |dir|
+        system("unzip", "-qq", tmp.path, "-d", dir, exception: true)
+        File.binread(File.join(dir, target_name))
+      end
+    end
+  end
 
   def replace_zip_entry(zip_bytes, target_name, new_content)
     Tempfile.create(["zip_patch", ".xlsx"]) do |tmp|

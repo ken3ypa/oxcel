@@ -48,8 +48,8 @@ module Oxcel
     end
     alias reset_configuration! reset_config!
 
-    def open(path_or_io, format: nil)
-      reader = Reader.new(path_or_io, format: format)
+    def open(path_or_io, format: nil, password: nil)
+      reader = Reader.new(path_or_io, format: format, password: password)
       return reader unless block_given?
 
       begin
@@ -59,8 +59,8 @@ module Oxcel
       end
     end
 
-    def open_bytes(bytes, format: nil)
-      reader = Reader.from_bytes(bytes, format: format)
+    def open_bytes(bytes, format: nil, password: nil)
+      reader = Reader.from_bytes(bytes, format: format, password: password)
       return reader unless block_given?
 
       begin
@@ -70,19 +70,19 @@ module Oxcel
       end
     end
 
-    def sheet_names(path_or_io, format: nil)
-      open(path_or_io, format: format, &:sheet_names)
+    def sheet_names(path_or_io, format: nil, password: nil)
+      open(path_or_io, format: format, password: password, &:sheet_names)
     end
 
-    def read(path_or_io, sheet: nil, format: nil, coerce_integers: nil, expand_merged: false)
-      open(path_or_io, format: format) do |reader|
+    def read(path_or_io, sheet: nil, format: nil, password: nil, coerce_integers: nil, expand_merged: false)
+      open(path_or_io, format: format, password: password) do |reader|
         reader.read(sheet, coerce_integers: coerce_integers, expand_merged: expand_merged)
       end
     end
 
-    def each_row(path_or_io, sheet: nil, format: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
+    def each_row(path_or_io, sheet: nil, format: nil, password: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
       if block_given?
-        open(path_or_io, format: format) do |reader|
+        open(path_or_io, format: format, password: password) do |reader|
           reader.each_row(
             sheet,
             coerce_integers: coerce_integers,
@@ -94,7 +94,7 @@ module Oxcel
         end
       else
         Enumerator.new do |yielder|
-          open(path_or_io, format: format) do |reader|
+          open(path_or_io, format: format, password: password) do |reader|
             reader.each_row(
               sheet,
               coerce_integers: coerce_integers,
@@ -107,9 +107,9 @@ module Oxcel
       end
     end
 
-    def each_hash(path_or_io, sheet: nil, format: nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false, &block)
+    def each_hash(path_or_io, sheet: nil, format: nil, password: nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false, &block)
       if block_given?
-        open(path_or_io, format: format) do |reader|
+        open(path_or_io, format: format, password: password) do |reader|
           reader.each_hash(
             sheet,
             headers: headers,
@@ -122,7 +122,7 @@ module Oxcel
         end
       else
         Enumerator.new do |yielder|
-          open(path_or_io, format: format) do |reader|
+          open(path_or_io, format: format, password: password) do |reader|
             reader.each_hash(
               sheet,
               headers: headers,

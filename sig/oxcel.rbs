@@ -121,9 +121,9 @@ module Oxcel
 
     attr_reader path: String?
 
-    def self.from_bytes: (String bytes, ?format: format_option) -> Reader
+    def self.from_bytes: (String bytes, ?format: format_option, ?password: String?) -> Reader
 
-    def initialize: (path_or_io path_or_io, ?format: format_option) -> void
+    def initialize: (path_or_io path_or_io, ?format: format_option, ?password: String?) -> void
     def close: () -> nil
     def closed?: () -> bool
     def sheet_names: () -> Array[String]
@@ -411,9 +411,9 @@ module Oxcel
       ) -> void
       def write_template: (String | _ToPath path, ?sample_rows: Array[untyped], ?dropdown_rows: Integer) -> (String | _ToPath)
       def template_bytes: (?sample_rows: Array[untyped], ?dropdown_rows: Integer) -> String
-      def import: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?max_errors: Integer?) -> ImportResult
-      def each_valid_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?on_error: Proc?) { (Hash[Symbol, untyped], Integer) -> void } -> nil
-                        | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?on_error: Proc?) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
+      def import: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_errors: Integer?) -> ImportResult
+      def each_valid_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: Proc?) { (Hash[Symbol, untyped], Integer) -> void } -> nil
+                        | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: Proc?) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
     end
   end
 
@@ -484,7 +484,7 @@ module Oxcel
       class Excelx
         attr_reader default_sheet: String?
 
-        def initialize: (path_or_io path_or_io, ?file_warning: Symbol, ?extension: format_option, ?coerce_integers: bool, ?expand_merged: bool) -> void
+        def initialize: (path_or_io path_or_io, ?file_warning: Symbol, ?extension: format_option, ?password: String?, ?coerce_integers: bool, ?expand_merged: bool) -> void
         def default_sheet=: (String | Symbol name) -> String
         def sheets: () -> Array[String]
         def sheet: (Integer | String | Symbol index_or_name) -> Sheet
@@ -566,16 +566,16 @@ module Oxcel
   def self.configure: () ?{ (Configuration) -> void } -> Configuration
   def self.reset_config!: () -> Configuration
   alias self.reset_configuration! self.reset_config!
-  def self.open: [U] (path_or_io path_or_io, ?format: format_option) { (Reader) -> U } -> U
-               | (path_or_io path_or_io, ?format: format_option) -> Reader
-  def self.open_bytes: [U] (String bytes, ?format: format_option) { (Reader) -> U } -> U
-                     | (String bytes, ?format: format_option) -> Reader
-  def self.sheet_names: (path_or_io path_or_io, ?format: format_option) -> Array[String]
-  def self.read: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
-  def self.each_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) { (Array[cell_value]) -> void } -> nil
-                   | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) -> Enumerator[Array[cell_value], nil]
-  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
-                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
+  def self.open: [U] (path_or_io path_or_io, ?format: format_option, ?password: String?) { (Reader) -> U } -> U
+               | (path_or_io path_or_io, ?format: format_option, ?password: String?) -> Reader
+  def self.open_bytes: [U] (String bytes, ?format: format_option, ?password: String?) { (Reader) -> U } -> U
+                     | (String bytes, ?format: format_option, ?password: String?) -> Reader
+  def self.sheet_names: (path_or_io path_or_io, ?format: format_option, ?password: String?) -> Array[String]
+  def self.read: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
+  def self.each_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) { (Array[cell_value]) -> void } -> nil
+                   | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) -> Enumerator[Array[cell_value], nil]
+  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
+                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
   def self.write: (String | _ToPath path, ?constant_memory: bool?, ?escape_formulas: bool?) ?{ (Workbook) -> void } -> (String | _ToPath)
   def self.to_bytes: (?constant_memory: bool?, ?escape_formulas: bool?) ?{ (Workbook) -> void } -> String
   def self.formula: (untyped expression) -> Formula

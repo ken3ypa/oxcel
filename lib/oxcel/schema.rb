@@ -282,14 +282,14 @@ module Oxcel
         end
       end
 
-      def import(path_or_io, sheet: nil, format: nil, max_errors: 100)
+      def import(path_or_io, sheet: nil, format: nil, password: nil, max_errors: 100)
         rows = []
         errors = []
         total_rows = 0
         truncated = false
         limit = max_errors && max_errors > 0 ? max_errors : nil
 
-        header_line = stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors, _line, is_header_error|
+        header_line = stream_import(path_or_io, sheet: sheet, format: format, password: password) do |record, row_errors, _line, is_header_error|
           total_rows += 1 unless is_header_error
           if row_errors.empty?
             rows << record
@@ -314,12 +314,12 @@ module Oxcel
         )
       end
 
-      def each_valid_row(path_or_io, sheet: nil, format: nil, on_error: nil)
+      def each_valid_row(path_or_io, sheet: nil, format: nil, password: nil, on_error: nil)
         unless block_given?
-          return enum_for(:each_valid_row, path_or_io, sheet: sheet, format: format, on_error: on_error)
+          return enum_for(:each_valid_row, path_or_io, sheet: sheet, format: format, password: password, on_error: on_error)
         end
 
-        stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors, line_number, _is_header_error|
+        stream_import(path_or_io, sheet: sheet, format: format, password: password) do |record, row_errors, line_number, _is_header_error|
           if row_errors.empty?
             yield record, line_number
           elsif on_error.respond_to?(:call)
@@ -425,11 +425,11 @@ module Oxcel
         parts.empty? ? nil : parts.join("\n")
       end
 
-      def stream_import(path_or_io, sheet:, format:)
+      def stream_import(path_or_io, sheet:, format:, password: nil)
         cfg = _oxcel_schema_config
         cols = cfg.columns
 
-        Oxcel.open(path_or_io, format: format) do |reader|
+        Oxcel.open(path_or_io, format: format, password: password) do |reader|
           target_sheet = sheet
           if target_sheet.nil? && cfg.sheet_name && reader.sheet_names.include?(cfg.sheet_name)
             target_sheet = cfg.sheet_name

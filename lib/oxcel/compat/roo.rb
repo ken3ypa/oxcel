@@ -229,9 +229,9 @@ module Oxcel
       class Excelx
         attr_reader :default_sheet
 
-        def initialize(path_or_io, file_warning: :ignore, extension: nil, coerce_integers: true, expand_merged: false)
+        def initialize(path_or_io, file_warning: :ignore, extension: nil, password: nil, coerce_integers: true, expand_merged: false)
           _ = file_warning
-          @reader = Oxcel::Reader.new(path_or_io, format: extension)
+          @reader = Oxcel::Reader.new(path_or_io, format: extension, password: password)
           @coerce_integers = coerce_integers
           @expand_merged = !!expand_merged
           @sheets_cache = {}

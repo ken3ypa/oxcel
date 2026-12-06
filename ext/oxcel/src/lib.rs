@@ -1,3 +1,4 @@
+mod crypto;
 mod error;
 mod format;
 mod gvl;
@@ -20,8 +21,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_error("ClosedWorkbookError", err_cls)?;
 
     let reader_cls = module.define_class("NativeReader", ruby.class_object())?;
-    reader_cls.define_singleton_method("open", function!(NativeReader::open, 2))?;
-    reader_cls.define_singleton_method("open_bytes", function!(NativeReader::open_bytes, 2))?;
+    reader_cls.define_singleton_method("open", function!(NativeReader::open, 3))?;
+    reader_cls.define_singleton_method("open_bytes", function!(NativeReader::open_bytes, 3))?;
     reader_cls.define_method("close", method!(NativeReader::close, 0))?;
     reader_cls.define_method("closed?", method!(NativeReader::is_closed, 0))?;
     reader_cls.define_method("sheet_names", method!(NativeReader::sheet_names, 0))?;

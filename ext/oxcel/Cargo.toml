@@ -9,12 +9,19 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+aes = "0.9"
 calamine = { version = "0.39", features = ["dates"] }
+cbc = "0.2"
+cfb = "0.16"
 chrono = { version = "0.4", default-features = false }
+ecb = "0.2"
 magnus = "0.9"
 quick-xml = "0.42"
 rb-sys = "0.9"
 rust_xlsxwriter = { version = "0.105", features = ["constant_memory"] }
+sha1 = "0.11"
+sha2 = "0.11"
+zeroize = "1"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [lints]

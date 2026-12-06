@@ -13,7 +13,8 @@ Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and
 |---|---|---|
 | Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative DSL, pre-compiled extractors, optional `fast_pluck true` zero-AR-instantiation path, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS), `escape_formulas true` |
 | Generate upload templates & validate user Excel uploads | `Oxcel::Schema` | Single bidirectional schema for template generation (dropdowns, notes, styles) and O(1) streaming import with A1 error coordinates (`Oxcel::ImportError`) |
-| Fill an existing styled `.xlsx` template | `Oxcel::Template` | Rust-backed GVL-free placeholder replacement (`{{key}}`, repeating `{{items.col}}` rows) preserving logos, styles, borders, and auto-shifting merged regions |
+| Fill an existing styled `.xlsx` template | `Oxcel::Template` | Rust-backed GVL-free placeholder replacement (`{{key}}`, repeating `{{items.col}}` rows) preserving logos, styles, borders, and auto-shifting merged regions, autofilters, conditional formats, data validations, and `_xlnm.Print_Area` |
+| Read password-protected `.xlsx` / `.xlsb` | `password:` option | Native RustCrypto MS-OFFCRYPTO decryption (Agile & Standard) without external tools; in CLI use `--password-env VAR` |
 | Custom multi-sheet report (images, charts, tables, conditional formats, rich text) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell`, `Oxcel.rich_text`, CJK-aware `autofit(cjk: true)` |
 | Stream large `.xlsx` / `.xlsb` files without loading into RAM | `Oxcel.each_row` / `Oxcel.each_hash` | True O(1) Rust streaming; lazy `.first(count)` stops early and closes the file handle automatically |
 | Read spreadsheets with merged group headers | `expand_merged: true` | Sweep-line O(active) merged-cell expansion in both `read` and streaming `each_row` / `each_hash` |
