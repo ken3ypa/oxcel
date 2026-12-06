@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek};
 
@@ -258,34 +258,63 @@ fn data_ref_to_ruby(
 
 /// Tracks merged-cell anchor values using owned Rust `Data` (never Ruby `Value`s) so
 /// merged-range expansion stays 100% GC-safe under streaming and `GC.stress = true`.
+/// Uses a row-ordered sweep line (`O(1)` anchor lookup, `O(active)` per row) and prunes
+/// completed merge anchors as streaming advances.
 struct MergeTracker {
     regions: Vec<Dimensions>,
+    anchor_coords: HashSet<(u32, u32)>,
     anchors: HashMap<(u32, u32), Data>,
+    active: Vec<Dimensions>,
+    next_region_idx: usize,
     max_end_row: u32,
 }
 
 impl MergeTracker {
-    fn new(regions: Vec<Dimensions>) -> Self {
+    fn new(mut regions: Vec<Dimensions>) -> Self {
+        regions.sort_unstable_by_key(|d| (d.start.0, d.start.1));
+        let anchor_coords: HashSet<(u32, u32)> = regions.iter().map(|d| d.start).collect();
         let max_end_row = regions.iter().map(|d| d.end.0).max().unwrap_or(0);
         Self {
             regions,
+            anchor_coords,
             anchors: HashMap::new(),
+            active: Vec::new(),
+            next_region_idx: 0,
             max_end_row,
         }
     }
 
-    fn is_anchor(&self, r: u32, c: u32) -> bool {
-        self.regions.iter().any(|d| d.start == (r, c))
-    }
-
     fn record_if_anchor(&mut self, r: u32, c: u32, val: &DataRef<'_>) {
-        if self.is_anchor(r, c) && !matches!(val, DataRef::Empty) {
+        if self.anchor_coords.contains(&(r, c)) && !matches!(val, DataRef::Empty) {
             self.anchors.insert((r, c), Data::from(val.clone()));
         }
     }
 
+    fn advance_to_row(&mut self, row_idx: u32) {
+        let mut i = 0;
+        while i < self.active.len() {
+            if self.active[i].end.0 < row_idx {
+                let expired = self.active.swap_remove(i);
+                self.anchors.remove(&expired.start);
+            } else {
+                i += 1;
+            }
+        }
+        while self.next_region_idx < self.regions.len()
+            && self.regions[self.next_region_idx].start.0 <= row_idx
+        {
+            let region = self.regions[self.next_region_idx];
+            self.next_region_idx += 1;
+            if region.end.0 >= row_idx {
+                self.active.push(region);
+            } else {
+                self.anchors.remove(&region.start);
+            }
+        }
+    }
+
     fn apply_to_row(
-        &self,
+        &mut self,
         ruby: &Ruby,
         row_pos: (u32, u32),
         rb_row: &RArray,
@@ -294,10 +323,8 @@ impl MergeTracker {
         coerce_integers: bool,
     ) -> Result<(), Error> {
         let (row_idx, start_col) = row_pos;
-        for d in &self.regions {
-            if row_idx < d.start.0 || row_idx > d.end.0 {
-                continue;
-            }
+        self.advance_to_row(row_idx);
+        for d in &self.active {
             let Some(anchor) = self.anchors.get(&d.start) else {
                 continue;
             };
@@ -320,11 +347,20 @@ impl MergeTracker {
         Ok(())
     }
 
-    fn has_active_merge_at_row(&self, row_idx: u32) -> bool {
-        self.regions.iter().any(|d| {
-            row_idx >= d.start.0 && row_idx <= d.end.0 && self.anchors.contains_key(&d.start)
-        })
+    fn has_active_merge_at_row(&mut self, row_idx: u32) -> bool {
+        self.advance_to_row(row_idx);
+        self.active
+            .iter()
+            .any(|d| self.anchors.contains_key(&d.start))
     }
+}
+
+#[derive(Clone, Copy)]
+struct StreamOptions {
+    coerce_integers: bool,
+    skip_empty: bool,
+    expand_merged: bool,
+    preserve_leading_empty: bool,
 }
 
 /// Core streaming cell-to-row loop shared by XLSX and XLSB cell readers.
@@ -335,8 +371,7 @@ fn stream_cells<'a, I, E>(
     name: &str,
     dims: Dimensions,
     mut next_cell: I,
-    coerce_integers: bool,
-    skip_empty: bool,
+    opts: StreamOptions,
     mut merge_tracker: Option<MergeTracker>,
 ) -> Result<(), Error>
 where
@@ -366,27 +401,32 @@ where
         if let Some(ref mut tracker) = merge_tracker {
             tracker.record_if_anchor(r, c, cell.get_value());
         }
-        let val = data_ref_to_ruby(ruby, cell.get_value(), coerce_integers)?;
+        let val = data_ref_to_ruby(ruby, cell.get_value(), opts.coerce_integers)?;
 
         match current_row_idx {
             None => {
+                if opts.preserve_leading_empty && !opts.skip_empty && r > 0 {
+                    for _ in 0..r {
+                        let _: Value = ruby.yield_value(ruby.ary_new())?;
+                    }
+                }
                 current_row_idx = Some(r);
                 current_row = Some(ruby.ary_new_capa(initial_capa));
                 current_row_has_non_nil = false;
             }
             Some(prev_r) if r != prev_r => {
                 if let Some(rb_row) = current_row.take() {
-                    if let Some(ref tracker) = merge_tracker {
+                    if let Some(ref mut tracker) = merge_tracker {
                         tracker.apply_to_row(
                             ruby,
                             (prev_r, start_col),
                             &rb_row,
                             &mut current_row_has_non_nil,
                             &mut observed_max_cols,
-                            coerce_integers,
+                            opts.coerce_integers,
                         )?;
                     }
-                    if !skip_empty || current_row_has_non_nil {
+                    if !opts.skip_empty || current_row_has_non_nil {
                         let _: Value = ruby.yield_value(rb_row)?;
                     }
                 }
@@ -395,9 +435,9 @@ where
                     let blank_width = observed_max_cols.min(EXCEL_MAX_COL_COUNT);
                     for gap_r in (prev_r + 1)..r {
                         let has_merge = merge_tracker
-                            .as_ref()
+                            .as_mut()
                             .is_some_and(|t| t.has_active_merge_at_row(gap_r));
-                        if skip_empty && !has_merge {
+                        if opts.skip_empty && !has_merge {
                             continue;
                         }
                         let blank = ruby.ary_new_capa(blank_width);
@@ -405,17 +445,17 @@ where
                             blank.push(ruby.qnil())?;
                         }
                         let mut gap_non_nil = false;
-                        if let Some(ref tracker) = merge_tracker {
+                        if let Some(ref mut tracker) = merge_tracker {
                             tracker.apply_to_row(
                                 ruby,
                                 (gap_r, start_col),
                                 &blank,
                                 &mut gap_non_nil,
                                 &mut observed_max_cols,
-                                coerce_integers,
+                                opts.coerce_integers,
                             )?;
                         }
-                        if !skip_empty || gap_non_nil {
+                        if !opts.skip_empty || gap_non_nil {
                             let _: Value = ruby.yield_value(blank)?;
                         }
                     }
@@ -441,21 +481,21 @@ where
     }
 
     if let (Some(last_r), Some(rb_row)) = (current_row_idx, current_row.take()) {
-        if let Some(ref tracker) = merge_tracker {
+        if let Some(ref mut tracker) = merge_tracker {
             tracker.apply_to_row(
                 ruby,
                 (last_r, start_col),
                 &rb_row,
                 &mut current_row_has_non_nil,
                 &mut observed_max_cols,
-                coerce_integers,
+                opts.coerce_integers,
             )?;
         }
-        if !skip_empty || current_row_has_non_nil {
+        if !opts.skip_empty || current_row_has_non_nil {
             let _: Value = ruby.yield_value(rb_row)?;
         }
 
-        if let Some(ref tracker) = merge_tracker {
+        if let Some(ref mut tracker) = merge_tracker {
             if tracker.max_end_row > last_r {
                 let blank_width = observed_max_cols.min(EXCEL_MAX_COL_COUNT);
                 for tail_r in (last_r + 1)..=tracker.max_end_row {
@@ -473,9 +513,9 @@ where
                         &tail_row,
                         &mut tail_non_nil,
                         &mut observed_max_cols,
-                        coerce_integers,
+                        opts.coerce_integers,
                     )?;
-                    if !skip_empty || tail_non_nil {
+                    if !opts.skip_empty || tail_non_nil {
                         let _: Value = ruby.yield_value(tail_row)?;
                     }
                 }
@@ -490,11 +530,9 @@ fn stream_xlsx_rows<RS: Read + Seek>(
     ruby: &Ruby,
     xlsx: &mut Xlsx<RS>,
     name: &str,
-    coerce_integers: bool,
-    skip_empty: bool,
-    expand_merged: bool,
+    opts: StreamOptions,
 ) -> Result<(), Error> {
-    let merge_tracker = if expand_merged {
+    let merge_tracker = if opts.expand_merged {
         let regions = xlsx.merge_cells_by_sheet_name(name).map_err(|e| {
             oxcel_err(
                 ruby,
@@ -515,26 +553,16 @@ fn stream_xlsx_rows<RS: Read + Seek>(
         .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
     let dims = reader.dimensions();
 
-    stream_cells(
-        ruby,
-        name,
-        dims,
-        || reader.next_cell(),
-        coerce_integers,
-        skip_empty,
-        merge_tracker,
-    )
+    stream_cells(ruby, name, dims, || reader.next_cell(), opts, merge_tracker)
 }
 
 fn stream_xlsb_rows<RS: Read + Seek>(
     ruby: &Ruby,
     xlsb: &mut Xlsb<RS>,
     name: &str,
-    coerce_integers: bool,
-    skip_empty: bool,
-    expand_merged: bool,
+    opts: StreamOptions,
 ) -> Result<(), Error> {
-    let merge_tracker = if expand_merged {
+    let merge_tracker = if opts.expand_merged {
         let regions = xlsb.merge_cells_by_sheet_name(name).map_err(|e| {
             oxcel_err(
                 ruby,
@@ -555,15 +583,7 @@ fn stream_xlsb_rows<RS: Read + Seek>(
         .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
     let dims = reader.dimensions();
 
-    stream_cells(
-        ruby,
-        name,
-        dims,
-        || reader.next_cell(),
-        coerce_integers,
-        skip_empty,
-        merge_tracker,
-    )
+    stream_cells(ruby, name, dims, || reader.next_cell(), opts, merge_tracker)
 }
 
 enum OpenError {
@@ -943,6 +963,7 @@ impl NativeReader {
         coerce_integers: bool,
         skip_empty: bool,
         expand_merged: bool,
+        preserve_leading_empty: bool,
     ) -> Result<Value, Error> {
         if !ruby.block_given() {
             return Err(Error::new(
@@ -951,50 +972,29 @@ impl NativeReader {
             ));
         }
 
+        let opts = StreamOptions {
+            coerce_integers,
+            skip_empty,
+            expand_merged,
+            preserve_leading_empty,
+        };
+
         rb_self.with_source_mut(ruby, |src| {
             match src {
                 WorkbookSource::File(Sheets::Xlsx(xlsx)) => {
-                    stream_xlsx_rows(
-                        ruby,
-                        xlsx,
-                        &name,
-                        coerce_integers,
-                        skip_empty,
-                        expand_merged,
-                    )?;
+                    stream_xlsx_rows(ruby, xlsx, &name, opts)?;
                     return Ok(ruby.qnil().as_value());
                 }
                 WorkbookSource::Memory(Sheets::Xlsx(xlsx)) => {
-                    stream_xlsx_rows(
-                        ruby,
-                        xlsx,
-                        &name,
-                        coerce_integers,
-                        skip_empty,
-                        expand_merged,
-                    )?;
+                    stream_xlsx_rows(ruby, xlsx, &name, opts)?;
                     return Ok(ruby.qnil().as_value());
                 }
                 WorkbookSource::File(Sheets::Xlsb(xlsb)) => {
-                    stream_xlsb_rows(
-                        ruby,
-                        xlsb,
-                        &name,
-                        coerce_integers,
-                        skip_empty,
-                        expand_merged,
-                    )?;
+                    stream_xlsb_rows(ruby, xlsb, &name, opts)?;
                     return Ok(ruby.qnil().as_value());
                 }
                 WorkbookSource::Memory(Sheets::Xlsb(xlsb)) => {
-                    stream_xlsb_rows(
-                        ruby,
-                        xlsb,
-                        &name,
-                        coerce_integers,
-                        skip_empty,
-                        expand_merged,
-                    )?;
+                    stream_xlsb_rows(ruby, xlsb, &name, opts)?;
                     return Ok(ruby.qnil().as_value());
                 }
                 _ => {}
@@ -1011,6 +1011,14 @@ impl NativeReader {
                     )
                 })?;
                 expand_range_merged(&mut range, &merged);
+            }
+
+            if preserve_leading_empty && !skip_empty {
+                if let Some((start_r, _)) = range.start() {
+                    for _ in 0..start_r {
+                        let _: Value = ruby.yield_value(ruby.ary_new())?;
+                    }
+                }
             }
 
             for row in range.rows() {

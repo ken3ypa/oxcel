@@ -11,6 +11,10 @@ use rust_xlsxwriter::{
 use crate::error::{closed_err, file_err, oxcel_err};
 use crate::format::{build_format, parse_color};
 use crate::gvl::without_gvl;
+use crate::rich::{
+    add_conditional_format as apply_conditional_format, add_table as apply_table,
+    cjk_display_width, insert_chart as apply_chart, insert_image as apply_image,
+};
 
 const EXCEL_MAX_COL: usize = 16_383;
 
@@ -28,6 +32,7 @@ fn escape_formula_str(s: &str) -> Cow<'_, str> {
 struct WriterState {
     workbook: Option<Workbook>,
     formats: Vec<Format>,
+    sheet_col_widths: Vec<Vec<f64>>,
     default_date_format: Format,
     default_datetime_format: Format,
     default_plain_format: Format,
@@ -43,12 +48,24 @@ struct WriteCtx<'a> {
     ruby: &'a Ruby,
     ws: &'a mut rust_xlsxwriter::Worksheet,
     formats: &'a [Format],
+    col_widths: &'a mut Vec<f64>,
     default_date_fmt: &'a Format,
     default_datetime_fmt: &'a Format,
+    default_plain_fmt: &'a Format,
     escape_formulas: bool,
 }
 
 impl<'a> WriteCtx<'a> {
+    fn record_width(&mut self, col: u16, width: f64) {
+        let idx = usize::from(col);
+        if idx >= self.col_widths.len() {
+            self.col_widths.resize(idx + 1, 0.0);
+        }
+        if width > self.col_widths[idx] {
+            self.col_widths[idx] = width;
+        }
+    }
+
     fn write_string_value(
         &mut self,
         row: u32,
@@ -62,6 +79,7 @@ impl<'a> WriteCtx<'a> {
         } else {
             Cow::Borrowed(text)
         };
+        self.record_width(col, cjk_display_width(sanitized.as_ref()));
         match fmt {
             Some(f) => self
                 .ws
@@ -181,6 +199,55 @@ impl<'a> WriteCtx<'a> {
             return self.write_datetime_value(row, col, val, fmt);
         }
 
+        if val.respond_to("_oxcel_rich_segments", false)? {
+            let segs_val: Value = val.funcall("_oxcel_rich_segments", ())?;
+            let segs_arr = RArray::from_value(segs_val).ok_or_else(|| {
+                Error::new(
+                    ruby.exception_type_error(),
+                    "rich_text segments must be an Array",
+                )
+            })?;
+            let mut owned: Vec<(Option<usize>, String)> = Vec::with_capacity(segs_arr.len());
+            let mut combined_width = 0.0_f64;
+            for (idx, item) in segs_arr.into_iter().enumerate() {
+                let pair = RArray::from_value(item).ok_or_else(|| {
+                    Error::new(
+                        ruby.exception_type_error(),
+                        "each rich_text segment must be [text, style_id]",
+                    )
+                })?;
+                let mut text: String = pair.entry(0)?;
+                if idx == 0 && self.escape_formulas {
+                    text = escape_formula_str(&text).into_owned();
+                }
+                let style_id: Option<usize> = pair.entry(1)?;
+                combined_width += cjk_display_width(&text);
+                owned.push((style_id, text));
+            }
+            self.record_width(col, combined_width);
+            let mut rich_refs: Vec<(&Format, &str)> = Vec::with_capacity(owned.len());
+            for (style_id, text) in &owned {
+                let seg_fmt = match style_id {
+                    Some(id) => self.formats.get(*id).ok_or_else(|| {
+                        Error::new(
+                            ruby.exception_arg_error(),
+                            format!("invalid format_id: {id}"),
+                        )
+                    })?,
+                    None => self.default_plain_fmt,
+                };
+                rich_refs.push((seg_fmt, text.as_str()));
+            }
+            match fmt {
+                Some(f) => self
+                    .ws
+                    .write_rich_string_with_format(row, col, &rich_refs, f),
+                None => self.ws.write_rich_string(row, col, &rich_refs),
+            }
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            return Ok(());
+        }
+
         if val.respond_to("_oxcel_formula", false)? {
             let formula: String = val.funcall("_oxcel_formula", ())?;
             match fmt {
@@ -224,6 +291,7 @@ impl<'a> WriteCtx<'a> {
             let dt = WriteDateTime::from_ymd(y, m, d)
                 .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
             let use_fmt = fmt.unwrap_or(self.default_date_fmt);
+            self.record_width(col, 10.0);
             self.ws
                 .write_datetime_with_format(row, col, &dt, use_fmt)
                 .map_err(|e| oxcel_err(ruby, e.to_string()))?;
@@ -333,6 +401,7 @@ impl NativeWriter {
             state: RefCell::new(WriterState {
                 workbook: Some(Workbook::new()),
                 formats: Vec::new(),
+                sheet_col_widths: Vec::new(),
                 default_date_format: Format::new().set_num_format(&df),
                 default_datetime_format: Format::new().set_num_format(&dtf),
                 default_plain_format: Format::new(),
@@ -397,6 +466,7 @@ impl NativeWriter {
         };
         ws.set_name(&name)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        st.sheet_col_widths.push(Vec::new());
         Ok(idx)
     }
 
@@ -414,10 +484,11 @@ impl NativeWriter {
         let WriterState {
             workbook,
             formats,
+            sheet_col_widths,
             default_date_format,
             default_datetime_format,
+            default_plain_format,
             escape_formulas,
-            ..
         } = &mut *st;
         let wb = workbook
             .as_mut()
@@ -434,13 +505,21 @@ impl NativeWriter {
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        let col_widths = sheet_col_widths.get_mut(sheet_idx).ok_or_else(|| {
+            Error::new(
+                ruby.exception_arg_error(),
+                format!("invalid sheet index: {sheet_idx}"),
+            )
+        })?;
 
         let mut ctx = WriteCtx {
             ruby,
             ws,
             formats,
+            col_widths,
             default_date_fmt: default_date_format,
             default_datetime_fmt: default_datetime_format,
+            default_plain_fmt: default_plain_format,
             escape_formulas: *escape_formulas,
         };
         ctx.write_row(row_idx, values, row_fmt, &col_ids)
@@ -460,10 +539,11 @@ impl NativeWriter {
         let WriterState {
             workbook,
             formats,
+            sheet_col_widths,
             default_date_format,
             default_datetime_format,
+            default_plain_format,
             escape_formulas,
-            ..
         } = &mut *st;
         let wb = workbook
             .as_mut()
@@ -480,13 +560,21 @@ impl NativeWriter {
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        let col_widths = sheet_col_widths.get_mut(sheet_idx).ok_or_else(|| {
+            Error::new(
+                ruby.exception_arg_error(),
+                format!("invalid sheet index: {sheet_idx}"),
+            )
+        })?;
 
         let mut ctx = WriteCtx {
             ruby,
             ws,
             formats,
+            col_widths,
             default_date_fmt: default_date_format,
             default_datetime_fmt: default_datetime_format,
+            default_plain_fmt: default_plain_format,
             escape_formulas: *escape_formulas,
         };
         let mut count = 0usize;
@@ -531,10 +619,11 @@ impl NativeWriter {
         let WriterState {
             workbook,
             formats,
+            sheet_col_widths,
             default_date_format,
             default_datetime_format,
+            default_plain_format,
             escape_formulas,
-            ..
         } = &mut *st;
         let wb = workbook
             .as_mut()
@@ -551,13 +640,21 @@ impl NativeWriter {
         let ws = wb
             .worksheet_from_index(sheet_idx)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        let col_widths = sheet_col_widths.get_mut(sheet_idx).ok_or_else(|| {
+            Error::new(
+                ruby.exception_arg_error(),
+                format!("invalid sheet index: {sheet_idx}"),
+            )
+        })?;
 
         let mut ctx = WriteCtx {
             ruby,
             ws,
             formats,
+            col_widths,
             default_date_fmt: default_date_format,
             default_datetime_fmt: default_datetime_format,
+            default_plain_fmt: default_plain_format,
             escape_formulas: *escape_formulas,
         };
         ctx.write_cell(row_idx, col_idx, val, fmt)
@@ -681,6 +778,128 @@ impl NativeWriter {
             ws.autofit();
             Ok(())
         })
+    }
+
+    pub fn autofit_cjk(
+        ruby: &Ruby,
+        rb_self: &Self,
+        sheet_idx: usize,
+        min_width: Option<f64>,
+        max_width: Option<f64>,
+    ) -> Result<(), Error> {
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        let WriterState {
+            workbook,
+            sheet_col_widths,
+            ..
+        } = &mut *st;
+        let wb = workbook
+            .as_mut()
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
+        let ws = wb
+            .worksheet_from_index(sheet_idx)
+            .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        let widths = sheet_col_widths.get(sheet_idx).ok_or_else(|| {
+            Error::new(
+                ruby.exception_arg_error(),
+                format!("invalid sheet index: {sheet_idx}"),
+            )
+        })?;
+        let min_w = min_width.unwrap_or(8.0);
+        let max_w = max_width.unwrap_or(60.0);
+        for (col_idx, raw_width) in widths.iter().enumerate() {
+            if *raw_width <= 0.0 {
+                continue;
+            }
+            if let Ok(col) = u16::try_from(col_idx) {
+                let target = (*raw_width + 2.5).clamp(min_w, max_w);
+                ws.set_column_width(col, target)
+                    .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Ruby FFI method signature for image insertion"
+    )]
+    pub fn insert_image(
+        ruby: &Ruby,
+        rb_self: &Self,
+        sheet_idx: usize,
+        row: u32,
+        col: u16,
+        source: Value,
+        is_bytes: bool,
+        opts: RHash,
+    ) -> Result<(), Error> {
+        rb_self.with_worksheet(ruby, sheet_idx, |ws| {
+            apply_image(ruby, ws, row, col, source, is_bytes, opts)
+        })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Ruby FFI method signature for worksheet table creation"
+    )]
+    pub fn add_table(
+        ruby: &Ruby,
+        rb_self: &Self,
+        sheet_idx: usize,
+        first_row: u32,
+        first_col: u16,
+        last_row: u32,
+        last_col: u16,
+        opts: RHash,
+    ) -> Result<(), Error> {
+        rb_self.with_worksheet(ruby, sheet_idx, |ws| {
+            apply_table(ruby, ws, (first_row, first_col, last_row, last_col), opts)
+        })
+    }
+
+    pub fn insert_chart(
+        ruby: &Ruby,
+        rb_self: &Self,
+        sheet_idx: usize,
+        row: u32,
+        col: u16,
+        opts: RHash,
+    ) -> Result<(), Error> {
+        rb_self.with_worksheet(ruby, sheet_idx, |ws| apply_chart(ruby, ws, row, col, opts))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Ruby FFI method signature for conditional formatting"
+    )]
+    pub fn add_conditional_format(
+        ruby: &Ruby,
+        rb_self: &Self,
+        sheet_idx: usize,
+        first_row: u32,
+        first_col: u16,
+        last_row: u32,
+        last_col: u16,
+        opts: RHash,
+    ) -> Result<(), Error> {
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        let WriterState {
+            workbook, formats, ..
+        } = &mut *st;
+        let wb = workbook
+            .as_mut()
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
+        let ws = wb
+            .worksheet_from_index(sheet_idx)
+            .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        apply_conditional_format(
+            ruby,
+            ws,
+            formats,
+            (first_row, first_col, last_row, last_col),
+            opts,
+        )
     }
 
     pub fn set_tab_color(

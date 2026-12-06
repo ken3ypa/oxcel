@@ -1,0 +1,203 @@
+# frozen_string_literal: true
+
+require "csv"
+require "optparse"
+require_relative "../oxcel"
+
+module Oxcel
+  # Command-line interface for inspecting, previewing, diffing, and converting spreadsheets.
+  class CLI
+    def self.run(argv = ARGV, stdout: $stdout, stderr: $stderr)
+      new(stdout: stdout, stderr: stderr).run(argv)
+    end
+
+    def initialize(stdout: $stdout, stderr: $stderr)
+      @stdout = stdout
+      @stderr = stderr
+    end
+
+    def run(argv)
+      args = argv.dup
+      command = args.shift
+
+      case command
+      when nil, "help", "-h", "--help"
+        print_help
+        0
+      when "version", "-v", "--version"
+        @stdout.puts("oxcel #{Oxcel::VERSION}")
+        0
+      when "inspect"
+        run_inspect(args)
+      when "head"
+        run_head(args)
+      when "diff"
+        run_diff(args)
+      when "to-csv"
+        run_to_csv(args)
+      else
+        @stderr.puts("Unknown command: #{command}")
+        @stderr.puts("Run `oxcel help` for available commands.")
+        2
+      end
+    rescue Oxcel::Error, OptionParser::ParseError, ArgumentError => error
+      @stderr.puts("Error: #{error.message}")
+      2
+    end
+
+    private
+
+    def print_help
+      @stdout.puts <<~USAGE
+        oxcel #{Oxcel::VERSION} - Fast Rust-backed spreadsheet CLI
+
+        Usage:
+          oxcel inspect <file>                                    Show sheets, dimensions, merged regions, and formulas
+          oxcel head [-n 20] [-s SHEET] [--expand-merged] <file>  Preview leading rows as a table
+          oxcel diff [--tolerance N] [--formulas] [--merged] <left> <right>
+                                                                  Compare two workbooks (exit 1 if different)
+          oxcel to-csv [-s SHEET] [--expand-merged] <file>        Stream a sheet to CSV on stdout
+          oxcel version                                           Print oxcel version
+      USAGE
+    end
+
+    def run_inspect(args)
+      format = nil
+      parser = OptionParser.new do |opts|
+        opts.on("-f", "--format FORMAT", "Explicit format (xlsx, xlsm, xlsb, xls, ods)") { |val| format = val }
+      end
+      parser.parse!(args)
+      path = args.shift
+      raise ArgumentError, "file path is required" if path.nil?
+
+      Oxcel.open(path, format: format) do |reader|
+        metadata = reader.sheets_metadata
+        @stdout.puts("File: #{path}")
+        @stdout.puts("Sheets (#{metadata.size}):")
+        metadata.each_with_index do |sheet_meta, index|
+          name = sheet_meta[:name]
+          rows, cols = reader.dimensions(name)
+          merged_count = reader.merged_regions(name).size
+          formula_count = reader.formulas(name).size
+          @stdout.puts(
+            "  [#{index}] #{name} (#{sheet_meta[:visibility]}, #{sheet_meta[:type]}) " \
+            "rows=#{rows} cols=#{cols} merged=#{merged_count} formulas=#{formula_count}"
+          )
+        end
+      end
+      0
+    end
+
+    def run_head(args)
+      limit = 20
+      sheet = nil
+      format = nil
+      expand_merged = false
+
+      parser = OptionParser.new do |opts|
+        opts.on("-n", "--rows COUNT", Integer, "Number of rows to preview (default: 20)") { |val| limit = val }
+        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
+        opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
+        opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
+      end
+      parser.parse!(args)
+      path = args.shift
+      raise ArgumentError, "file path is required" if path.nil?
+
+      rows = Oxcel.each_row(
+        path,
+        sheet: sheet,
+        format: format,
+        coerce_integers: true,
+        expand_merged: expand_merged
+      ).first(limit)
+
+      if rows.empty?
+        @stdout.puts("(empty sheet)")
+        return 0
+      end
+
+      formatted = rows.map { |row| row.map { |cell| cell.nil? ? "" : cell.to_s } }
+      col_count = formatted.map(&:size).max || 0
+      widths = Array.new(col_count, 0)
+      formatted.each do |row|
+        row.each_with_index do |text, col_idx|
+          len = text.length
+          widths[col_idx] = len if len > widths[col_idx]
+        end
+      end
+
+      formatted.each_with_index do |row, row_idx|
+        line = widths.each_with_index.map do |width, col_idx|
+          (row[col_idx] || "").ljust(width)
+        end.join(" | ")
+        @stdout.puts(line)
+        if row_idx == 0 && formatted.size > 1
+          @stdout.puts(widths.map { |width| "-" * [width, 1].max }.join("-+-"))
+        end
+      end
+      0
+    end
+
+    def run_diff(args)
+      tolerance = 0.0
+      max_diffs = 100
+      check_formulas = false
+      check_merged = false
+
+      parser = OptionParser.new do |opts|
+        opts.on("--tolerance FLOAT", Float, "Numeric tolerance (default: 0.0)") { |val| tolerance = val }
+        opts.on("--max-diffs COUNT", Integer, "Maximum differences to report (default: 100)") { |val| max_diffs = val }
+        opts.on("--formulas", "Also compare formula expressions") { check_formulas = true }
+        opts.on("--merged", "Also compare merged cell regions") { check_merged = true }
+      end
+      parser.parse!(args)
+      left = args.shift
+      right = args.shift
+      raise ArgumentError, "two file paths are required" if left.nil? || right.nil?
+
+      result = Oxcel.diff(
+        left,
+        right,
+        tolerance: tolerance,
+        max_diffs: max_diffs,
+        check_formulas: check_formulas,
+        check_merged: check_merged
+      )
+      @stdout.puts(result.to_s)
+      result.identical? ? 0 : 1
+    end
+
+    def run_to_csv(args)
+      sheet = nil
+      format = nil
+      expand_merged = false
+
+      parser = OptionParser.new do |opts|
+        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
+        opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
+        opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
+      end
+      parser.parse!(args)
+      path = args.shift
+      raise ArgumentError, "file path is required" if path.nil?
+
+      Oxcel.each_row(
+        path,
+        sheet: sheet,
+        format: format,
+        coerce_integers: true,
+        expand_merged: expand_merged
+      ) do |row|
+        @stdout.write(CSV.generate_line(row.map { |cell| cell.is_a?(CellError) ? cell.code : cell }))
+      end
+      0
+    end
+
+    def parse_sheet_arg(val)
+      return val.to_i if val.match?(/\A\d+\z/)
+
+      val
+    end
+  end
+end

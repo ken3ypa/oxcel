@@ -11,13 +11,17 @@ Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and
 
 | Task | Preferred API | Why |
 |---|---|---|
-| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative DSL, pre-compiled extractors, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS), optional `escape_formulas true` |
-| Custom multi-sheet report (merges, notes, dropdowns, page setup) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell` |
+| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative DSL, pre-compiled extractors, optional `fast_pluck true` zero-AR-instantiation path, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS), `escape_formulas true` |
+| Generate upload templates & validate user Excel uploads | `Oxcel::Schema` | Single bidirectional schema for template generation (dropdowns, notes, styles) and O(1) streaming import with A1 error coordinates (`Oxcel::ImportError`) |
+| Fill an existing styled `.xlsx` template | `Oxcel::Template` | Rust-backed GVL-free placeholder replacement (`{{key}}`, repeating `{{items.col}}` rows) preserving logos, styles, borders, and auto-shifting merged regions |
+| Custom multi-sheet report (images, charts, tables, conditional formats, rich text) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell`, `Oxcel.rich_text`, CJK-aware `autofit(cjk: true)` |
 | Stream large `.xlsx` / `.xlsb` files without loading into RAM | `Oxcel.each_row` / `Oxcel.each_hash` | True O(1) Rust streaming; lazy `.first(count)` stops early and closes the file handle automatically |
-| Read spreadsheets with merged group headers | `expand_merged: true` | Propagates top-left merged-cell values across the full merged region in both `read` and streaming `each_row` / `each_hash` |
+| Read spreadsheets with merged group headers | `expand_merged: true` | Sweep-line O(active) merged-cell expansion in both `read` and streaming `each_row` / `each_hash` |
+| Inspect, preview, diff, or convert files from terminal | `oxcel` CLI (`exe/oxcel`) | `oxcel inspect`, `oxcel head`, `oxcel diff --formulas --merged`, `oxcel to-csv` |
+| Assert spreadsheet outputs in Minitest / RSpec | `require "oxcel/testing"` | `assert_xlsx_equal`, `assert_xlsx_sheet`, `assert_xlsx_rows`, and RSpec `have_sheet(...).with_rows(...)` |
 | Inspect metadata (sheets, dimensions, merged ranges, formulas) | `Oxcel.open` / `Oxcel.open_bytes` | Works on file paths, `Pathname`, `IO`, `StringIO`, `Tempfile`, raw bytes (magic-byte format detection); O(1) `dimensions` on `.xlsx`/`.xlsb` |
 | Rails controller download | `render xlsx:` inside `respond_to` | Railtie auto-registers `:xlsx` MIME type and `ActionController` renderer |
-| Incremental migration from `caxlsx` | `require "oxcel/compat/caxlsx"` | `Oxcel::Compat::Caxlsx::Package` + `Oxcel.diff` value-parity verification |
+| Incremental migration from `caxlsx` | `require "oxcel/compat/caxlsx"` | `Oxcel::Compat::Caxlsx::Package` + `Oxcel.diff` parity verification (`check_formulas:`, `check_merged:`) |
 | Incremental migration from `roo` | `require "oxcel/compat/roo"` | 1-indexed `Oxcel::Compat::Roo::Excelx` / `Spreadsheet.open` (with `pad_cells:`, `allow_missing_headers:`, `expand_merged:`) |
 
 ## Core Usage Patterns

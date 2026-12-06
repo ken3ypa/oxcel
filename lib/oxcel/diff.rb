@@ -54,12 +54,22 @@ module Oxcel
 
   # Result of comparing two workbooks via `Oxcel.diff`.
   class DiffResult
-    attr_reader :left_sheets, :right_sheets, :differences, :truncated
+    attr_reader :left_sheets, :right_sheets, :differences, :formula_differences, :merged_differences, :truncated
 
-    def initialize(left_sheets:, right_sheets:, differences:, truncated: false, sheet_names_matched: nil)
+    def initialize(
+      left_sheets:,
+      right_sheets:,
+      differences:,
+      formula_differences: [],
+      merged_differences: {},
+      truncated: false,
+      sheet_names_matched: nil
+    )
       @left_sheets = left_sheets
       @right_sheets = right_sheets
       @differences = differences
+      @formula_differences = formula_differences
+      @merged_differences = merged_differences
       @truncated = truncated
       @sheet_names_matched = sheet_names_matched.nil? ? (left_sheets == right_sheets) : sheet_names_matched
     end
@@ -69,7 +79,7 @@ module Oxcel
     end
 
     def identical?
-      @sheet_names_matched && @differences.empty?
+      @sheet_names_matched && @differences.empty? && @formula_differences.empty? && @merged_differences.empty?
     end
 
     def different?
@@ -91,6 +101,12 @@ module Oxcel
         suffix = @truncated ? "+ (truncated)" : ""
         parts << "#{@differences.size}#{suffix} cell difference(s)"
       end
+      unless @formula_differences.empty?
+        parts << "#{@formula_differences.size} formula difference(s)"
+      end
+      unless @merged_differences.empty?
+        parts << "merged regions differ in #{@merged_differences.keys.join(', ')}"
+      end
       parts.join("; ")
     end
 
@@ -98,16 +114,21 @@ module Oxcel
       return summary if identical?
 
       lines = [summary]
-      @differences.each { |d| lines << "  #{d}" }
+      @differences.each { |diff| lines << "  #{diff}" }
+      @formula_differences.each { |diff| lines << "  [formula] #{diff}" }
+      @merged_differences.each do |sheet_name, pair|
+        lines << "  [merged] #{sheet_name}: left=#{pair[:left].inspect} right=#{pair[:right].inspect}"
+      end
       lines.join("\n")
     end
 
     def inspect
-      "#<#{self.class.name} identical=#{identical?} differences=#{@differences.size}#{@truncated ? '+' : ''}>"
+      "#<#{self.class.name} identical=#{identical?} differences=#{@differences.size}#{@truncated ? '+' : ''} " \
+        "formulas=#{@formula_differences.size} merged=#{@merged_differences.size}>"
     end
   end
 
-  # Streaming O(1)-memory workbook diff engine for verifying migrations from caxlsx / roo.
+  # Streaming O(1)-memory workbook diff engine for verifying migrations and regressions.
   module Diff
     module_function
 
@@ -120,7 +141,9 @@ module Oxcel
       tolerance: 0.0,
       ignore_trailing_nils: true,
       coerce_integers: true,
-      max_diffs: 100
+      max_diffs: 100,
+      check_formulas: false,
+      check_merged: false
     )
       left_owned = !left.is_a?(Reader)
       right_owned = !right.is_a?(Reader)
@@ -143,6 +166,8 @@ module Oxcel
         end
 
         differences = []
+        formula_differences = []
+        merged_differences = {}
         truncated = false
         limit = max_diffs && max_diffs > 0 ? max_diffs : nil
 
@@ -185,12 +210,38 @@ module Oxcel
             break if truncated
             row_idx += 1
           end
+
+          if check_formulas
+            left_formulas = left_reader.formulas(sheet_name)
+            right_formulas = right_reader.formulas(sheet_name)
+            (left_formulas.keys | right_formulas.keys).sort.each do |coord|
+              next if left_formulas[coord] == right_formulas[coord]
+
+              formula_differences << CellDiff.new(
+                sheet: sheet_name,
+                row: coord[0],
+                col: coord[1],
+                left: left_formulas[coord],
+                right: right_formulas[coord]
+              )
+            end
+          end
+
+          if check_merged
+            left_merged = left_reader.merged_regions(sheet_name).sort
+            right_merged = right_reader.merged_regions(sheet_name).sort
+            if left_merged != right_merged
+              merged_differences[sheet_name] = { left: left_merged, right: right_merged }
+            end
+          end
         end
 
         DiffResult.new(
           left_sheets: left_names,
           right_sheets: right_names,
           differences: differences,
+          formula_differences: formula_differences,
+          merged_differences: merged_differences,
           truncated: truncated,
           sheet_names_matched: sheet_names_matched
         )

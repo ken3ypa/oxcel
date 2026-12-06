@@ -66,7 +66,7 @@ module Oxcel
     end
 
     # True O(1) streaming row iterator for .xlsx / .xlsb (supports lazy Enumerator like `.first(10)`)
-    def each_row(sheet = nil, coerce_integers: nil, skip_empty: false, expand_merged: false, &block)
+    def each_row(sheet = nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
       coerce = resolve_coerce_integers(coerce_integers)
       unless block_given?
         return enum_for(
@@ -74,11 +74,19 @@ module Oxcel
           sheet,
           coerce_integers: coerce,
           skip_empty: skip_empty,
-          expand_merged: expand_merged
+          expand_merged: expand_merged,
+          preserve_leading_empty: preserve_leading_empty
         )
       end
 
-      @native.each_row(resolve_sheet(sheet), coerce, !!skip_empty, !!expand_merged, &block)
+      @native.each_row(
+        resolve_sheet(sheet),
+        coerce,
+        !!skip_empty,
+        !!expand_merged,
+        !!preserve_leading_empty,
+        &block
+      )
     end
     alias each each_row
 

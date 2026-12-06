@@ -1,0 +1,825 @@
+use std::collections::HashMap;
+use std::io::{Cursor, Read, Write};
+
+use magnus::{
+    prelude::*, r_hash::ForEach, Error, Float, Integer, RArray, RHash, RString, Ruby, Value,
+};
+use quick_xml::events::Event;
+use quick_xml::Reader as XmlReader;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::error::{file_err, oxcel_err};
+use crate::gvl::without_gvl;
+
+#[derive(Clone, Debug)]
+enum TemplateVal {
+    Empty,
+    Str(String),
+    Num(f64),
+    Bool(bool),
+}
+
+impl TemplateVal {
+    fn to_display_string(&self) -> String {
+        match self {
+            TemplateVal::Empty => String::new(),
+            TemplateVal::Str(s) => s.clone(),
+            TemplateVal::Num(n) => {
+                if n.is_finite()
+                    && n.fract() == 0.0
+                    && *n >= (i64::MIN as f64)
+                    && *n <= (i64::MAX as f64)
+                {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        reason = "Value is verified finite, integral, and within i64 bounds"
+                    )]
+                    let int_val = *n as i64;
+                    int_val.to_string()
+                } else {
+                    n.to_string()
+                }
+            }
+            TemplateVal::Bool(b) => {
+                if *b {
+                    "TRUE".to_string()
+                } else {
+                    "FALSE".to_string()
+                }
+            }
+        }
+    }
+}
+
+fn value_to_template_val(ruby: &Ruby, val: Value) -> Result<TemplateVal, Error> {
+    if val.is_nil() {
+        return Ok(TemplateVal::Empty);
+    }
+    if val.is_kind_of(ruby.class_true_class()) {
+        return Ok(TemplateVal::Bool(true));
+    }
+    if val.is_kind_of(ruby.class_false_class()) {
+        return Ok(TemplateVal::Bool(false));
+    }
+    if let Some(int_val) = Integer::from_value(val) {
+        let num = match int_val.to_i64() {
+            Ok(i) => i as f64,
+            Err(_) => val.funcall("to_f", ())?,
+        };
+        return Ok(TemplateVal::Num(num));
+    }
+    if let Some(flt_val) = Float::from_value(val) {
+        return Ok(TemplateVal::Num(flt_val.to_f64()));
+    }
+    if val.is_kind_of(ruby.class_numeric()) {
+        let num: f64 = val.funcall("to_f", ())?;
+        return Ok(TemplateVal::Num(num));
+    }
+    let s: String = val.funcall("to_s", ())?;
+    Ok(TemplateVal::Str(s))
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn xml_unescape(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn sanitize_formula_str(s: &str, escape_formulas: bool) -> String {
+    if escape_formulas
+        && matches!(
+            s.as_bytes().first(),
+            Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r')
+        )
+    {
+        format!("'{s}")
+    } else {
+        s.to_string()
+    }
+}
+
+fn parse_shared_strings(xml: &str) -> Vec<String> {
+    let mut reader = XmlReader::from_str(xml);
+    let mut strings = Vec::new();
+    let mut in_si = false;
+    let mut in_t = false;
+    let mut current = String::new();
+    let mut buf = Vec::new();
+
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                "si" => {
+                    in_si = true;
+                    current.clear();
+                }
+                "t" if in_si => {
+                    in_t = true;
+                }
+                _ => {}
+            },
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                "si" => {
+                    strings.push(std::mem::take(&mut current));
+                    in_si = false;
+                    in_t = false;
+                }
+                "t" => {
+                    in_t = false;
+                }
+                _ => {}
+            },
+            Ok(Event::Text(e)) if in_si && in_t => {
+                current.push_str(&xml_unescape(e.as_ref()));
+            }
+            Ok(Event::CData(e)) if in_si && in_t => {
+                current.push_str(e.as_ref());
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    strings
+}
+
+fn split_cell_ref(cell_ref: &str) -> Option<(&str, u32)> {
+    let split_idx = cell_ref.find(|c: char| c.is_ascii_digit())?;
+    let col = &cell_ref[..split_idx];
+    let row = cell_ref[split_idx..].parse::<u32>().ok()?;
+    if col.is_empty() {
+        return None;
+    }
+    Some((col, row))
+}
+
+fn extract_attr<'a>(tag: &'a str, attr_name: &str) -> Option<&'a str> {
+    let needle = format!("{attr_name}=\"");
+    let bytes = tag.as_bytes();
+    let mut search_from = 0;
+    while let Some(pos) = tag[search_from..].find(&needle) {
+        let abs = search_from + pos;
+        let valid_boundary =
+            abs == 0 || bytes.get(abs - 1).is_some_and(|b| b.is_ascii_whitespace());
+        if valid_boundary {
+            let val_start = abs + needle.len();
+            if let Some(end_rel) = tag[val_start..].find('"') {
+                return Some(&tag[val_start..val_start + end_rel]);
+            }
+            return None;
+        }
+        search_from = abs + 1;
+    }
+    None
+}
+
+fn extract_tag_inner<'a>(xml: &'a str, open_tag: &str, close_tag: &str) -> Option<&'a str> {
+    let start = xml.find(open_tag)?;
+    let after_open = xml[start..].find('>')? + start + 1;
+    let end = xml[after_open..].find(close_tag)? + after_open;
+    Some(&xml[after_open..end])
+}
+
+fn extract_cell_text(cell_xml: &str, shared_strings: &[String]) -> Option<String> {
+    let open_end = cell_xml.find('>')?;
+    let open_tag = &cell_xml[..=open_end];
+    let cell_type = extract_attr(open_tag, "t");
+    match cell_type {
+        Some("s") => {
+            let inner = extract_tag_inner(cell_xml, "<v", "</v>")?;
+            let idx = inner.trim().parse::<usize>().ok()?;
+            shared_strings.get(idx).cloned()
+        }
+        Some("inlineStr") => {
+            let mut combined = String::new();
+            let mut rest = cell_xml;
+            while let Some(t_start) = rest.find("<t") {
+                let after = &rest[t_start..];
+                let Some(gt) = after.find('>') else {
+                    break;
+                };
+                if after[..gt].ends_with('/') {
+                    rest = &after[gt + 1..];
+                    continue;
+                }
+                let content_start = gt + 1;
+                let Some(end_t) = after[content_start..].find("</t>") else {
+                    break;
+                };
+                combined.push_str(&xml_unescape(&after[content_start..content_start + end_t]));
+                rest = &after[content_start + end_t + 4..];
+            }
+            Some(combined)
+        }
+        Some("str") => {
+            let inner = extract_tag_inner(cell_xml, "<v", "</v>")?;
+            Some(xml_unescape(inner))
+        }
+        _ => None,
+    }
+}
+
+fn extract_placeholders(text: &str) -> Vec<&str> {
+    let mut keys = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let key = after[..end].trim();
+        if !key.is_empty() {
+            keys.push(key);
+        }
+        rest = &after[end + 2..];
+    }
+    keys
+}
+
+fn replace_attr_r(tag: &str, new_r: &str) -> String {
+    let needle = "r=\"";
+    let bytes = tag.as_bytes();
+    let mut search_from = 0;
+    while let Some(pos) = tag[search_from..].find(needle) {
+        let abs = search_from + pos;
+        let valid_boundary =
+            abs == 0 || bytes.get(abs - 1).is_some_and(|b| b.is_ascii_whitespace());
+        if valid_boundary {
+            let val_start = abs + needle.len();
+            if let Some(end_rel) = tag[val_start..].find('"') {
+                let mut out = String::with_capacity(tag.len() + 8);
+                out.push_str(&tag[..val_start]);
+                out.push_str(new_r);
+                out.push_str(&tag[val_start + end_rel..]);
+                return out;
+            }
+        }
+        search_from = abs + 1;
+    }
+    tag.to_string()
+}
+
+fn split_elements<'a>(body: &'a str, tag_name: &str) -> Vec<&'a str> {
+    let mut items = Vec::new();
+    let open_prefix = format!("<{tag_name}");
+    let close_tag = format!("</{tag_name}>");
+    let mut pos = 0;
+
+    while let Some(rel) = body[pos..].find(&open_prefix) {
+        let start = pos + rel;
+        let after_name = start + open_prefix.len();
+        let next_byte = body.as_bytes().get(after_name).copied();
+        if !matches!(next_byte, Some(b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r')) {
+            pos = after_name;
+            continue;
+        }
+        let Some(open_end_rel) = body[start..].find('>') else {
+            break;
+        };
+        let open_end = start + open_end_rel;
+        if body.as_bytes().get(open_end.saturating_sub(1)) == Some(&b'/') {
+            items.push(&body[start..=open_end]);
+            pos = open_end + 1;
+        } else if let Some(close_rel) = body[open_end + 1..].find(&close_tag) {
+            let end = open_end + 1 + close_rel + close_tag.len();
+            items.push(&body[start..end]);
+            pos = end;
+        } else {
+            break;
+        }
+    }
+    items
+}
+
+fn render_cell_with_value(
+    col: &str,
+    new_row: u32,
+    style_attr: Option<&str>,
+    val: &TemplateVal,
+    escape_formulas: bool,
+) -> String {
+    let s_part = match style_attr {
+        Some(s) => format!(" s=\"{s}\""),
+        None => String::new(),
+    };
+    match val {
+        TemplateVal::Empty => format!("<c r=\"{col}{new_row}\"{s_part}/>"),
+        TemplateVal::Num(n) => format!("<c r=\"{col}{new_row}\"{s_part}><v>{n}</v></c>"),
+        TemplateVal::Bool(b) => {
+            let flag = if *b { "1" } else { "0" };
+            format!("<c r=\"{col}{new_row}\"{s_part} t=\"b\"><v>{flag}</v></c>")
+        }
+        TemplateVal::Str(text) => {
+            let safe = sanitize_formula_str(text, escape_formulas);
+            let escaped = xml_escape(&safe);
+            let space_attr = if safe.starts_with(' ') || safe.ends_with(' ') || safe.contains('\n')
+            {
+                " xml:space=\"preserve\""
+            } else {
+                ""
+            };
+            format!(
+                "<c r=\"{col}{new_row}\"{s_part} t=\"inlineStr\"><is><t{space_attr}>{escaped}</t></is></c>"
+            )
+        }
+    }
+}
+
+fn resolve_key<'a>(
+    key: &str,
+    scalars: &'a HashMap<String, TemplateVal>,
+    row_scope: Option<(&str, &'a HashMap<String, TemplateVal>)>,
+) -> Option<&'a TemplateVal> {
+    if let Some((table_name, row_map)) = row_scope {
+        let prefix = format!("{table_name}.");
+        if let Some(col_key) = key.strip_prefix(&prefix) {
+            if let Some(v) = row_map.get(col_key) {
+                return Some(v);
+            }
+        }
+        if let Some(v) = row_map.get(key) {
+            return Some(v);
+        }
+    }
+    scalars.get(key)
+}
+
+fn render_cell_xml(
+    cell_xml: &str,
+    new_row: u32,
+    shared_strings: &[String],
+    scalars: &HashMap<String, TemplateVal>,
+    row_scope: Option<(&str, &HashMap<String, TemplateVal>)>,
+    escape_formulas: bool,
+) -> String {
+    let Some(open_end) = cell_xml.find('>') else {
+        return cell_xml.to_string();
+    };
+    let open_tag = &cell_xml[..=open_end];
+    let col = extract_attr(open_tag, "r")
+        .and_then(split_cell_ref)
+        .map(|(c, _)| c)
+        .unwrap_or("A");
+    let style_attr = extract_attr(open_tag, "s");
+
+    if let Some(text) = extract_cell_text(cell_xml, shared_strings) {
+        let placeholders = extract_placeholders(&text);
+        if !placeholders.is_empty() {
+            let trimmed = text.trim();
+            if placeholders.len() == 1
+                && trimmed.starts_with("{{")
+                && trimmed.ends_with("}}")
+                && trimmed[2..trimmed.len() - 2].trim() == placeholders[0]
+            {
+                if let Some(resolved) = resolve_key(placeholders[0], scalars, row_scope) {
+                    return render_cell_with_value(
+                        col,
+                        new_row,
+                        style_attr,
+                        resolved,
+                        escape_formulas,
+                    );
+                }
+            }
+
+            let mut replaced = text.clone();
+            let mut changed = false;
+            for key in placeholders {
+                if let Some(resolved) = resolve_key(key, scalars, row_scope) {
+                    let needle_exact = format!("{{{{{key}}}}}");
+                    let replacement = resolved.to_display_string();
+                    if replaced.contains(&needle_exact) {
+                        replaced = replaced.replace(&needle_exact, &replacement);
+                        changed = true;
+                    } else {
+                        replaced =
+                            replace_whitespace_tolerant_placeholder(&replaced, key, &replacement);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let val = TemplateVal::Str(replaced);
+                return render_cell_with_value(col, new_row, style_attr, &val, escape_formulas);
+            }
+        }
+    }
+
+    let new_ref = format!("{col}{new_row}");
+    let updated_open = replace_attr_r(open_tag, &new_ref);
+    let mut out = String::with_capacity(cell_xml.len() + 8);
+    out.push_str(&updated_open);
+    out.push_str(&cell_xml[open_end + 1..]);
+    out
+}
+
+fn replace_whitespace_tolerant_placeholder(text: &str, key: &str, replacement: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("}}") {
+            if after[..end].trim() == key {
+                out.push_str(&rest[..start]);
+                out.push_str(replacement);
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..start + 2]);
+        rest = &rest[start + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn detect_table_for_row<'a>(
+    cells: &[&str],
+    shared_strings: &[String],
+    tables: &'a HashMap<String, Vec<HashMap<String, TemplateVal>>>,
+) -> Option<&'a str> {
+    for cell in cells {
+        let Some(text) = extract_cell_text(cell, shared_strings) else {
+            continue;
+        };
+        for key in extract_placeholders(&text) {
+            if let Some((prefix, _)) = key.split_once('.') {
+                if let Some((table_key, _)) = tables.get_key_value(prefix) {
+                    return Some(table_key.as_str());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn rewrite_merge_cells(tail_xml: &str, row_map: &HashMap<u32, (u32, u32)>) -> String {
+    let Some(mc_start) = tail_xml.find("<mergeCells") else {
+        return tail_xml.to_string();
+    };
+    let Some(mc_end_rel) = tail_xml[mc_start..].find("</mergeCells>") else {
+        return tail_xml.to_string();
+    };
+    let mc_end = mc_start + mc_end_rel + "</mergeCells>".len();
+    let mc_block = &tail_xml[mc_start..mc_end];
+
+    let mut new_merges: Vec<String> = Vec::new();
+    for elem in split_elements(mc_block, "mergeCell") {
+        let Some(ref_val) = extract_attr(elem, "ref") else {
+            continue;
+        };
+        let Some((left_ref, right_ref)) = ref_val.split_once(':') else {
+            new_merges.push(elem.to_string());
+            continue;
+        };
+        let (Some((c1, r1)), Some((c2, r2))) =
+            (split_cell_ref(left_ref), split_cell_ref(right_ref))
+        else {
+            new_merges.push(elem.to_string());
+            continue;
+        };
+
+        if r1 == r2 {
+            if let Some(&(first_new, last_new)) = row_map.get(&r1) {
+                for r in first_new..=last_new {
+                    new_merges.push(format!("<mergeCell ref=\"{c1}{r}:{c2}{r}\"/>"));
+                }
+            }
+        } else {
+            let new_r1 = row_map.get(&r1).map(|(f, _)| *f).unwrap_or(r1);
+            let new_r2 = row_map.get(&r2).map(|(_, l)| *l).unwrap_or(r2);
+            if new_r2 >= new_r1 {
+                new_merges.push(format!("<mergeCell ref=\"{c1}{new_r1}:{c2}{new_r2}\"/>"));
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(tail_xml.len() + 64);
+    out.push_str(&tail_xml[..mc_start]);
+    if !new_merges.is_empty() {
+        out.push_str(&format!("<mergeCells count=\"{}\">", new_merges.len()));
+        for item in &new_merges {
+            out.push_str(item);
+        }
+        out.push_str("</mergeCells>");
+    }
+    out.push_str(&tail_xml[mc_end..]);
+    out
+}
+
+fn rewrite_dimension(head_xml: &str, max_row: u32) -> String {
+    if max_row == 0 {
+        return head_xml.to_string();
+    }
+    let Some(dim_start) = head_xml.find("<dimension ") else {
+        return head_xml.to_string();
+    };
+    let Some(dim_end_rel) = head_xml[dim_start..].find("/>") else {
+        return head_xml.to_string();
+    };
+    let dim_end = dim_start + dim_end_rel + 2;
+    let dim_tag = &head_xml[dim_start..dim_end];
+    let Some(ref_val) = extract_attr(dim_tag, "ref") else {
+        return head_xml.to_string();
+    };
+    let updated_ref = if let Some((left, right)) = ref_val.split_once(':') {
+        if let Some((col, old_r)) = split_cell_ref(right) {
+            let new_r = old_r.max(max_row);
+            format!("{left}:{col}{new_r}")
+        } else {
+            return head_xml.to_string();
+        }
+    } else if let Some((col, old_r)) = split_cell_ref(ref_val) {
+        let new_r = old_r.max(max_row);
+        format!("{ref_val}:{col}{new_r}")
+    } else {
+        return head_xml.to_string();
+    };
+
+    let mut out = String::with_capacity(head_xml.len() + 16);
+    out.push_str(&head_xml[..dim_start]);
+    out.push_str(&format!("<dimension ref=\"{updated_ref}\"/>"));
+    out.push_str(&head_xml[dim_end..]);
+    out
+}
+
+fn transform_worksheet_xml(
+    xml: &str,
+    shared_strings: &[String],
+    scalars: &HashMap<String, TemplateVal>,
+    tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
+    escape_formulas: bool,
+) -> String {
+    let Some(sd_open_start) = xml.find("<sheetData>") else {
+        return xml.to_string();
+    };
+    let sd_body_start = sd_open_start + "<sheetData>".len();
+    let Some(sd_close_rel) = xml[sd_body_start..].find("</sheetData>") else {
+        return xml.to_string();
+    };
+    let sd_body_end = sd_body_start + sd_close_rel;
+
+    let head = &xml[..sd_open_start];
+    let body = &xml[sd_body_start..sd_body_end];
+    let tail = &xml[sd_body_end + "</sheetData>".len()..];
+
+    let rows = split_elements(body, "row");
+    let mut new_body = String::with_capacity(body.len() + 256);
+    let mut row_map: HashMap<u32, (u32, u32)> = HashMap::new();
+    let mut row_delta: i64 = 0;
+    let mut max_out_row: u32 = 0;
+    let mut fallback_row_num: u32 = 0;
+
+    for row_xml in rows {
+        let Some(open_end) = row_xml.find('>') else {
+            new_body.push_str(row_xml);
+            continue;
+        };
+        let open_tag = &row_xml[..=open_end];
+        let orig_row = extract_attr(open_tag, "r")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or_else(|| {
+                fallback_row_num += 1;
+                fallback_row_num
+            });
+        fallback_row_num = orig_row;
+
+        let is_self_closing = open_tag.ends_with("/>");
+        if is_self_closing {
+            let shifted = shift_row_num(orig_row, row_delta);
+            row_map.insert(orig_row, (shifted, shifted));
+            max_out_row = max_out_row.max(shifted);
+            new_body.push_str(&replace_attr_r(open_tag, &shifted.to_string()));
+            continue;
+        }
+
+        let inner_end = row_xml.rfind("</row>").unwrap_or(row_xml.len());
+        let inner = &row_xml[open_end + 1..inner_end];
+        let cells = split_elements(inner, "c");
+
+        if let Some(table_name) = detect_table_for_row(&cells, shared_strings, tables) {
+            let items = tables.get(table_name).map(Vec::as_slice).unwrap_or(&[]);
+            let first_new = shift_row_num(orig_row, row_delta);
+            if items.is_empty() {
+                row_delta -= 1;
+                continue;
+            }
+            let mut last_new = first_new;
+            for (idx, item_map) in items.iter().enumerate() {
+                let offset = u32::try_from(idx).unwrap_or(0);
+                let cur_row = first_new.saturating_add(offset);
+                last_new = cur_row;
+                max_out_row = max_out_row.max(cur_row);
+                new_body.push_str(&replace_attr_r(open_tag, &cur_row.to_string()));
+                for cell in &cells {
+                    new_body.push_str(&render_cell_xml(
+                        cell,
+                        cur_row,
+                        shared_strings,
+                        scalars,
+                        Some((table_name, item_map)),
+                        escape_formulas,
+                    ));
+                }
+                new_body.push_str("</row>");
+            }
+            row_map.insert(orig_row, (first_new, last_new));
+            let extra = i64::try_from(items.len()).unwrap_or(1) - 1;
+            row_delta += extra;
+        } else {
+            let cur_row = shift_row_num(orig_row, row_delta);
+            row_map.insert(orig_row, (cur_row, cur_row));
+            max_out_row = max_out_row.max(cur_row);
+            new_body.push_str(&replace_attr_r(open_tag, &cur_row.to_string()));
+            for cell in &cells {
+                new_body.push_str(&render_cell_xml(
+                    cell,
+                    cur_row,
+                    shared_strings,
+                    scalars,
+                    None,
+                    escape_formulas,
+                ));
+            }
+            new_body.push_str("</row>");
+        }
+    }
+
+    let new_head = rewrite_dimension(head, max_out_row);
+    let new_tail = rewrite_merge_cells(tail, &row_map);
+
+    let mut out = String::with_capacity(new_head.len() + new_body.len() + new_tail.len() + 32);
+    out.push_str(&new_head);
+    out.push_str("<sheetData>");
+    out.push_str(&new_body);
+    out.push_str("</sheetData>");
+    out.push_str(&new_tail);
+    out
+}
+
+fn shift_row_num(orig: u32, delta: i64) -> u32 {
+    let shifted = i64::from(orig) + delta;
+    if shifted <= 1 {
+        1
+    } else {
+        u32::try_from(shifted).unwrap_or(u32::MAX)
+    }
+}
+
+fn render_template_pure(
+    template_bytes: Vec<u8>,
+    scalars: &HashMap<String, TemplateVal>,
+    tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
+    escape_formulas: bool,
+) -> Result<Vec<u8>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(template_bytes))
+        .map_err(|e| format!("Invalid xlsx zip: {e}"))?;
+
+    let shared_strings = match archive.by_name("xl/sharedStrings.xml") {
+        Ok(mut ss_file) => {
+            let mut ss_xml = String::new();
+            ss_file
+                .read_to_string(&mut ss_xml)
+                .map_err(|e| format!("Failed reading sharedStrings.xml: {e}"))?;
+            parse_shared_strings(&ss_xml)
+        }
+        Err(_) => Vec::new(),
+    };
+
+    let mut out_cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut out_cursor);
+        for idx in 0..archive.len() {
+            let mut entry = archive
+                .by_index(idx)
+                .map_err(|e| format!("Failed reading zip entry {idx}: {e}"))?;
+            let name = entry
+                .name()
+                .map_err(|e| format!("Invalid zip entry name at {idx}: {e}"))?
+                .into_owned();
+            let method = match entry.compression() {
+                CompressionMethod::Stored => CompressionMethod::Stored,
+                _ => CompressionMethod::Deflated,
+            };
+            let options = SimpleFileOptions::default().compression_method(method);
+
+            if entry.is_dir() {
+                writer
+                    .add_directory(&name, options)
+                    .map_err(|e| format!("Failed writing directory {name}: {e}"))?;
+                continue;
+            }
+
+            if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+                let mut sheet_xml = String::new();
+                entry
+                    .read_to_string(&mut sheet_xml)
+                    .map_err(|e| format!("Failed reading {name}: {e}"))?;
+                let transformed = transform_worksheet_xml(
+                    &sheet_xml,
+                    &shared_strings,
+                    scalars,
+                    tables,
+                    escape_formulas,
+                );
+                writer
+                    .start_file(&name, options)
+                    .map_err(|e| format!("Failed starting {name}: {e}"))?;
+                writer
+                    .write_all(transformed.as_bytes())
+                    .map_err(|e| format!("Failed writing {name}: {e}"))?;
+            } else {
+                let mut raw = Vec::new();
+                entry
+                    .read_to_end(&mut raw)
+                    .map_err(|e| format!("Failed copying {name}: {e}"))?;
+                writer
+                    .start_file(&name, options)
+                    .map_err(|e| format!("Failed starting {name}: {e}"))?;
+                writer
+                    .write_all(&raw)
+                    .map_err(|e| format!("Failed writing {name}: {e}"))?;
+            }
+        }
+        writer
+            .finish()
+            .map_err(|e| format!("Failed finalizing template zip: {e}"))?;
+    }
+
+    Ok(out_cursor.into_inner())
+}
+
+pub fn render_template_bytes(
+    ruby: &Ruby,
+    template_bytes: RString,
+    scalars_hash: RHash,
+    tables_hash: RHash,
+    escape_formulas: bool,
+) -> Result<RString, Error> {
+    // SAFETY: We hold Ruby's GVL and immediately copy the bytes into an owned Vec<u8>.
+    let raw_bytes = unsafe { template_bytes.as_slice().to_vec() };
+
+    let mut scalars: HashMap<String, TemplateVal> = HashMap::new();
+    scalars_hash.foreach(|k: String, v: Value| {
+        scalars.insert(k, value_to_template_val(ruby, v)?);
+        Ok(ForEach::Continue)
+    })?;
+
+    let mut tables: HashMap<String, Vec<HashMap<String, TemplateVal>>> = HashMap::new();
+    tables_hash.foreach(|table_name: String, rows_val: Value| {
+        let rows_arr = RArray::from_value(rows_val).ok_or_else(|| {
+            Error::new(
+                ruby.exception_type_error(),
+                format!("template table {table_name:?} must be an Array of Hashes"),
+            )
+        })?;
+        let mut parsed_rows = Vec::with_capacity(rows_arr.len());
+        for row_val in rows_arr {
+            let row_hash = RHash::from_value(row_val).ok_or_else(|| {
+                Error::new(
+                    ruby.exception_type_error(),
+                    format!("each row in template table {table_name:?} must be a Hash"),
+                )
+            })?;
+            let mut row_map = HashMap::new();
+            row_hash.foreach(|col_k: String, col_v: Value| {
+                row_map.insert(col_k, value_to_template_val(ruby, col_v)?);
+                Ok(ForEach::Continue)
+            })?;
+            parsed_rows.push(row_map);
+        }
+        tables.insert(table_name, parsed_rows);
+        Ok(ForEach::Continue)
+    })?;
+
+    let output =
+        without_gvl(move || render_template_pure(raw_bytes, &scalars, &tables, escape_formulas))
+            .map_err(|msg| {
+                if msg.starts_with("Invalid xlsx zip") {
+                    file_err(ruby, msg)
+                } else {
+                    oxcel_err(ruby, msg)
+                }
+            })?;
+
+    Ok(ruby.str_from_slice(&output))
+}

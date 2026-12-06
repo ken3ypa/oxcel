@@ -13,6 +13,7 @@ Gem::Specification.new do |spec|
   spec.required_ruby_version = ">= 3.3.0"
 
   spec.files = Dir[
+    "exe/*",
     "lib/**/*.rb",
     "sig/**/*.rbs",
     "rbi/**/*.rbi",
@@ -25,6 +26,8 @@ Gem::Specification.new do |spec|
     "CHANGELOG.md",
     "LICENSE.txt"
   ]
+  spec.bindir = "exe"
+  spec.executables = ["oxcel"]
   spec.require_paths = ["lib"]
   spec.extensions = ["ext/oxcel/extconf.rb"]
 

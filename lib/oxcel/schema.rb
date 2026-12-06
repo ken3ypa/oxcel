@@ -1,0 +1,713 @@
+# frozen_string_literal: true
+
+require "bigdecimal"
+require "date"
+require "time"
+
+module Oxcel
+  # Represents a single cell-level validation or coercion error from `Oxcel::Schema.import`.
+  class ImportError
+    attr_reader :row, :col, :column, :value, :message
+
+    def initialize(row:, col:, column:, value:, message:)
+      @row = row
+      @col = col
+      @column = column
+      @value = value
+      @message = message.to_s
+    end
+
+    # Excel A1 coordinate (e.g. row=14, col=2 => "C14").
+    def cell
+      return "Row #{@row}" if @col.nil? || @col < 0
+
+      A1.format_cell(@row - 1, @col)
+    end
+
+    def to_h
+      {
+        cell: cell,
+        row: @row,
+        col: @col,
+        column: @column,
+        value: @value,
+        message: @message
+      }
+    end
+
+    def ==(other)
+      other.is_a?(ImportError) &&
+        @row == other.row &&
+        @col == other.col &&
+        @column == other.column &&
+        @value == other.value &&
+        @message == other.message
+    end
+    alias eql? ==
+
+    def hash
+      [ImportError, @row, @col, @column, @value, @message].hash
+    end
+
+    def to_s
+      "#{cell} (#{@column}): #{@message}"
+    end
+
+    def inspect
+      "#<#{self.class.name} cell=#{cell.inspect} column=#{@column.inspect} message=#{@message.inspect}>"
+    end
+  end
+
+  # Aggregate result returned by `Oxcel::Schema.import`.
+  class ImportResult
+    attr_reader :rows, :errors, :total_rows, :header_row_number, :truncated
+
+    def initialize(rows:, errors:, total_rows:, header_row_number: nil, truncated: false)
+      @rows = rows
+      @errors = errors
+      @total_rows = total_rows
+      @header_row_number = header_row_number
+      @truncated = !!truncated
+    end
+
+    def valid?
+      @errors.empty?
+    end
+
+    def invalid?
+      !valid?
+    end
+
+    def truncated?
+      @truncated
+    end
+
+    def valid_count
+      @rows.size
+    end
+
+    def error_count
+      @errors.size
+    end
+
+    def summary
+      if valid?
+        "Valid (#{@rows.size} row(s))"
+      else
+        suffix = @truncated ? "+" : ""
+        "Invalid (#{@errors.size}#{suffix} error(s) across #{@total_rows} row(s))"
+      end
+    end
+
+    def to_s
+      return summary if valid?
+
+      ([summary] + @errors.map { |err| "  #{err}" }).join("\n")
+    end
+
+    def inspect
+      "#<#{self.class.name} valid=#{valid?} rows=#{@rows.size} errors=#{@errors.size}#{@truncated ? '+' : ''}>"
+    end
+  end
+
+  # Bidirectional Excel schema DSL:
+  # - Generates ready-to-fill `.xlsx` templates (headers, dropdowns, notes, widths, formats)
+  # - Streams and validates uploaded spreadsheets with type coercion and A1 cell error reporting
+  module Schema
+    SUPPORTED_TYPES = %i[string integer float decimal date datetime boolean].freeze
+    AUTO_HEADER_SCAN_LIMIT = 15
+
+    TRUE_STRINGS = %w[true 1 yes y on はい ○ ◯].freeze
+    FALSE_STRINGS = %w[false 0 no n off いいえ ×].freeze
+
+    ColumnSpec = Struct.new(
+      :name,
+      :header,
+      :aliases,
+      :type,
+      :required,
+      :allowed_values,
+      :format,
+      :min,
+      :max,
+      :strip,
+      :strip_commas,
+      :normalize_zenkaku,
+      :default,
+      :width,
+      :num_format,
+      :note,
+      :validator,
+      keyword_init: true
+    )
+
+    class Config
+      attr_accessor :columns, :sheet_name, :header_row, :expand_merged,
+                    :escape_formulas, :freeze_header, :autofilter
+
+      def initialize
+        @columns = []
+        @sheet_name = nil
+        @header_row = :auto
+        @expand_merged = true
+        @escape_formulas = true
+        @freeze_header = true
+        @autofilter = true
+      end
+
+      def deep_copy
+        copy = dup
+        copy.columns = @columns.dup
+        copy
+      end
+    end
+
+    def self.included(base)
+      base.extend(ClassMethods)
+      base.instance_variable_set(:@_oxcel_schema_config, Config.new)
+    end
+
+    module ClassMethods
+      def inherited(subclass)
+        super
+        subclass.instance_variable_set(:@_oxcel_schema_config, _oxcel_schema_config.deep_copy)
+      end
+
+      def _oxcel_schema_config
+        @_oxcel_schema_config ||= Config.new
+      end
+
+      def _oxcel_schema_columns
+        _oxcel_schema_config.columns
+      end
+
+      def sheet_name(name = nil)
+        return _oxcel_schema_config.sheet_name || default_sheet_name if name.nil?
+
+        _oxcel_schema_config.sheet_name = name.to_s
+      end
+
+      def header_row(row = nil)
+        return _oxcel_schema_config.header_row if row.nil?
+
+        unless row == :auto || (row.is_a?(Integer) && row >= 1)
+          raise ArgumentError, "header_row must be :auto or an Integer >= 1"
+        end
+
+        _oxcel_schema_config.header_row = row
+      end
+
+      def expand_merged(enabled = nil)
+        return _oxcel_schema_config.expand_merged if enabled.nil?
+
+        _oxcel_schema_config.expand_merged = !!enabled
+      end
+
+      def escape_formulas(enabled = nil)
+        return _oxcel_schema_config.escape_formulas if enabled.nil?
+
+        _oxcel_schema_config.escape_formulas = !!enabled
+      end
+
+      def freeze_header(enabled = nil)
+        return _oxcel_schema_config.freeze_header if enabled.nil?
+
+        _oxcel_schema_config.freeze_header = !!enabled
+      end
+
+      def autofilter(enabled = nil)
+        return _oxcel_schema_config.autofilter if enabled.nil?
+
+        _oxcel_schema_config.autofilter = !!enabled
+      end
+
+      def column(
+        name,
+        header: nil,
+        aliases: [],
+        type: :string,
+        required: false,
+        in: nil,
+        format: nil,
+        min: nil,
+        max: nil,
+        strip: true,
+        strip_commas: false,
+        normalize_zenkaku: false,
+        default: nil,
+        width: nil,
+        num_format: nil,
+        note: nil,
+        validate: nil
+      )
+        raise ArgumentError, "column name cannot be nil" if name.nil?
+
+        col_type = type.to_sym
+        unless SUPPORTED_TYPES.include?(col_type)
+          raise ArgumentError, "unsupported column type: #{type.inspect} (expected #{SUPPORTED_TYPES.join(', ')})"
+        end
+
+        allowed = binding.local_variable_get(:in)
+        _oxcel_schema_config.columns << ColumnSpec.new(
+          name: name.to_sym,
+          header: (header || name.to_s).to_s,
+          aliases: Array(aliases).map(&:to_s),
+          type: col_type,
+          required: !!required,
+          allowed_values: allowed&.map(&:to_s),
+          format: format,
+          min: min,
+          max: max,
+          strip: !!strip,
+          strip_commas: !!strip_commas,
+          normalize_zenkaku: !!normalize_zenkaku,
+          default: default,
+          width: width,
+          num_format: num_format,
+          note: note&.to_s,
+          validator: validate
+        )
+      end
+
+      def write_template(path, sample_rows: [], dropdown_rows: 500)
+        Oxcel.write(path, constant_memory: false, escape_formulas: _oxcel_schema_config.escape_formulas) do |workbook|
+          build_template_sheet(workbook, sample_rows: sample_rows, dropdown_rows: dropdown_rows)
+        end
+        path
+      end
+
+      def template_bytes(sample_rows: [], dropdown_rows: 500)
+        Oxcel.to_bytes(constant_memory: false, escape_formulas: _oxcel_schema_config.escape_formulas) do |workbook|
+          build_template_sheet(workbook, sample_rows: sample_rows, dropdown_rows: dropdown_rows)
+        end
+      end
+
+      def import(path_or_io, sheet: nil, format: nil, max_errors: 100)
+        rows = []
+        errors = []
+        total_rows = 0
+        truncated = false
+        limit = max_errors && max_errors > 0 ? max_errors : nil
+
+        header_line = stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors|
+          total_rows += 1
+          if row_errors.empty?
+            rows << record
+          else
+            row_errors.each do |err|
+              if limit && errors.size >= limit
+                truncated = true
+                break
+              end
+              errors << err
+            end
+          end
+          break if truncated
+        end
+
+        ImportResult.new(
+          rows: rows,
+          errors: errors,
+          total_rows: total_rows,
+          header_row_number: header_line,
+          truncated: truncated
+        )
+      end
+
+      def each_valid_row(path_or_io, sheet: nil, format: nil, on_error: nil)
+        unless block_given?
+          return enum_for(:each_valid_row, path_or_io, sheet: sheet, format: format, on_error: on_error)
+        end
+
+        stream_import(path_or_io, sheet: sheet, format: format) do |record, row_errors, line_number|
+          if row_errors.empty?
+            yield record, line_number
+          elsif on_error.respond_to?(:call)
+            on_error.call(row_errors, line_number)
+          end
+        end
+        nil
+      end
+
+      private
+
+      def default_sheet_name
+        raw = name ? name.split("::").last : "Sheet1"
+        raw.slice(0, 31)
+      end
+
+      def build_template_sheet(workbook, sample_rows:, dropdown_rows:)
+        cfg = _oxcel_schema_config
+        cols = cfg.columns
+
+        required_header_style = workbook.add_style(
+          bold: true,
+          bg_color: "#1F4E78",
+          font_color: "#FFFFFF",
+          align: :center,
+          valign: :vcenter
+        )
+        optional_header_style = workbook.add_style(
+          bold: true,
+          bg_color: "#4A6572",
+          font_color: "#FFFFFF",
+          align: :center,
+          valign: :vcenter
+        )
+
+        header_styles = cols.map { |col| col.required ? required_header_style : optional_header_style }
+        data_styles = cols.map { |col| col.num_format ? workbook.add_style(num_format: col.num_format) : nil }
+
+        workbook.add_sheet(sheet_name, constant_memory: false) do |sheet|
+          sheet.row_height(0, 24)
+          sheet.add_row(cols.map(&:header), styles: header_styles)
+          sheet.freeze_panes(1, 0) if cfg.freeze_header
+
+          cols.each_with_index do |col, col_idx|
+            sheet.column_width(col_idx, col.width) if col.width
+
+            note_text = build_column_note(col)
+            sheet.add_note(0, col_idx, note_text, width: 200, height: 90) if note_text
+
+            if col.allowed_values && !col.allowed_values.empty? && dropdown_rows > 0
+              sheet.add_dropdown(
+                1, col_idx, dropdown_rows, col_idx,
+                col.allowed_values,
+                input_title: col.header,
+                input_message: "Select one of: #{col.allowed_values.join(', ')}"
+              )
+            end
+          end
+
+          sample_rows.each do |sample|
+            values = if sample.is_a?(Hash)
+                       cols.map { |col| sample.key?(col.name) ? sample[col.name] : sample[col.name.to_s] }
+                     else
+                       Array(sample)
+                     end
+            sheet.add_row(values, styles: data_styles)
+          end
+
+          if cfg.autofilter && !cols.empty?
+            last_row = [sheet.row_count - 1, 0].max
+            sheet.autofilter(0, 0, last_row, cols.size - 1)
+          end
+        end
+      end
+
+      def build_column_note(col)
+        parts = []
+        parts << col.note if col.note && !col.note.empty?
+        parts << "Required" if col.required
+        parts << "Type: #{col.type}" unless col.type == :string
+        parts << "Allowed: #{col.allowed_values.join(', ')}" if col.allowed_values && !col.allowed_values.empty?
+        parts << "Range: #{col.min}..#{col.max}" if col.min || col.max
+        parts.empty? ? nil : parts.join("\n")
+      end
+
+      def stream_import(path_or_io, sheet:, format:)
+        cfg = _oxcel_schema_config
+        cols = cfg.columns
+
+        Oxcel.open(path_or_io, format: format) do |reader|
+          target_sheet = sheet
+          if target_sheet.nil? && cfg.sheet_name && reader.sheet_names.include?(cfg.sheet_name)
+            target_sheet = cfg.sheet_name
+          end
+
+          header_line, col_map = locate_headers(reader, target_sheet, cfg, cols)
+          missing_required = cols.select { |col| col.required && !col_map.key?(col.name) }
+          unless missing_required.empty?
+            missing_errors = missing_required.map do |col|
+              ImportError.new(
+                row: header_line || 1,
+                col: -1,
+                column: col.name,
+                value: nil,
+                message: "required header #{col.header.inspect} not found"
+              )
+            end
+            yield({}, missing_errors, header_line || 1)
+            return header_line
+          end
+
+          return header_line if header_line.nil?
+
+          line_num = 0
+          reader.each_row(
+            target_sheet,
+            coerce_integers: true,
+            skip_empty: false,
+            expand_merged: cfg.expand_merged,
+            preserve_leading_empty: true
+          ) do |raw_row|
+            line_num += 1
+            next if line_num <= header_line
+            next if raw_row.all? { |cell| cell.nil? || (cell.is_a?(String) && cell.strip.empty?) }
+
+            record, row_errors = parse_and_validate_row(raw_row, line_num, cols, col_map)
+            yield record, row_errors, line_num
+          end
+
+          header_line
+        end
+      end
+
+      def locate_headers(reader, target_sheet, cfg, cols)
+        if cfg.header_row.is_a?(Integer)
+          target_line = cfg.header_row
+          line_num = 0
+          reader.each_row(
+            target_sheet,
+            coerce_integers: true,
+            skip_empty: false,
+            expand_merged: cfg.expand_merged,
+            preserve_leading_empty: true
+          ) do |raw_row|
+            line_num += 1
+            next if line_num < target_line
+
+            return [target_line, match_header_row(raw_row, cols)]
+          end
+          return [nil, {}]
+        end
+
+        best_line = nil
+        best_map = {}
+        line_num = 0
+        reader.each_row(
+          target_sheet,
+          coerce_integers: true,
+          skip_empty: false,
+          expand_merged: cfg.expand_merged,
+          preserve_leading_empty: true
+        ) do |raw_row|
+          line_num += 1
+          break if line_num > AUTO_HEADER_SCAN_LIMIT
+
+          matched = match_header_row(raw_row, cols)
+          if matched.size > best_map.size
+            best_line = line_num
+            best_map = matched
+            break if best_map.size == cols.size
+          end
+        end
+
+        [best_line, best_map]
+      end
+
+      def match_header_row(raw_row, cols)
+        normalized_cells = raw_row.map { |cell| normalize_header_label(cell) }
+        col_map = {}
+
+        cols.each do |col|
+          candidates = ([col.header, col.name.to_s] + col.aliases).map { |label| normalize_header_label(label) }.uniq
+          idx = normalized_cells.index { |cell_label| !cell_label.empty? && candidates.include?(cell_label) }
+          col_map[col.name] = idx unless idx.nil?
+        end
+
+        col_map
+      end
+
+      def normalize_header_label(val)
+        return "" if val.nil?
+
+        text = val.to_s.tr("　", " ").gsub(/[\r\n]+/, " ").strip
+        # Strip common parenthetical suffixes such as "(必須)", "（任意）", "(Required)"
+        text = text.sub(/\s*[（(][^）)]*[）)]\s*\z/, "")
+        text.gsub(/\s+/, " ").strip.downcase
+      end
+
+      def parse_and_validate_row(raw_row, line_num, cols, col_map)
+        record = {}
+        row_errors = []
+
+        cols.each do |col|
+          col_idx = col_map[col.name]
+          raw_val = col_idx.nil? ? nil : raw_row[col_idx]
+
+          if raw_val.is_a?(CellError)
+            row_errors << ImportError.new(
+              row: line_num,
+              col: col_idx || -1,
+              column: col.name,
+              value: raw_val,
+              message: "cell contains Excel formula error #{raw_val.code}"
+            )
+            next
+          end
+
+          coerced, err_msg = coerce_value(raw_val, col)
+          if err_msg
+            row_errors << ImportError.new(
+              row: line_num,
+              col: col_idx || -1,
+              column: col.name,
+              value: raw_val,
+              message: err_msg
+            )
+            next
+          end
+
+          if coerced.nil?
+            if col.required
+              row_errors << ImportError.new(
+                row: line_num,
+                col: col_idx || -1,
+                column: col.name,
+                value: raw_val,
+                message: "is required"
+              )
+              next
+            end
+            coerced = col.default.respond_to?(:call) ? col.default.call : col.default
+          end
+
+          record[col.name] = coerced
+        end
+
+        cols.each do |col|
+          next unless record.key?(col.name)
+
+          val = record[col.name]
+          next if val.nil?
+
+          col_idx = col_map[col.name] || -1
+          validate_constraints(val, col, record).each do |msg|
+            row_errors << ImportError.new(
+              row: line_num,
+              col: col_idx,
+              column: col.name,
+              value: val,
+              message: msg
+            )
+          end
+        end
+
+        [record, row_errors]
+      end
+
+      def coerce_value(raw_val, col)
+        return [nil, nil] if raw_val.nil?
+
+        val = raw_val
+        if val.is_a?(String)
+          val = to_hankaku(val) if col.normalize_zenkaku
+          val = val.strip if col.strip
+          return [nil, nil] if val.empty?
+        end
+
+        case col.type
+        when :string
+          [val.to_s, nil]
+        when :integer
+          coerce_integer(val, col)
+        when :float
+          coerce_float(val, col)
+        when :decimal
+          coerce_decimal(val, col)
+        when :date
+          coerce_date(val)
+        when :datetime
+          coerce_datetime(val)
+        when :boolean
+          coerce_boolean(val)
+        end
+      end
+
+      def clean_numeric_string(str, col)
+        cleaned = str.strip
+        cleaned = cleaned.gsub(/[,¥$€£]/, "") if col.strip_commas
+        cleaned
+      end
+
+      def coerce_integer(val, col)
+        return [val, nil] if val.is_a?(Integer)
+        return [val.to_i, nil] if val.is_a?(Float) && val.finite? && val.modulo(1).zero?
+
+        cleaned = clean_numeric_string(val.to_s, col)
+        [Integer(cleaned, 10), nil]
+      rescue ArgumentError
+        [nil, "must be an integer"]
+      end
+
+      def coerce_float(val, col)
+        return [val.to_f, nil] if val.is_a?(Numeric)
+
+        cleaned = clean_numeric_string(val.to_s, col)
+        [Float(cleaned), nil]
+      rescue ArgumentError
+        [nil, "must be a number"]
+      end
+
+      def coerce_decimal(val, col)
+        return [BigDecimal(val.to_s), nil] if val.is_a?(Numeric)
+
+        cleaned = clean_numeric_string(val.to_s, col)
+        [BigDecimal(cleaned), nil]
+      rescue ArgumentError
+        [nil, "must be a decimal number"]
+      end
+
+      def coerce_date(val)
+        return [val, nil] if val.is_a?(Date) && !val.is_a?(DateTime)
+        return [val.to_date, nil] if val.respond_to?(:to_date)
+
+        [Date.parse(val.to_s), nil]
+      rescue Date::Error, ArgumentError
+        [nil, "must be a valid date"]
+      end
+
+      def coerce_datetime(val)
+        return [val, nil] if val.is_a?(Time)
+        return [val.to_time, nil] if val.respond_to?(:to_time)
+
+        [Time.parse(val.to_s), nil]
+      rescue ArgumentError
+        [nil, "must be a valid datetime"]
+      end
+
+      def coerce_boolean(val)
+        return [val, nil] if val == true || val == false
+
+        token = val.to_s.strip.downcase
+        return [true, nil] if TRUE_STRINGS.include?(token)
+        return [false, nil] if FALSE_STRINGS.include?(token)
+
+        [nil, "must be a boolean"]
+      end
+
+      def validate_constraints(val, col, record)
+        messages = []
+        if col.allowed_values && !col.allowed_values.include?(val.to_s)
+          messages << "must be one of: #{col.allowed_values.join(', ')}"
+        end
+        if col.format && !col.format.match?(val.to_s)
+          messages << "does not match expected format #{col.format.inspect}"
+        end
+        if col.min && val < col.min
+          messages << "must be >= #{col.min}"
+        end
+        if col.max && val > col.max
+          messages << "must be <= #{col.max}"
+        end
+        if col.validator.respond_to?(:call)
+          custom = col.validator.arity == 1 ? col.validator.call(val) : col.validator.call(val, record)
+          if custom.is_a?(String)
+            messages << custom
+          elsif custom == false
+            messages << "is invalid"
+          end
+        end
+        messages
+      end
+
+      def to_hankaku(str)
+        str.tr(
+          "０-９Ａ-Ｚａ-ｚ　，．＋－／：＿＠",
+          "0-9A-Za-z ,.+-/:_@"
+        )
+      end
+    end
+  end
+end

@@ -34,8 +34,8 @@ module Oxcel
 
     # Encapsulates all class-level Resource settings so subclass inheritance never drifts.
     class Config
-      attr_accessor :columns, :sheet_name, :constant_memory, :escape_formulas, :freeze_header,
-                    :autofilter, :include_header, :header_style, :header_height,
+      attr_accessor :columns, :sheet_name, :constant_memory, :escape_formulas, :fast_pluck,
+                    :freeze_header, :autofilter, :include_header, :header_style, :header_height,
                     :page_setup, :tab_color, :after_write_hooks
 
       def initialize
@@ -43,6 +43,7 @@ module Oxcel
         @sheet_name = nil
         @constant_memory = true
         @escape_formulas = nil
+        @fast_pluck = false
         @freeze_header = false
         @autofilter = false
         @include_header = true
@@ -104,6 +105,12 @@ module Oxcel
         return _oxcel_config.escape_formulas if enabled.nil?
 
         _oxcel_config.escape_formulas = !!enabled
+      end
+
+      def fast_pluck(enabled = nil)
+        return _oxcel_config.fast_pluck if enabled.nil?
+
+        _oxcel_config.fast_pluck = !!enabled
       end
 
       def freeze_header(enabled = nil)
@@ -195,12 +202,13 @@ module Oxcel
 
     attr_reader :records, :params
 
-    def initialize(records, params: {}, sheet_name: nil, constant_memory: nil, escape_formulas: nil)
+    def initialize(records, params: {}, sheet_name: nil, constant_memory: nil, escape_formulas: nil, fast_pluck: nil)
       @records = records
       @params = params
       @sheet_name_override = sheet_name
       @constant_memory_override = constant_memory
       @escape_formulas_override = escape_formulas
+      @fast_pluck_override = fast_pluck
     end
 
     # Write this resource as a worksheet inside an existing Oxcel::Workbook (supports multi-sheet workbooks!)
@@ -233,14 +241,19 @@ module Oxcel
           sheet.freeze_panes(1, 0) if cfg.freeze_header
         end
 
-        sheet.stream(@records, styles: col_styles) do |record|
-          row = Array.new(col_count)
-          i = 0
-          while i < col_count
-            row[i] = extractors[i].call(record)
-            i += 1
+        use_fast_pluck = @fast_pluck_override.nil? ? cfg.fast_pluck : !!@fast_pluck_override
+        if use_fast_pluck && fast_pluck_eligible?(cols)
+          stream_via_pluck(sheet, cols, col_styles)
+        else
+          sheet.stream(@records, styles: col_styles) do |record|
+            row = Array.new(col_count)
+            i = 0
+            while i < col_count
+              row[i] = extractors[i].call(record)
+              i += 1
+            end
+            row
           end
-          row
         end
 
         cfg.after_write_hooks.each do |hook|
@@ -272,6 +285,22 @@ module Oxcel
     end
 
     private
+
+    def fast_pluck_eligible?(cols)
+      return false if cols.empty?
+      return false if cols.any? { |col| !col.extractor.nil? }
+
+      @records.respond_to?(:in_batches) && @records.respond_to?(:pluck)
+    end
+
+    def stream_via_pluck(sheet, cols, col_styles)
+      col_names = cols.map(&:name)
+      @records.in_batches(of: Sheet::BATCH_SIZE) do |batch|
+        plucked = batch.pluck(*col_names)
+        rows = col_names.size == 1 ? plucked.map { |val| [val] } : plucked
+        sheet.add_rows(rows, styles: col_styles) unless rows.empty?
+      end
+    end
 
     def invoke_hook(hook, sheet, workbook)
       arity = hook.parameters.size

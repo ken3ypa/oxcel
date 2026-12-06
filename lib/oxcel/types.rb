@@ -154,4 +154,47 @@ module Oxcel
       "#<#{self.class.name} #{@code.inspect}>"
     end
   end
+
+  # Rich text value wrapper for multi-styled text within a single cell:
+  #   Oxcel.rich_text([["Important: ", bold_red], ["Due Friday", nil]])
+  class RichText
+    attr_reader :segments
+
+    def initialize(segments)
+      raise ArgumentError, "rich_text requires at least one segment" if segments.nil? || segments.empty?
+
+      @segments = segments.map do |entry|
+        if entry.is_a?(Array)
+          text, style = entry
+          if !style.nil? && !style.is_a?(Style)
+            raise ArgumentError, "rich_text segment style must be an Oxcel::Style or nil"
+          end
+          [text.to_s, style]
+        else
+          [entry.to_s, nil]
+        end
+      end.freeze
+    end
+
+    def _oxcel_rich_segments
+      @segments.map { |text, style| [text, style&.id] }
+    end
+
+    def to_s
+      @segments.map(&:first).join
+    end
+
+    def ==(other)
+      other.is_a?(RichText) && @segments == other.segments
+    end
+    alias eql? ==
+
+    def hash
+      [RichText, @segments].hash
+    end
+
+    def inspect
+      "#<#{self.class.name} #{to_s.inspect} segments=#{@segments.size}>"
+    end
+  end
 end

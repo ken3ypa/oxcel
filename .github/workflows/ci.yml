@@ -64,3 +64,32 @@ jobs:
       - run: cargo clippy --manifest-path ext/oxcel/Cargo.toml -- -D warnings
       - run: bundle exec rake test
       - run: rbs -r date -r time -I sig validate
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1
+        with:
+          ruby-version: "3.4"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: package-3.4
+      - name: Build and install source gem in isolated directory
+        run: |
+          gem build oxcel.gemspec
+          GEM_FILE=$(ls oxcel-*.gem | head -n 1)
+          mkdir -p /tmp/oxcel-pkg-smoke
+          gem install --local --no-document --install-dir /tmp/oxcel-pkg-smoke "$GEM_FILE"
+          cd /tmp
+          GEM_HOME=/tmp/oxcel-pkg-smoke ruby -roxcel -e '
+            bytes = Oxcel.to_bytes { |workbook| workbook.add_sheet("Smoke") { |sheet| sheet.add_row(["ok", 1]) } }
+            raise "unexpected output" unless Oxcel.open_bytes(bytes).read("Smoke", coerce_integers: true) == [["ok", 1]]
+            puts "Package smoke test passed: oxcel #{Oxcel::VERSION}"
+          '

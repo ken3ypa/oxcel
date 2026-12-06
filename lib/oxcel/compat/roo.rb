@@ -98,7 +98,12 @@ module Oxcel
 
           row_num = 0
           yielded = 0
-          @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged) do |raw_row|
+          @reader.each_row(
+            @name,
+            coerce_integers: @coerce_integers,
+            expand_merged: @expand_merged,
+            preserve_leading_empty: true
+          ) do |raw_row|
             row_num += 1
             next if row_num <= offset
             break if max_rows && yielded >= max_rows

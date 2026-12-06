@@ -435,8 +435,10 @@ dependencies = [
  "calamine",
  "chrono",
  "magnus",
+ "quick-xml",
  "rb-sys",
  "rust_xlsxwriter",
+ "zip",
 ]
 
 [[package]]

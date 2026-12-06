@@ -2,6 +2,8 @@ mod error;
 mod format;
 mod gvl;
 mod reader;
+mod rich;
+mod template;
 mod writer;
 
 use magnus::{function, method, prelude::*, Error, Ruby};
@@ -28,7 +30,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     reader_cls.define_method("merged_regions", method!(NativeReader::merged_regions, 1))?;
     reader_cls.define_method("formulas", method!(NativeReader::formulas, 1))?;
     reader_cls.define_method("read_sheet", method!(NativeReader::read_sheet, 3))?;
-    reader_cls.define_method("each_row", method!(NativeReader::each_row, 4))?;
+    reader_cls.define_method("each_row", method!(NativeReader::each_row, 5))?;
 
     let writer_cls = module.define_class("NativeWriter", ruby.class_object())?;
     writer_cls.define_singleton_method("new", function!(NativeWriter::new, 3))?;
@@ -50,6 +52,14 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
         method!(NativeWriter::set_freeze_panes, 3),
     )?;
     writer_cls.define_method("autofit", method!(NativeWriter::autofit, 1))?;
+    writer_cls.define_method("autofit_cjk", method!(NativeWriter::autofit_cjk, 3))?;
+    writer_cls.define_method("insert_image", method!(NativeWriter::insert_image, 6))?;
+    writer_cls.define_method("add_table", method!(NativeWriter::add_table, 6))?;
+    writer_cls.define_method("insert_chart", method!(NativeWriter::insert_chart, 4))?;
+    writer_cls.define_method(
+        "add_conditional_format",
+        method!(NativeWriter::add_conditional_format, 6),
+    )?;
     writer_cls.define_method("set_tab_color", method!(NativeWriter::set_tab_color, 2))?;
     writer_cls.define_method(
         "set_screen_gridlines",
@@ -61,6 +71,12 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     writer_cls.define_method("set_page_setup", method!(NativeWriter::set_page_setup, 2))?;
     writer_cls.define_method("save", method!(NativeWriter::save, 1))?;
     writer_cls.define_method("to_bytes", method!(NativeWriter::to_bytes, 0))?;
+
+    let template_mod = module.define_module("NativeTemplate")?;
+    template_mod.define_singleton_method(
+        "render_bytes",
+        function!(template::render_template_bytes, 4),
+    )?;
 
     Ok(())
 }
