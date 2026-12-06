@@ -11,6 +11,7 @@ use zeroize::Zeroize;
 
 const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const MAX_SPIN_COUNT: u32 = 10_000_000;
+const MAX_ENCRYPTION_INFO_BYTES: u64 = 1_048_576;
 const SEGMENT_SIZE: usize = 4096;
 
 const BLK_VERIFIER_HASH_INPUT: [u8; 8] = [0xFE, 0xA7, 0xD2, 0x76, 0x3B, 0x4B, 0x9E, 0x79];
@@ -739,8 +740,12 @@ pub fn maybe_decrypt(data: &[u8], password: Option<&str>) -> Result<DecryptOutco
     let mut info_bytes = Vec::new();
     comp.open_stream("EncryptionInfo")
         .map_err(|e| format!("Failed reading EncryptionInfo stream: {e}"))?
+        .take(MAX_ENCRYPTION_INFO_BYTES + 1)
         .read_to_end(&mut info_bytes)
         .map_err(|e| format!("Failed reading EncryptionInfo stream: {e}"))?;
+    if info_bytes.len() as u64 > MAX_ENCRYPTION_INFO_BYTES {
+        return Err("EncryptionInfo stream exceeds safety size limit".to_string());
+    }
 
     let mut pkg_bytes = Vec::new();
     comp.open_stream("EncryptedPackage")
@@ -774,4 +779,114 @@ pub fn maybe_decrypt(data: &[u8], password: Option<&str>) -> Result<DecryptOutco
     };
 
     Ok(DecryptOutcome::Decrypted(decrypted))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use aes::Aes128;
+    use cbc::cipher::{block_padding::NoPadding, BlockModeEncrypt, KeyInit};
+
+    use super::*;
+
+    fn build_standard_cfb(plaintext: &[u8], password: &str) -> Vec<u8> {
+        let salt: [u8; 16] = [
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
+            0xFF, 0x01,
+        ];
+        let verifier_plain: [u8; 16] = *b"0123456789ABCDEF";
+        let pw_bytes = password_to_utf16le(password);
+        let mut h = HashAlg::Sha1.hash_pair(&salt, &pw_bytes);
+        for iter in 0u32..50_000 {
+            h = HashAlg::Sha1.hash_pair(&iter.to_le_bytes(), &h);
+        }
+        let h_final = HashAlg::Sha1.hash_pair(&h, &0u32.to_le_bytes());
+        let mut buf1 = [0x36u8; 64];
+        let mut buf2 = [0x5Cu8; 64];
+        for (idx, &byte) in h_final.iter().take(64).enumerate() {
+            buf1[idx] ^= byte;
+            buf2[idx] ^= byte;
+        }
+        let x1 = HashAlg::Sha1.hash_one(&buf1);
+        let x2 = HashAlg::Sha1.hash_one(&buf2);
+        let mut derived = Vec::new();
+        derived.extend_from_slice(&x1);
+        derived.extend_from_slice(&x2);
+        let key = &derived[..16];
+
+        let mut enc_verifier = verifier_plain.to_vec();
+        let enc = ecb::Encryptor::<Aes128>::new_from_slice(key).ok();
+        if let Some(e) = enc {
+            let _ = e.encrypt_padded::<NoPadding>(&mut enc_verifier, 16);
+        }
+
+        let mut verifier_hash = HashAlg::Sha1.hash_one(&verifier_plain);
+        verifier_hash.resize(32, 0);
+        if let Ok(e) = ecb::Encryptor::<Aes128>::new_from_slice(key) {
+            let _ = e.encrypt_padded::<NoPadding>(&mut verifier_hash, 32);
+        }
+
+        let mut info = Vec::new();
+        info.extend_from_slice(&3u16.to_le_bytes());
+        info.extend_from_slice(&2u16.to_le_bytes());
+        info.extend_from_slice(&0x0000_0024u32.to_le_bytes());
+        info.extend_from_slice(&32u32.to_le_bytes());
+        info.extend_from_slice(&0x0000_0024u32.to_le_bytes());
+        info.extend_from_slice(&0u32.to_le_bytes());
+        info.extend_from_slice(&0x0000_660Eu32.to_le_bytes());
+        info.extend_from_slice(&0x0000_8004u32.to_le_bytes());
+        info.extend_from_slice(&128u32.to_le_bytes());
+        info.extend_from_slice(&24u32.to_le_bytes());
+        info.extend_from_slice(&0u32.to_le_bytes());
+        info.extend_from_slice(&0u32.to_le_bytes());
+        info.extend_from_slice(&16u32.to_le_bytes());
+        info.extend_from_slice(&salt);
+        info.extend_from_slice(&enc_verifier);
+        info.extend_from_slice(&20u32.to_le_bytes());
+        info.extend_from_slice(&verifier_hash);
+
+        let padded_len = plaintext.len().div_ceil(16) * 16;
+        let mut enc_payload = vec![0u8; padded_len];
+        enc_payload[..plaintext.len()].copy_from_slice(plaintext);
+        if let Ok(e) = ecb::Encryptor::<Aes128>::new_from_slice(key) {
+            let _ = e.encrypt_padded::<NoPadding>(&mut enc_payload, padded_len);
+        }
+
+        let mut pkg = Vec::with_capacity(8 + enc_payload.len());
+        pkg.extend_from_slice(&(plaintext.len() as u64).to_le_bytes());
+        pkg.extend_from_slice(&enc_payload);
+
+        let cursor = Cursor::new(Vec::new());
+        if let Ok(mut comp) = CompoundFile::create(cursor) {
+            if let Ok(mut s) = comp.create_stream("EncryptionInfo") {
+                let _ = s.write_all(&info);
+            }
+            if let Ok(mut s) = comp.create_stream("EncryptedPackage") {
+                let _ = s.write_all(&pkg);
+            }
+            return comp.into_inner().into_inner();
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn decrypts_standard_aes128_ecb_workbook_and_rejects_wrong_password() {
+        let payload = b"PK\x03\x04standard-encrypted-test-payload-1234567890";
+        let cfb_bytes = build_standard_cfb(payload, "std-secret-pw");
+
+        match maybe_decrypt(&cfb_bytes, Some("std-secret-pw")) {
+            Ok(DecryptOutcome::Decrypted(plain)) => assert_eq!(plain, payload),
+            other => assert!(
+                matches!(other, Ok(DecryptOutcome::Decrypted(_))),
+                "expected Decrypted outcome"
+            ),
+        }
+
+        let err = maybe_decrypt(&cfb_bytes, Some("wrong-pw"));
+        assert!(err.is_err());
+
+        let missing = maybe_decrypt(&cfb_bytes, None);
+        assert!(missing.is_err());
+    }
 }

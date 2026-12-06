@@ -17,6 +17,7 @@ use crate::gvl::without_gvl;
 
 const STREAM_INITIAL_CAPA_LIMIT: usize = 256;
 const EXCEL_MAX_COL_COUNT: usize = 16_384;
+const MAX_EXPANDED_MERGE_CELLS: u64 = 10_000_000;
 
 enum WorkbookSource {
     File(Sheets<BufReader<File>>),
@@ -163,7 +164,8 @@ pub struct NativeReader {
 
 fn excel_datetime_to_ruby(ruby: &Ruby, dt: &ExcelDateTime) -> Result<Value, Error> {
     if let Some(ndt) = dt.as_datetime() {
-        let is_pure_date = dt.as_f64().fract() == 0.0
+        let serial = dt.as_f64();
+        let is_pure_date = (serial - serial.round()).abs() < 1e-9
             && ndt.hour() == 0
             && ndt.minute() == 0
             && ndt.second() == 0
@@ -277,18 +279,29 @@ struct MergeTracker {
 }
 
 impl MergeTracker {
-    fn new(mut regions: Vec<Dimensions>) -> Self {
+    fn new(mut regions: Vec<Dimensions>) -> Result<Self, String> {
+        regions.retain(|d| d.end.0 >= d.start.0 && d.end.1 >= d.start.1);
+        for d in &regions {
+            let rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
+            let cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
+            if rows.saturating_mul(cols) > MAX_EXPANDED_MERGE_CELLS {
+                return Err(format!(
+                    "merged region ({},{})..({},{}) exceeds safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)",
+                    d.start.0, d.start.1, d.end.0, d.end.1
+                ));
+            }
+        }
         regions.sort_unstable_by_key(|d| (d.start.0, d.start.1));
         let anchor_coords: HashSet<(u32, u32)> = regions.iter().map(|d| d.start).collect();
         let max_end_row = regions.iter().map(|d| d.end.0).max().unwrap_or(0);
-        Self {
+        Ok(Self {
             regions,
             anchor_coords,
             anchors: HashMap::new(),
             active: Vec::new(),
             next_region_idx: 0,
             max_end_row,
-        }
+        })
     }
 
     fn record_if_anchor(&mut self, r: u32, c: u32, val: &DataRef<'_>) {
@@ -339,7 +352,10 @@ impl MergeTracker {
                 continue;
             }
             for col in d.start.1..=d.end.1 {
-                let rel_col = col.saturating_sub(start_col) as usize;
+                if col < start_col {
+                    continue;
+                }
+                let rel_col = (col - start_col) as usize;
                 let existing: Value = rb_row.entry(rel_col as isize)?;
                 if existing.is_nil() {
                     let rb_val = data_to_ruby(ruby, anchor, coerce_integers)?;
@@ -555,7 +571,7 @@ fn stream_xlsx_rows<RS: Read + Seek>(
         if regions.is_empty() {
             None
         } else {
-            Some(MergeTracker::new(regions))
+            Some(MergeTracker::new(regions).map_err(|msg| oxcel_err(ruby, msg))?)
         }
     } else {
         None
@@ -585,7 +601,7 @@ fn stream_xlsb_rows<RS: Read + Seek>(
         if regions.is_empty() {
             None
         } else {
-            Some(MergeTracker::new(regions))
+            Some(MergeTracker::new(regions).map_err(|msg| oxcel_err(ruby, msg))?)
         }
     } else {
         None
@@ -728,15 +744,15 @@ fn map_open_err(ruby: &Ruby, err: OpenError) -> Error {
     }
 }
 
-fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) {
+fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Result<(), String> {
     if merged.is_empty() {
-        return;
+        return Ok(());
     }
     let Some((start_r, start_c)) = range.start() else {
-        return;
+        return Ok(());
     };
     let Some((mut end_r, mut end_c)) = range.end() else {
-        return;
+        return Ok(());
     };
 
     let mut target_end_r = end_r;
@@ -749,6 +765,14 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) {
             continue;
         }
         if d.end.0 >= d.start.0 && d.end.1 >= d.start.1 {
+            let merge_rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
+            let merge_cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
+            if merge_rows.saturating_mul(merge_cols) > MAX_EXPANDED_MERGE_CELLS {
+                return Err(format!(
+                    "merged region ({},{})..({},{}) exceeds safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)",
+                    d.start.0, d.start.1, d.end.0, d.end.1
+                ));
+            }
             let capped_r = d.end.0.min(start_r.saturating_add(1_048_575));
             let capped_c = d.end.1.min(start_c.saturating_add(16_383));
             target_end_r = target_end_r.max(capped_r);
@@ -757,6 +781,13 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) {
     }
 
     if target_end_r > end_r || target_end_c > end_c {
+        let total_rows = u64::from(target_end_r - start_r).saturating_add(1);
+        let total_cols = u64::from(target_end_c - start_c).saturating_add(1);
+        if total_rows.saturating_mul(total_cols) > MAX_EXPANDED_MERGE_CELLS {
+            return Err(format!(
+                "merged range expansion ({total_rows}x{total_cols} cells) exceeds safety limit ({MAX_EXPANDED_MERGE_CELLS} cells)"
+            ));
+        }
         let mut resized = Range::new((start_r, start_c), (target_end_r, target_end_c));
         for (rel_r, rel_c, val) in range.used_cells() {
             if let (Ok(dr), Ok(dc)) = (u32::try_from(rel_r), u32::try_from(rel_c)) {
@@ -793,6 +824,7 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) {
             }
         }
     }
+    Ok(())
 }
 
 impl NativeReader {
@@ -1029,14 +1061,18 @@ impl NativeReader {
         let sheet_name = name.clone();
         let range = rb_self
             .with_source_without_gvl(ruby, move |src| {
-                let mut range = src.worksheet_range(&sheet_name)?;
+                let mut range = src
+                    .worksheet_range(&sheet_name)
+                    .map_err(|e| format!("Failed to read sheet {sheet_name:?}: {e}"))?;
                 if expand_merged {
-                    let merged = src.merged_regions_raw(&sheet_name)?;
-                    expand_range_merged(&mut range, &merged);
+                    let merged = src.merged_regions_raw(&sheet_name).map_err(|e| {
+                        format!("Failed to read merged cells in {sheet_name:?}: {e}")
+                    })?;
+                    expand_range_merged(&mut range, &merged)?;
                 }
-                Ok::<Range<Data>, calamine::Error>(range)
+                Ok::<Range<Data>, String>(range)
             })?
-            .map_err(|e| oxcel_err(ruby, format!("Failed to read sheet {name:?}: {e}")))?;
+            .map_err(|msg| oxcel_err(ruby, msg))?;
 
         let rows = ruby.ary_new_capa(range.height());
         for row in range.rows() {
@@ -1103,7 +1139,7 @@ impl NativeReader {
                         format!("Failed to read merged cells in {name:?}: {e}"),
                     )
                 })?;
-                expand_range_merged(&mut range, &merged);
+                expand_range_merged(&mut range, &merged).map_err(|msg| oxcel_err(ruby, msg))?;
             }
 
             let leading_cols = if preserve_leading_empty {
