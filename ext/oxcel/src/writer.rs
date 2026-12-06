@@ -456,6 +456,48 @@ fn extract_col_fmt_ids(
     Ok(out)
 }
 
+fn validate_sheet_name(ruby: &Ruby, wb: &mut Workbook, name: &str) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            "worksheet name cannot be empty",
+        ));
+    }
+    if name.chars().count() > 31 {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("worksheet name {name:?} exceeds Excel's limit of 31 characters"),
+        ));
+    }
+    if name.starts_with('\'') || name.ends_with('\'') {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("worksheet name {name:?} cannot start or end with an apostrophe"),
+        ));
+    }
+    if name
+        .chars()
+        .any(|ch| matches!(ch, '[' | ']' | ':' | '*' | '?' | '/' | '\\' | '\0'))
+    {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("worksheet name {name:?} contains invalid Excel characters"),
+        ));
+    }
+    let lowered = name.to_lowercase();
+    if wb
+        .worksheets()
+        .iter()
+        .any(|ws| ws.name().to_lowercase() == lowered)
+    {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("duplicate worksheet name {name:?} (case-insensitive)"),
+        ));
+    }
+    Ok(())
+}
+
 impl NativeWriter {
     pub fn new(
         date_fmt: Option<String>,
@@ -539,6 +581,7 @@ impl NativeWriter {
             .workbook
             .as_mut()
             .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
+        validate_sheet_name(ruby, wb, &name)?;
         let idx = wb.worksheets().len();
         let ws = if constant_memory {
             wb.add_worksheet_with_constant_memory()
