@@ -1,6 +1,7 @@
 # oxcel
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ken3ypa/oxcel/ci.yml?branch=main&label=CI)](https://github.com/ken3ypa/oxcel/actions/workflows/ci.yml)
+[![Gem Version](https://img.shields.io/gem/v/oxcel)](https://rubygems.org/gems/oxcel)
 [![Release](https://img.shields.io/github/v/release/ken3ypa/oxcel?label=Release)](https://github.com/ken3ypa/oxcel/releases)
 [![Ruby](https://img.shields.io/badge/Ruby-%3E%3D%203.3-CC342D)](https://www.ruby-lang.org/)
 [![License: MIT](https://img.shields.io/github/license/ken3ypa/oxcel)](LICENSE.txt)
@@ -9,7 +10,7 @@ Fast, low-memory Excel reader, writer, template filler, and upload validator for
 
 `oxcel` replaces `roo`, `caxlsx`, `rubyXL`, and external password-decryption scripts with a single native gem. On 100,000 rows, it writes 15.8x faster than `caxlsx` in 30 MB peak RSS, reads 35.9x faster than `roo`, and releases Ruby's GVL during I/O, decryption, serialization, and template rendering so Puma and Sidekiq threads keep running.
 
-Early `v0.1` release. The public API may change before `1.0`.
+Early `v0.2` release. The public API may change before `1.0`.
 
 ## Contents
 
@@ -42,19 +43,31 @@ Early `v0.1` release. The public API may change before `1.0`.
 
 ## Installation
 
-Precompiled native `.gem` packages are built for 7 platforms (`arm64-darwin`, `x86_64-darwin`, `x86_64-linux`, `aarch64-linux`, `x86_64-linux-musl`, `aarch64-linux-musl`, and `x64-mingw-ucrt`) across Ruby 3.3, 3.4, and 4.0 and attached to [GitHub Releases](https://github.com/ken3ypa/oxcel/releases). No Rust toolchain is required on application servers or Docker images when installing a precompiled package:
+Add `oxcel` to your Gemfile:
 
-```bash
-gem install oxcel-0.1.0-arm64-darwin.gem
+```ruby
+gem "oxcel"
 ```
 
-To build from source via Bundler (requires Rust):
+Or install it directly:
+
+```bash
+gem install oxcel
+```
+
+Precompiled native `.gem` packages are published to RubyGems and attached to [GitHub Releases](https://github.com/ken3ypa/oxcel/releases) for 7 platforms (`arm64-darwin`, `x86_64-darwin`, `x86_64-linux`, `aarch64-linux`, `x86_64-linux-musl`, `aarch64-linux-musl`, and `x64-mingw-ucrt`) across Ruby 3.3, 3.4, and 4.0. Bundler and RubyGems select the matching platform gem automatically, so no Rust toolchain is required on application servers or Docker images.
+
+To install a specific precompiled package downloaded from GitHub Releases:
+
+```bash
+gem install oxcel-0.2.0-arm64-darwin.gem
+```
+
+To build from source via Bundler (requires Rust 1.89+):
 
 ```ruby
 gem "oxcel", github: "ken3ypa/oxcel"
 ```
-
-Once published to RubyGems, `gem "oxcel"` selects the matching precompiled platform gem automatically.
 
 ## Exporting spreadsheets
 
