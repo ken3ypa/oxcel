@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Oxcel
-  # Alba-inspired declarative Excel exporter DSL with zero-boilerplate Rails integration
+  # Declarative Excel exporter DSL with Rails integration
   # and batched constant-memory Rust streaming.
   #
   #   class OrderExporter
@@ -164,7 +164,7 @@ module Oxcel
         )
       end
 
-      # Alba-style shorthand for declaring multiple plain columns at once:
+      # Shorthand for declaring multiple plain columns at once:
       #   columns :id, :name, :email
       def columns(*names, **shared_options)
         names.each { |n| column(n, **shared_options) }
@@ -208,7 +208,7 @@ module Oxcel
       end
       h_style = cfg.header_style ? workbook.add_style(**cfg.header_style) : nil
 
-      # Pre-resolve extractors once before the hot loop (Alba-style zero-overhead dispatch)
+      # Pre-resolve extractors once before the hot loop
       extractors = cols.map { |c| compile_extractor(c) }
       col_count = cols.size
 

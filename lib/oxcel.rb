@@ -164,6 +164,6 @@ module Oxcel
   end
 end
 
-# Zero-config Rails integration (amatsuda / Kaminari / jb style):
+# Rails integration:
 # Automatically registers the Railtie when Rails is present; zero overhead outside Rails.
 require_relative "oxcel/rails" if defined?(::Rails::Railtie)

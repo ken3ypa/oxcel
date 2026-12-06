@@ -1,6 +1,6 @@
 ---
 name: oxcel
-description: Use, configure, and migrate Ruby/Rails apps to `oxcel` (unified Rust-backed Excel reader & writer using `calamine` + `rust_xlsxwriter`). Covers `Oxcel::Resource` declarative exports, O(1) streaming reads (`each_row` / `each_hash`), B2B formatting, Rails `render xlsx:`, migrating from `caxlsx` / `roo` with `Oxcel::Compat` + `Oxcel.diff`, and Sorbet/Tapioca (`rbi/`) + RBS (`sig/`) type integration.
+description: Use, configure, and migrate Ruby/Rails apps to oxcel (unified Rust-backed Excel reader and writer using calamine and rust_xlsxwriter). Covers `Oxcel::Resource` declarative exports, O(1) streaming reads (`each_row` / `each_hash`), report formatting, Rails `render xlsx:`, migrating from caxlsx / roo with `Oxcel::Compat` + `Oxcel.diff`, and Sorbet/Tapioca (`rbi/`) + RBS (`sig/`) type integration.
 ---
 
 # oxcel
@@ -11,8 +11,8 @@ Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and
 
 | Task | Preferred API | Why |
 |---|---|---|
-| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative Alba-style DSL, pre-compiled extractors, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS) |
-| Custom multi-sheet / B2B report (merges, notes, dropdowns, page setup) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell` |
+| Export ActiveRecord / domain models to `.xlsx` | `Oxcel::Resource` | Declarative DSL, pre-compiled extractors, batched 1,024-row FFI, `constant_memory: true` (~30 MB flat RSS) |
+| Custom multi-sheet report (merges, notes, dropdowns, page setup) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell` |
 | Stream large `.xlsx` files without loading into RAM | `Oxcel.each_row` / `Oxcel.each_hash` | True O(1) Rust streaming (`XlsxCellReader`); supports lazy `.first(N)` early exit |
 | Inspect metadata (sheets, dimensions, merged ranges, formulas) | `Oxcel.open` / `Oxcel.open_bytes` | Works on file paths, `Pathname`, `IO`, `StringIO`, `Tempfile`, raw bytes (magic-byte format detection) |
 | Rails controller download | `require "oxcel/rails"` + `render xlsx:` | Registers `:xlsx` MIME type and `ActionController` renderer with RFC 5987 filename support |
@@ -88,7 +88,7 @@ Oxcel.open_bytes(blob.download) do |reader|
 end
 ```
 
-### 3. Procedural Writer & B2B Features
+### 3. Procedural Writer and Formatting Features
 
 ```ruby
 Oxcel.write("invoice.xlsx", constant_memory: false) do |wb|

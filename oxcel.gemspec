@@ -6,7 +6,7 @@ Gem::Specification.new do |spec|
   spec.name = "oxcel"
   spec.version = Oxcel::VERSION
   spec.authors = ["ken3ypa"]
-  spec.summary = "Blazing-fast, low-memory Excel (XLSX/XLS/XLSB/ODS) reader & writer for Ruby powered by Rust"
+  spec.summary = "Fast, low-memory Excel (XLSX/XLS/XLSB/ODS) reader & writer for Ruby powered by Rust"
   spec.description = "Unified Rust-backed spreadsheet gem combining calamine (streaming reader) and rust_xlsxwriter (constant-memory writer) with Rails ergonomics."
   spec.homepage = "https://github.com/ken3ypa/oxcel"
   spec.license = "MIT"

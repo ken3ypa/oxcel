@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Oxcel
-  # Global configuration (Alba / Kaminari style):
+  # Global configuration:
   #
   #   Oxcel.configure do |config|
   #     config.coerce_integers = true

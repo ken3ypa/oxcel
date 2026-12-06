@@ -5,7 +5,7 @@
 You can migrate in **two safe phases**:
 
 1. **Phase 1 (Drop-in adapter + diff verification)**: Switch to `Oxcel::Compat::Caxlsx::Package` and verify parity against your existing `caxlsx` output with `Oxcel.diff`.
-2. **Phase 2 (Idiomatic Oxcel)**: Move to `Oxcel.write` / `Oxcel::Resource` for declarative exporters, batched FFI streaming (`add_rows` / `stream`), and full B2B formatting.
+2. **Phase 2 (Idiomatic Oxcel)**: Move to `Oxcel.write` / `Oxcel::Resource` for declarative exporters, batched FFI streaming (`add_rows` / `stream`), and full formatting support.
 
 ---
 

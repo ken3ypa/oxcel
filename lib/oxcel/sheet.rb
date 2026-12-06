@@ -128,7 +128,7 @@ module Oxcel
       self
     end
 
-    # Print & Page setup for B2B reports:
+    # Print and page setup:
     #   s.page_setup(orientation: :landscape, paper_size: :a4, fit_to_pages: [1, 0],
     #                repeat_rows: [0, 0], print_gridlines: true, header: "&C売上レポート", footer: "&R&P / &N")
     def page_setup(**options)
