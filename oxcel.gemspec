@@ -10,7 +10,7 @@ Gem::Specification.new do |spec|
   spec.description = "Unified Rust-backed spreadsheet gem combining calamine (streaming reader) and rust_xlsxwriter (constant-memory writer) with Rails ergonomics."
   spec.homepage = "https://github.com/ken3ypa/oxcel"
   spec.license = "MIT"
-  spec.required_ruby_version = ">= 3.2.0"
+  spec.required_ruby_version = ">= 3.3.0"
 
   spec.files = Dir[
     "lib/**/*.rb",

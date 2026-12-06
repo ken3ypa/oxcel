@@ -2,7 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ken3ypa/oxcel/ci.yml?branch=main&label=CI)](https://github.com/ken3ypa/oxcel/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ken3ypa/oxcel?label=Release)](https://github.com/ken3ypa/oxcel/releases)
-[![Ruby](https://img.shields.io/badge/Ruby-%3E%3D%203.2-CC342D)](https://www.ruby-lang.org/)
+[![Ruby](https://img.shields.io/badge/Ruby-%3E%3D%203.3-CC342D)](https://www.ruby-lang.org/)
 [![License: MIT](https://img.shields.io/github/license/ken3ypa/oxcel)](LICENSE.txt)
 
 Fast, low-memory Excel reader and writer for Ruby, backed by Rust (calamine and rust_xlsxwriter).
@@ -19,7 +19,7 @@ Add this line to your Gemfile:
 gem "oxcel"
 ```
 
-Precompiled native gems are built for macOS, Linux (glibc and musl), and Windows across Ruby 3.2 to 4.0, so no Rust toolchain is required at install time.
+Precompiled native gems are built for macOS, Linux (glibc and musl), and Windows across Ruby 3.3 to 4.0, so no Rust toolchain is required at install time.
 
 ## Usage
 

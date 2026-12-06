@@ -34,7 +34,7 @@ jobs:
               - aarch64-linux-musl
               - x64-mingw-ucrt
           stable-ruby-versions: |
-            only: ["3.2", "3.3", "3.4", "4.0"]
+            only: ["3.3", "3.4", "4.0"]
 
   cross-gem:
     name: Build native gem (${{ matrix.platform }})

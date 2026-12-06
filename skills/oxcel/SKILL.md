@@ -5,7 +5,7 @@ description: Use, configure, and migrate Ruby/Rails apps to oxcel (unified Rust-
 
 # oxcel
 
-Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and writer for Ruby 3.2+ and Rails 7/8+.
+Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and writer for Ruby 3.3+ and Rails 7/8+.
 
 ## When to Use Which API
 
