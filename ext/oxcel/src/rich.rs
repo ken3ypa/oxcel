@@ -9,6 +9,7 @@ use rust_xlsxwriter::{
 
 use crate::error::oxcel_err;
 use crate::format::parse_color;
+use crate::writer::escape_formula_str;
 
 /// Computes Excel display width for a string with CJK full-width character awareness.
 /// Full-width characters (Hiragana, Katakana, Kanji, Hangul, fullwidth forms) count as 2.0,
@@ -232,12 +233,8 @@ pub fn add_table(
         let mut columns = Vec::with_capacity(arr.len());
         for item in arr {
             let caption: String = item.funcall("to_s", ())?;
-            let safe_caption = if escape_formulas
-                && matches!(
-                    caption.as_bytes().first(),
-                    Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
-                ) {
-                format!("'{caption}")
+            let safe_caption = if escape_formulas {
+                escape_formula_str(&caption).into_owned()
             } else {
                 caption
             };

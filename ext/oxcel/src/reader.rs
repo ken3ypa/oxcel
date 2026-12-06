@@ -22,8 +22,64 @@ const STREAM_INITIAL_CAPA_LIMIT: usize = 256;
 const EXCEL_MAX_COL_COUNT: usize = 16_384;
 const EXCEL_MAX_ROW_COUNT: u32 = 1_048_576;
 const MAX_EXPANDED_MERGE_CELLS: u64 = 10_000_000;
+const MAX_ZIP_ENTRIES: usize = 10_000;
+const MAX_ZIP_ENTRY_UNCOMPRESSED: u64 = 256 * 1024 * 1024;
+const MAX_ZIP_TOTAL_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_RATIO_THRESHOLD_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO: u64 = 200;
+const MAX_OLE2_ENCRYPTED_FILE_BYTES: u64 = 528 * 1024 * 1024;
 
-enum WorkbookSource {
+fn preflight_zip_check<R: Read + Seek>(reader: &mut R) -> Result<(), OpenError> {
+    let mut magic = [0u8; 4];
+    let n = reader.read(&mut magic).unwrap_or(0);
+    let _ = reader.seek(SeekFrom::Start(0));
+    if n < 4 || &magic != b"PK\x03\x04" {
+        return Ok(());
+    }
+    if let Ok(mut archive) = zip::ZipArchive::new(&mut *reader) {
+        if archive.len() > MAX_ZIP_ENTRIES {
+            return Err(OpenError::IoOrFormat(format!(
+                "ZIP archive exceeds safety limit of {MAX_ZIP_ENTRIES} entries"
+            )));
+        }
+        let mut total_uncompressed = 0u64;
+        for idx in 0..archive.len() {
+            let Ok(entry) = archive.by_index_raw(idx) else {
+                continue;
+            };
+            let uncompressed = entry.size();
+            let compressed = entry.compressed_size();
+            if uncompressed > MAX_ZIP_ENTRY_UNCOMPRESSED {
+                return Err(OpenError::IoOrFormat(format!(
+                    "ZIP entry exceeds safety uncompressed size limit ({uncompressed} bytes)"
+                )));
+            }
+            if uncompressed > MAX_ZIP_RATIO_THRESHOLD_BYTES
+                && (compressed == 0 || uncompressed / compressed > MAX_ZIP_COMPRESSION_RATIO)
+            {
+                return Err(OpenError::IoOrFormat(
+                    "ZIP entry exceeds safety compression ratio limit".to_string(),
+                ));
+            }
+            total_uncompressed = total_uncompressed
+                .checked_add(uncompressed)
+                .ok_or_else(|| {
+                    OpenError::IoOrFormat(
+                        "ZIP archive total uncompressed size overflow".to_string(),
+                    )
+                })?;
+            if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED {
+                return Err(OpenError::IoOrFormat(format!(
+                    "ZIP archive exceeds safety total uncompressed size limit ({total_uncompressed} bytes)"
+                )));
+            }
+        }
+    }
+    let _ = reader.seek(SeekFrom::Start(0));
+    Ok(())
+}
+
+pub(crate) enum WorkbookSource {
     File(Sheets<BufReader<File>>),
     Memory(Sheets<Cursor<Arc<[u8]>>>, usize),
 }
@@ -889,7 +945,7 @@ fn stream_xlsb_rows<RS: Read + Seek>(
     )
 }
 
-enum OpenError {
+pub(crate) enum OpenError {
     UnsupportedFormat(String),
     IoOrFormat(String),
 }
@@ -949,9 +1005,21 @@ fn open_path_pure(
                 "Workbook is password-protected; pass password: to open it".to_string(),
             ));
         }
+        let file_len = std::fs::metadata(path)
+            .map_err(|e| OpenError::IoOrFormat(format!("Failed to open file {path:?}: {e}")))?
+            .len();
+        if file_len > MAX_OLE2_ENCRYPTED_FILE_BYTES {
+            return Err(OpenError::IoOrFormat(
+                "Encrypted workbook file exceeds safety size limit".to_string(),
+            ));
+        }
         let raw = std::fs::read(path)
             .map_err(|e| OpenError::IoOrFormat(format!("Failed to open file {path:?}: {e}")))?;
         return open_bytes_pure(raw, format, password);
+    }
+
+    if let Ok(mut check_file) = File::open(path) {
+        preflight_zip_check(&mut check_file)?;
     }
 
     if let Some(fmt) = format {
@@ -1002,7 +1070,7 @@ fn open_path_pure(
     }
 }
 
-fn open_bytes_pure(
+pub(crate) fn open_bytes_pure(
     data: Vec<u8>,
     format: Option<&str>,
     password: Option<&str>,
@@ -1014,6 +1082,10 @@ fn open_bytes_pure(
     };
     let mem_len = resolved_data.len();
     let shared: Arc<[u8]> = Arc::from(resolved_data);
+    {
+        let mut cursor = Cursor::new(Arc::clone(&shared));
+        preflight_zip_check(&mut cursor)?;
+    }
     let sheets = match format {
         Some(fmt) => open_typed_rs_pure(Cursor::new(shared), fmt)?,
         None => {

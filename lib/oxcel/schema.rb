@@ -486,12 +486,23 @@ module Oxcel
         end
       end
 
-      def truncate_excel_text(str, max_len)
+      def truncate_excel_text(str, max_units)
         s = str.to_s
-        return s if s.length <= max_len
-        return s.slice(0, max_len) if max_len <= 3
+        total = 0
+        s.each_char { |ch| total += ch.ord > 0xFFFF ? 2 : 1 }
+        return s if total <= max_units
 
-        "#{s.slice(0, max_len - 3)}..."
+        limit = max_units <= 3 ? max_units : max_units - 3
+        out = +""
+        used = 0
+        s.each_char do |ch|
+          w = ch.ord > 0xFFFF ? 2 : 1
+          break if used + w > limit
+
+          out << ch
+          used += w
+        end
+        max_units <= 3 ? out : "#{out}..."
       end
 
       def build_column_note(col)
@@ -852,6 +863,7 @@ module Oxcel
           return [Date.new(match[1].to_i, match[2].to_i, match[3].to_i), nil]
         end
         return [nil, "must be a valid date"] if /\A[+-]?\d+\z/.match?(str) && !/\A\d{8}\z/.match?(str)
+        return [nil, "must be a valid date"] unless anchored_date_or_datetime?(str)
 
         parsed = Date._parse(str)
         unless parsed[:year] && parsed[:mon] && parsed[:mday] &&
@@ -884,9 +896,10 @@ module Oxcel
           unless Date.valid_date?(y, mo, d) && h < 24 && mi < 60 && s < 60
             return [nil, "must be a valid datetime"]
           end
-          return [Time.new(y, mo, d, h, mi, s), nil]
+          return [Time.utc(y, mo, d, h, mi, s), nil]
         end
         return [nil, "must be a valid datetime"] if /\A[+-]?\d+\z/.match?(str) && !/\A\d{8}\z/.match?(str)
+        return [nil, "must be a valid datetime"] unless anchored_date_or_datetime?(str)
 
         parsed = Date._parse(str)
         unless parsed[:year] && parsed[:mon] && parsed[:mday] &&
@@ -897,9 +910,22 @@ module Oxcel
           return [nil, "must be a valid datetime"]
         end
 
-        [Time.parse(str), nil]
+        if parsed[:offset].nil? && parsed[:zone].nil?
+          sec = (parsed[:sec] || 0) + (parsed[:sec_fraction] || 0)
+          [Time.utc(parsed[:year], parsed[:mon], parsed[:mday], parsed[:hour] || 0, parsed[:min] || 0, sec), nil]
+        else
+          [Time.parse(str), nil]
+        end
       rescue ArgumentError
         [nil, "must be a valid datetime"]
+      end
+
+      def anchored_date_or_datetime?(str)
+        /\A\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:Z|[+-]\d{2}:?\d{2}|UTC|GMT))?)?\z/i.match?(str) ||
+          /\A\d{8}\z/.match?(str) ||
+          /\A\d{1,2}[-\/]\d{1,2}[-\/]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM|Z|[+-]\d{2}:?\d{2}|UTC|GMT))?)?\z/i.match?(str) ||
+          /\A(?:\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM|Z|[+-]\d{2}:?\d{2}|UTC|GMT))?)?\z/i.match?(str) ||
+          /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:Z|[+-]\d{4}|UTC|GMT))?)?\z/i.match?(str)
       end
 
       def coerce_boolean(val)

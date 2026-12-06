@@ -1,6 +1,8 @@
 mod crypto;
 mod error;
 mod format;
+#[cfg(test)]
+mod fuzz_tests;
 mod gvl;
 mod reader;
 mod rich;

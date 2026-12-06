@@ -148,7 +148,16 @@ module Oxcel
           out[:valign] = align_hash[:vertical] if align_hash.key?(:vertical)
           out[:text_wrap] = !!align_hash[:wrap_text] if align_hash.key?(:wrap_text)
           out[:indent] = align_hash[:indent] if align_hash.key?(:indent)
-          out[:rotation] = align_hash[:text_rotation] if align_hash.key?(:text_rotation)
+          if align_hash.key?(:text_rotation)
+            rot = align_hash[:text_rotation]
+            out[:rotation] = if rot == 255
+                               270
+                             elsif rot.is_a?(Integer) && rot >= 91 && rot <= 180
+                               -(rot - 90)
+                             else
+                               rot
+                             end
+          end
           out[:shrink] = !!align_hash[:shrink_to_fit] if align_hash.key?(:shrink_to_fit)
         end
 
@@ -285,7 +294,7 @@ module Oxcel
             cached = @written_cells ? @written_cells[[r1, c1]] : (@last_row_idx == r1 ? @last_row_cells&.[](c1) : nil)
             cached_val = cached ? cached[0] : nil
             resolved_style = style.nil? ? cached&.dig(1) : style
-            if !@constant_memory && !cached_val.nil? && !cached_val.is_a?(String)
+            if (!@constant_memory || (r1 == r2 && @last_row_idx == r1)) && !cached_val.nil? && !cached_val.is_a?(String)
               @oxcel_sheet.merge_range(r1, c1, r2, c2, "", style: resolved_style)
               @oxcel_sheet.write_cell(r1, c1, cached_val, style: resolved_style)
               @written_cells[[r1, c1]] = [cached_val, resolved_style] if @written_cells

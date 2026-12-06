@@ -586,7 +586,7 @@ class AdvancedFeaturesTest < Minitest::Test
     assert_equal 1, offset_result.valid_count
     assert_equal(-1_250, offset_result.rows[0][:amount])
     assert_equal Date.new(2026, 12, 6), offset_result.rows[0][:issued_on]
-    assert_equal Time.new(2026, 12, 6, 14, 30, 0), offset_result.rows[0][:logged_at]
+    assert_equal Time.utc(2026, 12, 6, 14, 30, 0), offset_result.rows[0][:logged_at]
     assert_equal "B4", offset_result.errors[0].cell
   end
 

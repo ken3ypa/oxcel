@@ -377,9 +377,14 @@ module Oxcel
       return false if cols.any? { |col| !col.extractor.nil? }
       return false unless @records.respond_to?(:in_batches) && @records.respond_to?(:pluck)
       return false if relation_has_custom_order_or_bounds?(@records)
+      return false if @records.respond_to?(:distinct_value) && @records.distinct_value
+      return false if @records.respond_to?(:joins_values) && !Array(@records.joins_values).empty?
+      return false if @records.respond_to?(:left_outer_joins_values) && !Array(@records.left_outer_joins_values).empty?
+      return false if @records.respond_to?(:eager_load_values) && !Array(@records.eager_load_values).empty?
 
-      if @records.respond_to?(:model) && @records.model.respond_to?(:column_names)
-        db_cols = @records.model.column_names.map(&:to_s)
+      model_cls = @records.respond_to?(:model) ? @records.model : @records
+      if model_cls.respond_to?(:column_names)
+        db_cols = model_cls.column_names.map(&:to_s)
         return false unless cols.all? { |c| db_cols.include?(c.name.to_s) }
       end
 
