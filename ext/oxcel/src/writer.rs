@@ -21,7 +21,7 @@ const EXCEL_MAX_COL: usize = 16_383;
 fn escape_formula_str(s: &str) -> Cow<'_, str> {
     if matches!(
         s.as_bytes().first(),
-        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r')
+        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
     ) {
         Cow::Owned(format!("'{s}"))
     } else {
@@ -121,7 +121,8 @@ impl<'a> WriteCtx<'a> {
         let d: u8 = val.funcall("day", ())?;
         let h: u16 = val.funcall("hour", ())?;
         let min: u8 = val.funcall("min", ())?;
-        let sec: u8 = val.funcall("sec", ())?;
+        let raw_sec: u8 = val.funcall("sec", ())?;
+        let sec = raw_sec.min(59);
         let milli: u16 = if val.respond_to("nsec", false)? {
             let nsec: u32 = val.funcall("nsec", ())?;
             ((nsec / 1_000_000) % 1000) as u16
@@ -329,10 +330,21 @@ impl<'a> WriteCtx<'a> {
         if val.respond_to("_oxcel_url", false)? {
             let url_str: String = val.funcall("_oxcel_url", ())?;
             let text_opt: Option<String> = val.funcall("_oxcel_text", ())?;
-            let display = text_opt.as_deref().unwrap_or(url_str.as_str());
+            let safe_text: Option<String> = if self.escape_formulas {
+                match text_opt {
+                    Some(t) => Some(escape_formula_str(&t).into_owned()),
+                    None => match escape_formula_str(&url_str) {
+                        Cow::Owned(escaped) => Some(escaped),
+                        Cow::Borrowed(_) => None,
+                    },
+                }
+            } else {
+                text_opt
+            };
+            let display = safe_text.as_deref().unwrap_or(url_str.as_str());
             self.record_width(col, cjk_display_width(display));
             let mut link = Url::new(&url_str);
-            if let Some(ref t) = text_opt {
+            if let Some(ref t) = safe_text {
                 link = link.set_text(t);
             }
             match fmt {
@@ -827,6 +839,12 @@ impl NativeWriter {
         col: u16,
         width: f64,
     ) -> Result<(), Error> {
+        if !width.is_finite() || width < 0.0 {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("column width must be a finite number >= 0, got {width}"),
+            ));
+        }
         rb_self.with_worksheet(ruby, sheet_idx, |ws| {
             ws.set_column_width(col, width)
                 .map_err(|e| oxcel_err(ruby, e.to_string()))?;
@@ -841,6 +859,12 @@ impl NativeWriter {
         row: u32,
         height: f64,
     ) -> Result<(), Error> {
+        if !height.is_finite() || height < 0.0 {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("row height must be a finite number >= 0, got {height}"),
+            ));
+        }
         rb_self.with_worksheet(ruby, sheet_idx, |ws| {
             ws.set_row_height(row, height)
                 .map_err(|e| oxcel_err(ruby, e.to_string()))?;
@@ -982,9 +1006,22 @@ impl NativeWriter {
         last_col: u16,
         opts: RHash,
     ) -> Result<(), Error> {
-        rb_self.with_worksheet(ruby, sheet_idx, |ws| {
-            apply_table(ruby, ws, (first_row, first_col, last_row, last_col), opts)
-        })
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        let escape_formulas = st.escape_formulas;
+        let wb = st
+            .workbook
+            .as_mut()
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
+        let ws = wb
+            .worksheet_from_index(sheet_idx)
+            .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        apply_table(
+            ruby,
+            ws,
+            (first_row, first_col, last_row, last_col),
+            opts,
+            escape_formulas,
+        )
     }
 
     pub fn insert_chart(
@@ -1227,6 +1264,15 @@ impl NativeWriter {
                                 "fit_to_pages expects [width, height]",
                             )
                         })?;
+                        if arr.len() != 2 {
+                            return Err(Error::new(
+                                ruby.exception_arg_error(),
+                                format!(
+                                    "fit_to_pages expects [width, height] (2 elements), got {}",
+                                    arr.len()
+                                ),
+                            ));
+                        }
                         let w: u16 = arr.entry(0)?;
                         let h: u16 = arr.entry(1)?;
                         ws.set_print_fit_to_pages(w, h);
@@ -1238,6 +1284,15 @@ impl NativeWriter {
                                 "repeat_rows expects [first, last]",
                             )
                         })?;
+                        if arr.len() != 2 {
+                            return Err(Error::new(
+                                ruby.exception_arg_error(),
+                                format!(
+                                    "repeat_rows expects [first, last] (2 elements), got {}",
+                                    arr.len()
+                                ),
+                            ));
+                        }
                         let first: u32 = arr.entry(0)?;
                         let last: u32 = arr.entry(1)?;
                         ws.set_repeat_rows(first, last)

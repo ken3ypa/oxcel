@@ -467,7 +467,7 @@ module Oxcel
             if preserve_whitespace
               next if raw_row.all? { |cell| cell.nil? || cell == "" }
             else
-              next if raw_row.all? { |cell| cell.nil? || (cell.is_a?(String) && cell.strip.empty?) }
+              next if raw_row.all? { |cell| cell.nil? || (cell.is_a?(String) && strip_whitespace(cell).empty?) }
             end
 
             record, row_errors = parse_and_validate_row(raw_row, line_num, cols, col_map)
@@ -642,7 +642,7 @@ module Oxcel
         val = raw_val
         if val.is_a?(String)
           val = to_hankaku(val) if col.normalize_zenkaku
-          val = val.strip if col.strip
+          val = strip_whitespace(val) if col.strip
           return [nil, nil] if val.empty?
         end
 
@@ -664,9 +664,15 @@ module Oxcel
         end
       end
 
+      def strip_whitespace(str)
+        str.gsub(/\A[\s\u3000]+|[\s\u3000]+\z/, "")
+      end
+
       def clean_numeric_string(str, col)
-        cleaned = str.strip
-        cleaned = cleaned.gsub(/[,¥￥$＄€£]/, "") if col.strip_commas
+        cleaned = strip_whitespace(str)
+        if col.strip_commas
+          cleaned = strip_whitespace(cleaned.gsub(/[,¥￥$＄€£]/, ""))
+        end
         cleaned
       end
 

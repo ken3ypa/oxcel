@@ -1060,7 +1060,270 @@ class AdvancedFeaturesTest < Minitest::Test
     refute_includes out_sh_xml, "<v/>"
   end
 
+  def test_round1_giant_merged_region_rejected_without_oom
+    base = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") { |s| s.add_row(["Anchor"]) }
+    end
+    xml = read_zip_entry(base, "xl/worksheets/sheet1.xml")
+    evil_xml = xml.sub(
+      "</sheetData>",
+      '</sheetData><mergeCells count="1"><mergeCell ref="A1:XFD1048576"/></mergeCells>'
+    )
+    evil = replace_zip_entry(base, "xl/worksheets/sheet1.xml", evil_xml)
+
+    err_read = assert_raises(Oxcel::Error) { Oxcel.read(StringIO.new(evil), expand_merged: true) }
+    assert_includes err_read.message, "safety"
+
+    err_stream = assert_raises(Oxcel::Error) do
+      Oxcel.each_row(StringIO.new(evil), expand_merged: true).to_a
+    end
+    assert_includes err_stream.message, "safety"
+  end
+
+  def test_round2_template_handles_namespace_prefix_and_uppercase_zip_paths
+    zip_bytes = build_zip_bytes(
+      "[Content_Types].xml" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' \
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' \
+        '<Default Extension="xml" ContentType="application/xml"/>' \
+        '<Override PartName="/XL/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' \
+        '<Override PartName="/XL/worksheets/Sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' \
+        "</Types>",
+      "_rels/.rels" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="XL/workbook.xml"/>' \
+        "</Relationships>",
+      "XL/workbook.xml" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' \
+        '<x:sheets><x:sheet name="Sheet1" sheetId="1" r:id="rId1"/></x:sheets>' \
+        '<x:definedNames><x:definedName name="_xlnm.Print_Area" localSheetId="0">Sheet1!$A$1:$B$2</x:definedName></x:definedNames>' \
+        "</x:workbook>",
+      "XL/_rels/workbook.xml.rels" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="../XL/worksheets/Sheet1.xml"/>' \
+        "</Relationships>",
+      "XL/worksheets/Sheet1.xml" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' \
+        '<x:dimension ref="A1:B2"/>' \
+        "<x:sheetData>" \
+        '<x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>{{title}}</x:t></x:is></x:c></x:row>' \
+        '<x:row r="2"><x:c r="A2" t="inlineStr"><x:is><x:t>{{items.name}}</x:t></x:is></x:c><x:c r="B2" t="inlineStr"><x:is><x:t>{{items.qty}}</x:t></x:is></x:c></x:row>' \
+        "</x:sheetData>" \
+        "</x:worksheet>"
+    )
+
+    rendered = Oxcel::Template.render_bytes(
+      StringIO.new(zip_bytes),
+      { title: "Prefixed Report", items: [{ name: "Apple", qty: 3 }, { name: "Pear", qty: 5 }] }
+    )
+    sheet_xml = read_zip_entry(rendered, "XL/worksheets/Sheet1.xml")
+    wb_xml = read_zip_entry(rendered, "XL/workbook.xml")
+    assert_includes sheet_xml, "Prefixed Report"
+    assert_includes sheet_xml, "Apple"
+    assert_includes sheet_xml, "Pear"
+    assert_includes sheet_xml, '<x:dimension ref="A1:B3"/>'
+    assert_includes wb_xml, "Sheet1!$A$1:$B$3"
+  end
+
+  def test_round4_formula_injection_hardening_across_newline_link_table_and_template
+    bytes = Oxcel.to_bytes(constant_memory: false, escape_formulas: true) do |wb|
+      wb.add_sheet("Sec") do |s|
+        s.add_row(["\n=CMD|calc", Oxcel.link("https://example.com", '=HYPERLINK("evil")')])
+        s.add_row(["Col1", "Col2"])
+        s.add_row([1, 2])
+        s.add_table(1, 0, 2, 1, headers: ["=1+1", "Val"])
+      end
+    end
+
+    rows = Oxcel.read(StringIO.new(bytes), coerce_integers: true)
+    assert_equal "'\n=CMD|calc", rows[0][0]
+    assert_equal %('=HYPERLINK("evil")), rows[0][1]
+    assert_equal "'=1+1", rows[1][0]
+
+    tmpl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("T") { |s| s.add_row(["{{val}}"]) }
+    end
+    out = Oxcel::Template.render_bytes(tmpl, { val: "\n=1+1" }, escape_formulas: true)
+    assert_equal [["'\n=1+1"]], Oxcel.read(StringIO.new(out))
+  end
+
+  def test_round5_and_6_template_rewrites_summary_total_formulas_and_preserves_tab_space
+    tmpl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Invoice") do |s|
+        s.add_row(["TopSum", Oxcel.formula("=SUM(B3:B3)"), "{{tabbed}}"])
+        s.add_row(%w[Item Price Note])
+        s.add_row(["{{items.name}}", "{{items.price}}", Oxcel.formula("=B3*1")])
+        s.add_row(["Total", Oxcel.formula("=SUM(B3:B3)"), Oxcel.formula('="B4"&B4')])
+        s.add_row(["Tax", Oxcel.formula("=B4*0.1"), Oxcel.formula("=B4*Rates!B4")])
+      end
+    end
+
+    rendered = Oxcel::Template.render_bytes(
+      tmpl,
+      {
+        tabbed: "\tindented\t",
+        items: [
+          { name: "A", price: 100 },
+          { name: "B", price: 200 },
+          { name: "C", price: 300 }
+        ]
+      }
+    )
+
+    sheet_xml = read_zip_entry(rendered, "xl/worksheets/sheet1.xml")
+    assert_includes sheet_xml, 'xml:space="preserve">' + "\tindented\t"
+
+    Oxcel.open_bytes(rendered) do |reader|
+      formulas = reader.formulas("Invoice")
+      assert_equal "SUM(B3:B5)", formulas[[0, 1]]
+      assert_equal "B3*1", formulas[[2, 2]]
+      assert_equal "B4*1", formulas[[3, 2]]
+      assert_equal "B5*1", formulas[[4, 2]]
+      assert_equal "SUM(B3:B5)", formulas[[5, 1]]
+      assert_equal '"B4"&B6', formulas[[5, 2]]
+      assert_equal "B6*0.1", formulas[[6, 1]]
+      assert_equal "B6*Rates!B4", formulas[[6, 2]]
+    end
+  end
+
+  def test_round7_styles_validation_and_caxlsx_builtin_num_fmt
+    require "oxcel/compat/caxlsx"
+
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_style(font_size: -10) } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_style(font_size: Float::NAN) } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_style(font_size: 500) } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.column_width(0, -1) } } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.column_width(0, Float::NAN) } } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.row_height(0, -1) } } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.row_height(0, Float::INFINITY) } } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.page_setup(fit_to_pages: [1]) } } }
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.page_setup(repeat_rows: [0]) } } }
+
+    png_1x1 = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82".b
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.insert_image(0, 0, png_1x1, scale_width: -1.0) } }
+    end
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.insert_image(0, 0, png_1x1, scale_height: Float::NAN) } }
+    end
+
+    pkg = Oxcel::Compat::Caxlsx::Package.new
+    pkg.workbook.add_worksheet(name: "Fmt") do |sheet|
+      dist_style = pkg.workbook.styles.add_style(
+        num_fmt: 4,
+        alignment: { horizontal: :distributed }
+      )
+      sheet.add_row([1234.56], style: dist_style)
+    end
+    bytes = pkg.to_stream.read
+    styles_xml = read_zip_entry(bytes, "xl/styles.xml")
+    assert_includes styles_xml, 'horizontal="distributed"'
+    assert_includes styles_xml, "#,##0.00"
+  end
+
+  def test_round8_rails_renderer_filename_case_sanitization_and_disposition
+    require "oxcel/rails"
+
+    captured = nil
+    fake_renderers = Module.new do
+      define_singleton_method(:add) do |key, &block|
+        @handlers ||= {}
+        @handlers[key] = block
+      end
+      define_singleton_method(:handler) { |key| @handlers[key] }
+    end
+    controller_host = Class.new do
+      attr_reader :sent
+
+      def send_data(bytes, **opts)
+        @sent = { bytes: bytes, opts: opts }
+      end
+    end
+
+    orig_ac = Object.const_get(:ActionController) if Object.const_defined?(:ActionController)
+    stub_ac = Module.new
+    stub_ac.const_set(:Renderers, fake_renderers)
+    Object.const_set(:ActionController, stub_ac) unless orig_ac
+    begin
+      Oxcel::Rails.install!
+      handler = fake_renderers.handler(:xlsx)
+      host = controller_host.new
+      host.instance_exec(
+        "report",
+        { filename: "Q4\r\nReport.XLSX", disposition: "inline", builder: ->(wb) { wb.add_sheet("S") { |s| s.add_row([1]) } } },
+        &handler
+      )
+      captured = host.sent
+    ensure
+      Object.send(:remove_const, :ActionController) unless orig_ac
+    end
+
+    assert_equal "Q4Report.XLSX", captured[:opts][:filename]
+    assert_equal "inline", captured[:opts][:disposition]
+    assert_equal [[1]], Oxcel.read(StringIO.new(captured[:bytes]), coerce_integers: true)
+  end
+
+  def test_round9_schema_zenkaku_space_diff_nan_and_testing_eof_rewind
+    schema = Class.new do
+      include Oxcel::Schema
+
+      column :name, strip: true, required: true
+      column :price, type: :decimal, strip_commas: true
+    end
+    bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |s|
+        s.add_row(%w[name price])
+        s.add_row(["　山田　", "￥　2,500.25"])
+        s.add_row(["　", nil])
+      end
+    end
+    result = schema.import(StringIO.new(bytes))
+    assert result.valid?, result.to_s
+    assert_equal 1, result.valid_count
+    assert_equal "山田", result.rows[0][:name]
+    assert_equal BigDecimal("2500.25"), result.rows[0][:price]
+
+    assert Oxcel::Diff.send(:values_equal?, Float::NAN, Float::NAN, tolerance: 0.0)
+
+    sio = StringIO.new(bytes)
+    sio.read
+    assert sio.eof?
+    assert_xlsx_sheet(sio, "S")
+    assert_xlsx_sheet(sio, "S")
+  end
+
+  def test_round10_cli_subcommand_help_writes_to_stdout_without_exit
+    %w[inspect head diff to-csv].each do |subcmd|
+      out = StringIO.new
+      err = StringIO.new
+      code = Oxcel::CLI.run([subcmd, "--help"], stdout: out, stderr: err)
+      assert_equal 0, code
+      assert_includes out.string, "Usage: oxcel #{subcmd}"
+      assert_equal "", err.string
+    end
+  end
+
   private
+
+  def build_zip_bytes(entries)
+    Dir.mktmpdir do |dir|
+      entries.each do |rel_path, content|
+        full = File.join(dir, rel_path)
+        FileUtils.mkdir_p(File.dirname(full))
+        File.binwrite(full, content)
+      end
+      out_path = File.join(dir, "built.xlsx")
+      Dir.chdir(dir) do
+        system("zip", "-qq", "-r", out_path, *entries.keys, exception: true)
+      end
+      File.binread(out_path)
+    end
+  end
 
   def read_zip_entry(zip_bytes, target_name)
     Tempfile.create(["zip_read", ".xlsx"]) do |tmp|

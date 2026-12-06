@@ -276,6 +276,7 @@ module Oxcel
 
     def values_equal?(left, right, tolerance:)
       return true if left == right
+      return true if left.is_a?(Float) && right.is_a?(Float) && left.nan? && right.nan?
       return false if left.nil? || right.nil?
 
       if left.is_a?(Numeric) && right.is_a?(Numeric)

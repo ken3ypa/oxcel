@@ -89,10 +89,22 @@ pub fn insert_image(
 
     if let Some(val) = hash_get_str(ruby, opts, "scale_width")? {
         let scale: f64 = magnus::TryConvert::try_convert(val)?;
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("scale_width must be a finite number > 0, got {scale}"),
+            ));
+        }
         image = image.set_scale_width(scale);
     }
     if let Some(val) = hash_get_str(ruby, opts, "scale_height")? {
         let scale: f64 = magnus::TryConvert::try_convert(val)?;
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(Error::new(
+                ruby.exception_arg_error(),
+                format!("scale_height must be a finite number > 0, got {scale}"),
+            ));
+        }
         image = image.set_scale_height(scale);
     }
     if let Some(val) = hash_get_str(ruby, opts, "alt_text")? {
@@ -143,6 +155,7 @@ pub fn add_table(
     ws: &mut Worksheet,
     range: (u32, u16, u32, u16),
     opts: RHash,
+    escape_formulas: bool,
 ) -> Result<(), Error> {
     let (first_row, first_col, last_row, last_col) = range;
     let mut table = Table::new();
@@ -181,7 +194,16 @@ pub fn add_table(
         let mut columns = Vec::with_capacity(arr.len());
         for item in arr {
             let caption: String = item.funcall("to_s", ())?;
-            columns.push(TableColumn::new().set_header(caption));
+            let safe_caption = if escape_formulas
+                && matches!(
+                    caption.as_bytes().first(),
+                    Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
+                ) {
+                format!("'{caption}")
+            } else {
+                caption
+            };
+            columns.push(TableColumn::new().set_header(safe_caption));
         }
         table = table.set_columns(&columns);
     }

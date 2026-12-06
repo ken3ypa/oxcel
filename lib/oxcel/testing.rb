@@ -27,6 +27,9 @@ module Oxcel
            (source.start_with?("PK\x03\x04".b) || source.start_with?("\xD0\xCF\x11\xE0".b))
           Oxcel::Reader.from_bytes(source)
         else
+          if source.respond_to?(:read) && source.respond_to?(:eof?) && source.respond_to?(:rewind) && source.eof?
+            source.rewind
+          end
           Oxcel::Reader.new(source)
         end
       end

@@ -51,6 +51,8 @@ pub fn parse_align(ruby: &Ruby, a: &str) -> Result<FormatAlign, Error> {
         "right" => Ok(FormatAlign::Right),
         "justify" => Ok(FormatAlign::Justify),
         "fill" => Ok(FormatAlign::Fill),
+        "center_across" => Ok(FormatAlign::CenterAcross),
+        "distributed" => Ok(FormatAlign::Distributed),
         "vcenter" | "middle" => Ok(FormatAlign::VerticalCenter),
         "top" => Ok(FormatAlign::Top),
         "bottom" => Ok(FormatAlign::Bottom),
@@ -128,6 +130,12 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
             }
             "font_size" => {
                 let sz: f64 = magnus::TryConvert::try_convert(v)?;
+                if !sz.is_finite() || sz <= 0.0 || sz > 409.0 {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        format!("font_size must be a finite number in (0, 409], got {sz}"),
+                    ));
+                }
                 current.set_font_size(sz)
             }
             "font_name" => {

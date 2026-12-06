@@ -28,8 +28,10 @@ module Oxcel
 
       ::ActionController::Renderers.add(:xlsx) do |target, options|
         default_name = target.respond_to?(:to_bytes) ? "export" : (target || "export").to_s
-        name = (options[:filename] || default_name).to_s
-        name = "#{name}.xlsx" unless name.end_with?(".xlsx")
+        name = (options[:filename] || default_name).to_s.delete("\r\n\0")
+        name = "export" if name.empty?
+        name = "#{name}.xlsx" unless name.downcase.end_with?(".xlsx")
+        disposition = (options[:disposition] || "attachment").to_s
 
         bytes = if target.respond_to?(:to_bytes)
                   target.to_bytes
@@ -45,7 +47,7 @@ module Oxcel
                   end
                 end
 
-        send_data(bytes, filename: name, type: MIME_TYPE, disposition: "attachment")
+        send_data(bytes, filename: name, type: MIME_TYPE, disposition: disposition)
       end
     end
 

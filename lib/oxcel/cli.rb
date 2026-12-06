@@ -66,11 +66,18 @@ module Oxcel
     def run_inspect(args)
       format = nil
       password_env = nil
+      show_help = false
       parser = OptionParser.new do |opts|
+        opts.banner = "Usage: oxcel inspect [options] <file>"
         opts.on("-f", "--format FORMAT", "Explicit format (xlsx, xlsm, xlsb, xls, ods)") { |val| format = val }
         opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
+        opts.on("-h", "--help", "Show help for inspect") { show_help = true }
       end
       parser.parse!(args)
+      if show_help
+        @stdout.puts(parser.to_s)
+        return 0
+      end
       path = args.shift
       raise ArgumentError, "file path is required" if path.nil?
 
@@ -102,15 +109,22 @@ module Oxcel
       format = nil
       password_env = nil
       expand_merged = false
+      show_help = false
 
       parser = OptionParser.new do |opts|
+        opts.banner = "Usage: oxcel head [options] <file>"
         opts.on("-n", "--rows COUNT", Integer, "Number of rows to preview (default: 20)") { |val| limit = val }
         opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
         opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
         opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
         opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
+        opts.on("-h", "--help", "Show help for head") { show_help = true }
       end
       parser.parse!(args)
+      if show_help
+        @stdout.puts(parser.to_s)
+        return 0
+      end
       raise ArgumentError, "rows count must be >= 0" if limit < 0
 
       path = args.shift
@@ -157,14 +171,21 @@ module Oxcel
       max_diffs = 100
       check_formulas = false
       check_merged = false
+      show_help = false
 
       parser = OptionParser.new do |opts|
+        opts.banner = "Usage: oxcel diff [options] <left> <right>"
         opts.on("--tolerance FLOAT", Float, "Numeric tolerance (default: 0.0)") { |val| tolerance = val }
         opts.on("--max-diffs COUNT", Integer, "Maximum differences to report (default: 100)") { |val| max_diffs = val }
         opts.on("--formulas", "Also compare formula expressions") { check_formulas = true }
         opts.on("--merged", "Also compare merged cell regions") { check_merged = true }
+        opts.on("-h", "--help", "Show help for diff") { show_help = true }
       end
       parser.parse!(args)
+      if show_help
+        @stdout.puts(parser.to_s)
+        return 0
+      end
       left = args.shift
       right = args.shift
       raise ArgumentError, "two file paths are required" if left.nil? || right.nil?
@@ -186,14 +207,21 @@ module Oxcel
       format = nil
       password_env = nil
       expand_merged = false
+      show_help = false
 
       parser = OptionParser.new do |opts|
+        opts.banner = "Usage: oxcel to-csv [options] <file>"
         opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
         opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
         opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
         opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
+        opts.on("-h", "--help", "Show help for to-csv") { show_help = true }
       end
       parser.parse!(args)
+      if show_help
+        @stdout.puts(parser.to_s)
+        return 0
+      end
       path = args.shift
       raise ArgumentError, "file path is required" if path.nil?
 
