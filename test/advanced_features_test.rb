@@ -1452,6 +1452,161 @@ class AdvancedFeaturesTest < Minitest::Test
     assert_equal [["Only"]], Oxcel.read(StringIO.new(pkg.to_stream.read))
   end
 
+  def test_twenty_two_additional_edge_case_regressions
+    require "oxcel/compat/caxlsx"
+    require "oxcel/compat/roo"
+
+    nested_bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      st = wb.add_style(bold: true)
+      wb.add_sheet("S") do |s|
+        s.add_row([Oxcel.cell(Oxcel.cell("Nested", style: st)), Complex(1, 2)])
+      end
+    end
+    assert_equal [["Nested", "1+2i"]], Oxcel.read(StringIO.new(nested_bytes))
+
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes(constant_memory: false) do |wb|
+        st = wb.add_style(bold: true)
+        wb.add_sheet("S") do |s|
+          s.add_row([1])
+          s.add_conditional_format(0, 0, 0, 0, type: :cell, criteria: :greater_than, value: Float::NAN, style: st)
+        end
+      end
+    end
+
+    assert_raises(ArgumentError) { Oxcel.to_bytes { |wb| wb.add_style(indent: 251) } }
+    border_bytes = Oxcel.to_bytes do |wb|
+      st = wb.add_style(border: :none, border_bottom: :dash_dot, underline: :none, indent: 2)
+      wb.add_sheet("S") { |s| s.add_row(["ok"], style: st) }
+    end
+    assert_xlsx_sheet(border_bytes, "S")
+
+    auto_wb = Oxcel.to_bytes do |wb|
+      wb.add_sheet { |s| s.add_row([1]) }
+      wb.add_sheet { |s| s.add_row([2]) }
+      wb.add_sheet("Sheet3") { |s| s.add_row([3]) }
+      wb.add_sheet { |s| s.add_row([4]) }
+    end
+    assert_equal %w[Sheet1 Sheet2 Sheet3 Sheet4], Oxcel.sheet_names(StringIO.new(auto_wb))
+
+    assert_raises(ArgumentError) do
+      Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.add_row([1], styles: "bad") } }
+    end
+
+    tmpl_base = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") { |s| s.add_row(["{{a}}", "{{items.tags}}"]) }
+    end
+    tmpl_out = Oxcel::Template.render_bytes(
+      tmpl_base,
+      { a: Complex(3, 4), items: [{ tags: %w[x y] }] }
+    )
+    assert_equal [["3+4i", "x, y"]], Oxcel.read(StringIO.new(tmpl_out))
+
+    si_tmpl = build_zip_bytes(
+      "[Content_Types].xml" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' \
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' \
+        '<Default Extension="xml" ContentType="application/xml"/>' \
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' \
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' \
+        '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' \
+        "</Types>",
+      "_rels/.rels" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' \
+        "</Relationships>",
+      "xl/workbook.xml" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' \
+        '<sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      "xl/_rels/workbook.xml.rels" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' \
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' \
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' \
+        "</Relationships>",
+      "xl/sharedStrings.xml" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2"><si/><si><t>{{name}}</t></si></sst>',
+      "xl/worksheets/sheet1.xml" =>
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>'
+    )
+    si_out = Oxcel::Template.render_bytes(StringIO.new(si_tmpl), { name: "AfterEmptySi" })
+    assert_equal [["AfterEmptySi"]], Oxcel.read(StringIO.new(si_out))
+
+    lying_dim = replace_zip_entry(
+      border_bytes,
+      "xl/worksheets/sheet1.xml",
+      '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' \
+      '<dimension ref="C1:C2"/><sheetData>' \
+      '<row r="1"><c r="C1" t="inlineStr"><is><t>H_C</t></is></c></row>' \
+      '<row r="2"><c r="A2" t="inlineStr"><is><t>V_A</t></is></c><c r="C2" t="inlineStr"><is><t>V_C</t></is></c></row>' \
+      "</sheetData></worksheet>"
+    )
+    assert_equal(
+      [[nil, nil, "H_C"], ["V_A", nil, "V_C"]],
+      Oxcel.each_row(StringIO.new(lying_dim)).to_a
+    )
+
+    sc = Class.new do
+      include Oxcel::Schema
+
+      column :d, type: :date, min: Time.utc(2025, 1, 1)
+      column :dt, type: :datetime, min: Date.new(2025, 1, 1)
+      column :amt, type: :decimal, min: BigDecimal("10.5"), max: BigDecimal("99.5")
+    end
+    note_xml = read_zip_entry(sc.template_bytes, "xl/comments1.xml")
+    assert_includes note_xml, "Range: 10.5..99.5"
+
+    sc_upload = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |s|
+        s.add_row(%w[d dt amt])
+        s.add_row([Date.new(2025, 2, 1), Time.utc(2025, 2, 1, 12, 0, 0), "25.5"])
+        s.add_row(["123", "123", "25.5"])
+      end
+    end
+    sc_res = sc.import(StringIO.new(sc_upload))
+    assert_equal 1, sc_res.valid_count
+    assert_equal 2, sc_res.error_count
+    assert_equal %w[A3 B3], sc_res.errors.map(&:cell)
+
+    pkg = Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)
+    pkg.workbook.add_worksheet do |sh|
+      st = pkg.workbook.styles.add_style(num_fmt: nil, fg_color: "", border: :none, u: :none)
+      sh.add_row(["false", "0", "true"], types: %i[boolean boolean boolean], style: st)
+    end
+    pkg.workbook.add_worksheet { |sh| sh.add_row(["second"]) }
+    cax_bytes = pkg.to_stream.read
+    assert_equal %w[Sheet1 Sheet2], Oxcel.sheet_names(StringIO.new(cax_bytes))
+    assert_equal [[false, false, true]], Oxcel.read(StringIO.new(cax_bytes), sheet: "Sheet1")
+
+    roo_bytes = Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.add_row(["　Name　"]); s.add_row(["　Alice　"]) } }
+    roo = Oxcel::Compat::Roo::Excelx.new(StringIO.new(roo_bytes))
+    assert_equal [["Name"], ["Alice"]], roo.parse(clean: true)
+    assert_raises(ArgumentError) { roo.each_row_streaming(max_rows: -1).to_a }
+    roo.close
+
+    assert_raises(ArgumentError) { Oxcel::A1.col_to_letters(1.5) }
+    assert_raises(ArgumentError) { Oxcel::A1.format_cell(1.5, 0) }
+    assert_raises(ArgumentError) { Oxcel.diff(StringIO.new(border_bytes), StringIO.new(border_bytes), tolerance: -1) }
+    assert_raises(ArgumentError) { Oxcel.diff(StringIO.new(border_bytes), StringIO.new(border_bytes), tolerance: Float::NAN) }
+
+    ml_bytes = Oxcel.to_bytes { |wb| wb.add_sheet("S") { |s| s.add_row(%w[A B]); s.add_row(["Line1\nLine2", "OK"]) } }
+    Tempfile.create(["cli_ml", ".xlsx"]) do |tf|
+      File.binwrite(tf.path, ml_bytes)
+      out = StringIO.new
+      err = StringIO.new
+      assert_equal 0, Oxcel::CLI.run(["head", tf.path], stdout: out, stderr: err)
+      assert_equal 3, out.string.lines.size
+      assert_includes out.string, 'Line1\nLine2'
+      assert_equal 2, Oxcel::CLI.run(["diff", "--tolerance", "-1", tf.path, tf.path], stdout: StringIO.new, stderr: err)
+    end
+  end
+
   private
 
   def build_zip_bytes(entries)

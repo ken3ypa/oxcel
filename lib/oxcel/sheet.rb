@@ -275,6 +275,7 @@ module Oxcel
 
     def resolve_column_styles(styles)
       return nil if styles.nil?
+      raise ArgumentError, "styles must be an Array or nil" unless styles.is_a?(Array)
 
       styles.map { |s| resolve_style_id(s) }
     end

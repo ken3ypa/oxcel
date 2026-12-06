@@ -301,6 +301,17 @@ pub fn insert_chart(
     Ok(())
 }
 
+fn extract_finite_f64(ruby: &Ruby, val: Value, label: &str) -> Result<f64, Error> {
+    let num: f64 = magnus::TryConvert::try_convert(val)?;
+    if !num.is_finite() {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("conditional format :{label} must be a finite number, got {num}"),
+        ));
+    }
+    Ok(num)
+}
+
 pub fn add_conditional_format(
     ruby: &Ruby,
     ws: &mut Worksheet,
@@ -363,100 +374,126 @@ pub fn add_conditional_format(
             } else {
                 let rule = match criteria.as_str() {
                     "equal_to" | "equal" => {
-                        let v: f64 =
-                            magnus::TryConvert::try_convert(val_opt.ok_or_else(|| {
+                        let v = extract_finite_f64(
+                            ruby,
+                            val_opt.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "conditional format requires :value",
                                 )
-                            })?)?;
+                            })?,
+                            "value",
+                        )?;
                         ConditionalFormatCellRule::EqualTo(v)
                     }
                     "not_equal_to" | "not_equal" => {
-                        let v: f64 =
-                            magnus::TryConvert::try_convert(val_opt.ok_or_else(|| {
+                        let v = extract_finite_f64(
+                            ruby,
+                            val_opt.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "conditional format requires :value",
                                 )
-                            })?)?;
+                            })?,
+                            "value",
+                        )?;
                         ConditionalFormatCellRule::NotEqualTo(v)
                     }
                     "greater_than" => {
-                        let v: f64 =
-                            magnus::TryConvert::try_convert(val_opt.ok_or_else(|| {
+                        let v = extract_finite_f64(
+                            ruby,
+                            val_opt.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "conditional format requires :value",
                                 )
-                            })?)?;
+                            })?,
+                            "value",
+                        )?;
                         ConditionalFormatCellRule::GreaterThan(v)
                     }
                     "greater_than_or_equal_to" => {
-                        let v: f64 =
-                            magnus::TryConvert::try_convert(val_opt.ok_or_else(|| {
+                        let v = extract_finite_f64(
+                            ruby,
+                            val_opt.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "conditional format requires :value",
                                 )
-                            })?)?;
+                            })?,
+                            "value",
+                        )?;
                         ConditionalFormatCellRule::GreaterThanOrEqualTo(v)
                     }
                     "less_than" => {
-                        let v: f64 =
-                            magnus::TryConvert::try_convert(val_opt.ok_or_else(|| {
+                        let v = extract_finite_f64(
+                            ruby,
+                            val_opt.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "conditional format requires :value",
                                 )
-                            })?)?;
+                            })?,
+                            "value",
+                        )?;
                         ConditionalFormatCellRule::LessThan(v)
                     }
                     "less_than_or_equal_to" => {
-                        let v: f64 =
-                            magnus::TryConvert::try_convert(val_opt.ok_or_else(|| {
+                        let v = extract_finite_f64(
+                            ruby,
+                            val_opt.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "conditional format requires :value",
                                 )
-                            })?)?;
+                            })?,
+                            "value",
+                        )?;
                         ConditionalFormatCellRule::LessThanOrEqualTo(v)
                     }
                     "between" => {
-                        let lo: f64 = magnus::TryConvert::try_convert(
+                        let lo = extract_finite_f64(
+                            ruby,
                             hash_get_str(ruby, opts, "min_value")?.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "between requires :min_value",
                                 )
                             })?,
+                            "min_value",
                         )?;
-                        let hi: f64 = magnus::TryConvert::try_convert(
+                        let hi = extract_finite_f64(
+                            ruby,
                             hash_get_str(ruby, opts, "max_value")?.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "between requires :max_value",
                                 )
                             })?,
+                            "max_value",
                         )?;
                         ConditionalFormatCellRule::Between(lo, hi)
                     }
                     "not_between" => {
-                        let lo: f64 = magnus::TryConvert::try_convert(
+                        let lo = extract_finite_f64(
+                            ruby,
                             hash_get_str(ruby, opts, "min_value")?.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "not_between requires :min_value",
                                 )
                             })?,
+                            "min_value",
                         )?;
-                        let hi: f64 = magnus::TryConvert::try_convert(
+                        let hi = extract_finite_f64(
+                            ruby,
                             hash_get_str(ruby, opts, "max_value")?.ok_or_else(|| {
                                 Error::new(
                                     ruby.exception_arg_error(),
                                     "not_between requires :max_value",
                                 )
                             })?,
+                            "max_value",
                         )?;
                         ConditionalFormatCellRule::NotBetween(lo, hi)
                     }

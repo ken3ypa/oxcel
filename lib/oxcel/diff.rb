@@ -147,6 +147,11 @@ module Oxcel
       check_formulas: false,
       check_merged: false
     )
+      tol = tolerance.to_f
+      if !tol.finite? || tol < 0.0
+        raise ArgumentError, "tolerance must be a finite number >= 0, got #{tolerance.inspect}"
+      end
+
       left_owned = !left.is_a?(Reader)
       right_owned = !right.is_a?(Reader)
       left_reader = left_owned ? Reader.new(left, format: format_left) : left

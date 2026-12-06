@@ -187,12 +187,13 @@ fn value_to_template_val(ruby: &Ruby, val: Value) -> Result<TemplateVal, Error> 
         });
     }
     if val.is_kind_of(ruby.class_numeric()) {
-        let num: f64 = val.funcall("to_f", ())?;
-        return Ok(if num.is_finite() {
-            TemplateVal::Num(num)
-        } else {
-            TemplateVal::Empty
-        });
+        if let Ok(num) = val.funcall::<_, _, f64>("to_f", ()) {
+            return Ok(if num.is_finite() {
+                TemplateVal::Num(num)
+            } else {
+                TemplateVal::Empty
+            });
+        }
     }
     let s: String = val.funcall("to_s", ())?;
     Ok(TemplateVal::Str(s))
@@ -325,6 +326,11 @@ fn parse_shared_strings(xml: &str) -> Vec<String> {
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf) {
+            Ok(Event::Empty(e)) => {
+                if e.local_name().as_ref() == "si" {
+                    strings.push(String::new());
+                }
+            }
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
                 "si" => {
                     in_si = true;

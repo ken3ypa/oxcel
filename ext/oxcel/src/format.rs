@@ -29,13 +29,20 @@ pub fn parse_color(ruby: &Ruby, hex: &str) -> Result<Color, Error> {
 
 pub fn parse_border(ruby: &Ruby, b: &str) -> Result<FormatBorder, Error> {
     match b {
+        "none" => Ok(FormatBorder::None),
         "thin" => Ok(FormatBorder::Thin),
         "medium" => Ok(FormatBorder::Medium),
         "thick" => Ok(FormatBorder::Thick),
         "dashed" => Ok(FormatBorder::Dashed),
+        "medium_dashed" => Ok(FormatBorder::MediumDashed),
         "dotted" => Ok(FormatBorder::Dotted),
         "double" => Ok(FormatBorder::Double),
         "hair" => Ok(FormatBorder::Hair),
+        "dash_dot" => Ok(FormatBorder::DashDot),
+        "medium_dash_dot" => Ok(FormatBorder::MediumDashDot),
+        "dash_dot_dot" => Ok(FormatBorder::DashDotDot),
+        "medium_dash_dot_dot" => Ok(FormatBorder::MediumDashDotDot),
+        "slant_dash_dot" => Ok(FormatBorder::SlantDashDot),
         other => Err(Error::new(
             ruby.exception_arg_error(),
             format!("unknown border: {other:?}"),
@@ -114,6 +121,7 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
                 } else {
                     let u: String = magnus::TryConvert::try_convert(v)?;
                     let ul = match u.as_str() {
+                        "none" => FormatUnderline::None,
                         "single" => FormatUnderline::Single,
                         "double" => FormatUnderline::Double,
                         "single_accounting" => FormatUnderline::SingleAccounting,
@@ -202,6 +210,12 @@ pub fn build_format(ruby: &Ruby, opts: RHash) -> Result<Format, Error> {
             }
             "indent" => {
                 let ind: u8 = magnus::TryConvert::try_convert(v)?;
+                if ind > 250 {
+                    return Err(Error::new(
+                        ruby.exception_arg_error(),
+                        format!("indent must be in 0..=250, got {ind}"),
+                    ));
+                }
                 current.set_indent(ind)
             }
             "rotation" => {

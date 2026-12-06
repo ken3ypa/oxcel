@@ -13,7 +13,7 @@ module Oxcel
     module_function
 
     def col_to_letters(index)
-      raise ArgumentError, "column index must be >= 0" if index < 0
+      raise ArgumentError, "column index must be an Integer >= 0" unless index.is_a?(Integer) && index >= 0
 
       letters = +""
       n = index + 1
@@ -34,7 +34,7 @@ module Oxcel
     end
 
     def format_cell(row, col)
-      raise ArgumentError, "row must be >= 0" if row < 0
+      raise ArgumentError, "row must be an Integer >= 0" unless row.is_a?(Integer) && row >= 0
 
       "#{col_to_letters(col)}#{row + 1}"
     end

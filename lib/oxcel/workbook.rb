@@ -32,8 +32,8 @@ module Oxcel
       @styles[normalized] ||= Style.new(@native.add_format(normalized), self)
     end
 
-    def add_sheet(name = "Sheet1", constant_memory: @constant_memory)
-      sheet_name = name.to_s
+    def add_sheet(name = nil, constant_memory: @constant_memory)
+      sheet_name = name.nil? ? next_default_sheet_name : name.to_s
       idx = @native.add_sheet(sheet_name, !!constant_memory)
       @sheet_names << sheet_name
       sheet = Sheet.new(@native, idx, sheet_name, self)
@@ -52,6 +52,15 @@ module Oxcel
     def inspect
       state = closed? ? " (closed)" : ""
       "#<#{self.class.name} sheets=#{@sheet_names.inspect} constant_memory=#{@constant_memory}#{state}>"
+    end
+
+    private
+
+    def next_default_sheet_name
+      used = @sheet_names.each_with_object({}) { |n, acc| acc[n.downcase] = true }
+      num = @sheet_names.size + 1
+      num += 1 while used["sheet#{num}"]
+      "Sheet#{num}"
     end
   end
 end

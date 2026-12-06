@@ -166,7 +166,8 @@ impl<'a> WriteCtx<'a> {
         mut fmt: Option<&'a Format>,
     ) -> Result<(), Error> {
         let ruby = self.ruby;
-        if val.respond_to("_oxcel_cell_value", false)? {
+        let mut unwrap_depth = 0u8;
+        while val.respond_to("_oxcel_cell_value", false)? && unwrap_depth < 16 {
             let inner_val: Value = val.funcall("_oxcel_cell_value", ())?;
             let inner_fmt_id: Option<usize> = val.funcall("_oxcel_cell_style_id", ())?;
             if val.respond_to("_oxcel_cell_workbook_id", false)? {
@@ -182,6 +183,7 @@ impl<'a> WriteCtx<'a> {
                     )
                 })?);
             }
+            unwrap_depth += 1;
         }
         if val.is_nil() {
             if let Some(f) = fmt {
@@ -379,14 +381,15 @@ impl<'a> WriteCtx<'a> {
         }
 
         if val.is_kind_of(ruby.class_numeric()) {
-            let num: f64 = val.funcall("to_f", ())?;
-            self.record_width(col, number_display_width(num));
-            match fmt {
-                Some(f) => self.ws.write_number_with_format(row, col, num, f),
-                None => self.ws.write_number(row, col, num),
+            if let Ok(num) = val.funcall::<_, _, f64>("to_f", ()) {
+                self.record_width(col, number_display_width(num));
+                match fmt {
+                    Some(f) => self.ws.write_number_with_format(row, col, num, f),
+                    None => self.ws.write_number(row, col, num),
+                }
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+                return Ok(());
             }
-            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
-            return Ok(());
         }
 
         let s: String = val.funcall("to_s", ())?;

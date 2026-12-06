@@ -35,7 +35,8 @@ module Oxcel
           return nil if hex.nil?
 
           raw = hex.to_s.strip.delete_prefix("#")
-          # caxlsx frequently uses 8-digit ARGB (e.g. "FF1F4E78"); strip leading alpha byte.
+          return nil if raw.empty?
+
           raw = raw[2, 6] if raw.length == 8 && raw.match?(/\A[0-9a-fA-F]{8}\z/)
           "##{raw}"
         end
@@ -107,9 +108,10 @@ module Oxcel
             when :format_code, :num_format, :format
               out[:num_format] = v
             when :num_fmt
-              mapped = BUILTIN_NUM_FMTS[v.to_i]
-              if mapped
-                out[:num_format] = mapped
+              next if v.nil?
+
+              if v.is_a?(Integer) && BUILTIN_NUM_FMTS.key?(v)
+                out[:num_format] = BUILTIN_NUM_FMTS[v]
               else
                 warn "[oxcel/compat/caxlsx] unsupported built-in num_fmt: #{v.inspect} (ignored)"
               end
@@ -306,11 +308,21 @@ module Oxcel
             when :float
               val.to_f
             when :boolean
-              !!val
+              coerce_boolean(val)
             else
               val
             end
           end
+        end
+
+        def coerce_boolean(val)
+          return val if val == true || val == false
+          return val != 0 if val.is_a?(Numeric)
+
+          token = val.to_s.strip.downcase
+          return false if token.empty? || token == "false" || token == "0"
+
+          true
         end
 
         def parse_list_formula(formula)
@@ -345,7 +357,7 @@ module Oxcel
           @styles
         end
 
-        def add_worksheet(name: "Sheet1", constant_memory: @constant_memory)
+        def add_worksheet(name: nil, constant_memory: @constant_memory)
           oxcel_sheet = @oxcel_workbook.add_sheet(name, constant_memory: constant_memory)
           ws = Worksheet.new(oxcel_sheet, constant_memory: constant_memory)
           @worksheets << ws

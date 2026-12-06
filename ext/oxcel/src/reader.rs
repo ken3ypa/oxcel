@@ -577,10 +577,35 @@ fn stream_xlsx_rows<RS: Read + Seek>(
         None
     };
 
+    let mut dims = {
+        let reader = xlsx
+            .worksheet_cells_reader(name)
+            .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
+        reader.dimensions()
+    };
+    if !opts.preserve_leading_empty && dims_valid(dims) && dims.start.1 > 0 {
+        let mut scan = xlsx
+            .worksheet_cells_reader(name)
+            .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
+        let mut min_col = dims.start.1;
+        while let Some(cell) = scan
+            .next_cell()
+            .map_err(|e| oxcel_err(ruby, format!("Failed reading cell in sheet {name:?}: {e}")))?
+        {
+            let (_, c) = cell.get_position();
+            if c < min_col {
+                min_col = c;
+                if min_col == 0 {
+                    break;
+                }
+            }
+        }
+        dims.start.1 = min_col;
+    }
+
     let mut reader = xlsx
         .worksheet_cells_reader(name)
         .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
-    let dims = reader.dimensions();
 
     stream_cells(ruby, name, dims, || reader.next_cell(), opts, merge_tracker)
 }
@@ -607,10 +632,35 @@ fn stream_xlsb_rows<RS: Read + Seek>(
         None
     };
 
+    let mut dims = {
+        let reader = xlsb
+            .worksheet_cells_reader(name)
+            .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
+        reader.dimensions()
+    };
+    if !opts.preserve_leading_empty && dims_valid(dims) && dims.start.1 > 0 {
+        let mut scan = xlsb
+            .worksheet_cells_reader(name)
+            .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
+        let mut min_col = dims.start.1;
+        while let Some(cell) = scan
+            .next_cell()
+            .map_err(|e| oxcel_err(ruby, format!("Failed reading cell in sheet {name:?}: {e}")))?
+        {
+            let (_, c) = cell.get_position();
+            if c < min_col {
+                min_col = c;
+                if min_col == 0 {
+                    break;
+                }
+            }
+        }
+        dims.start.1 = min_col;
+    }
+
     let mut reader = xlsb
         .worksheet_cells_reader(name)
         .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
-    let dims = reader.dimensions();
 
     stream_cells(ruby, name, dims, || reader.next_cell(), opts, merge_tracker)
 }
