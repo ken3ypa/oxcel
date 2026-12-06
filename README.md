@@ -1,6 +1,27 @@
+<div align="center">
+
 # oxcel
 
-**Blazing-fast, flat-memory Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader & writer for Ruby — powered by Rust (`calamine` + `rust_xlsxwriter`) with an Alba-inspired declarative Resource DSL.**
+**Blazing-fast, flat-memory Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader & writer for Ruby — powered by Rust (`calamine` + `rust_xlsxwriter`).**
+
+*True O(1) Streaming Read · Constant-Memory Write · Alba-Style Resource DSL · Sorbet & RBS Types*
+
+[![CI](https://img.shields.io/github/actions/workflow/status/ken3ypa/oxcel/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/ken3ypa/oxcel/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ken3ypa/oxcel?style=for-the-badge&label=Release)](https://github.com/ken3ypa/oxcel/releases)
+[![Ruby](https://img.shields.io/badge/Ruby-%3E%3D%203.2-CC342D?style=for-the-badge&logo=ruby&logoColor=white)](https://www.ruby-lang.org/)
+[![License: MIT](https://img.shields.io/github/license/ken3ypa/oxcel?style=for-the-badge)](LICENSE.txt)
+
+<p>
+  <a href="#why-oxcel">Why Oxcel</a> ·
+  <a href="#benchmarks-100000-rows--6-cols">Benchmarks</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#migrating-from-caxlsx--roo">Migrating</a> ·
+  <a href="#type-definitions-sorbet--tapioca--rbs">Types</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+</div>
 
 > **Status:** Early `v0.1` release. The public API may evolve before `1.0`.
 
@@ -36,6 +57,16 @@ Measured in **isolated child processes** (`getrusage` OS `ru_maxrss`) on Ruby 4.
 | `roo` 4.0 (`each_row_streaming`) | 5.568s | 186.5 MB | 19.96M | baseline |
 
 ---
+
+## Installation
+
+Add `oxcel` to your `Gemfile`:
+
+```ruby
+gem "oxcel"
+```
+
+Precompiled native gems are built for 7 platforms (`arm64-darwin`, `x86_64-darwin`, `x86_64-linux`, `aarch64-linux`, `x86_64-linux-musl`, `aarch64-linux-musl`, `x64-mingw-ucrt`) across Ruby 3.2–4.0, so no Rust toolchain is required at install time.
 
 ## Quickstart
 
