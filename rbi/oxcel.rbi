@@ -235,11 +235,11 @@ module Oxcel
 
     Elem = type_member { { fixed: T::Array[CellValue] } }
 
-    sig { params(bytes: ::String, format: FormatOption).returns(::Oxcel::Reader) }
-    def self.from_bytes(bytes, format: T.unsafe(nil)); end
+    sig { params(bytes: ::String, format: FormatOption, password: T.nilable(::String)).returns(::Oxcel::Reader) }
+    def self.from_bytes(bytes, format: T.unsafe(nil), password: T.unsafe(nil)); end
 
-    sig { params(path_or_io: T.untyped, format: FormatOption).void }
-    def initialize(path_or_io, format: T.unsafe(nil)); end
+    sig { params(path_or_io: T.untyped, format: FormatOption, password: T.nilable(::String)).void }
+    def initialize(path_or_io, format: T.unsafe(nil), password: T.unsafe(nil)); end
 
     sig { returns(T.nilable(::String)) }
     def path; end
@@ -1218,21 +1218,23 @@ module Oxcel
           path_or_io: T.untyped,
           sheet: SheetSelector,
           format: FormatOption,
+          password: T.nilable(::String),
           max_errors: T.nilable(::Integer)
         ).returns(::Oxcel::ImportResult)
       end
-      def import(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), max_errors: T.unsafe(nil)); end
+      def import(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), password: T.unsafe(nil), max_errors: T.unsafe(nil)); end
 
       sig do
         params(
           path_or_io: T.untyped,
           sheet: SheetSelector,
           format: FormatOption,
+          password: T.nilable(::String),
           on_error: T.nilable(::Proc),
           block: T.nilable(T.proc.params(row: T::Hash[::Symbol, T.untyped], line_number: ::Integer).void)
         ).returns(T.nilable(T::Enumerator[[T::Hash[::Symbol, T.untyped], ::Integer]]))
       end
-      def each_valid_row(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), on_error: T.unsafe(nil), &block); end
+      def each_valid_row(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), password: T.unsafe(nil), on_error: T.unsafe(nil), &block); end
     end
   end
 
@@ -1415,6 +1417,7 @@ module Oxcel
             path_or_io: T.untyped,
             file_warning: ::Symbol,
             extension: FormatOption,
+            password: T.nilable(::String),
             coerce_integers: T::Boolean,
             expand_merged: T::Boolean
           ).void
@@ -1423,6 +1426,7 @@ module Oxcel
           path_or_io,
           file_warning: T.unsafe(nil),
           extension: T.unsafe(nil),
+          password: T.unsafe(nil),
           coerce_integers: T.unsafe(nil),
           expand_merged: T.unsafe(nil)
         ); end
@@ -1650,28 +1654,31 @@ module Oxcel
       params(
         path_or_io: T.untyped,
         format: FormatOption,
+        password: T.nilable(::String),
         block: T.nilable(T.proc.params(reader: ::Oxcel::Reader).returns(T.untyped))
       ).returns(T.untyped)
     end
-    def open(path_or_io, format: T.unsafe(nil), &block); end
+    def open(path_or_io, format: T.unsafe(nil), password: T.unsafe(nil), &block); end
 
     sig do
       params(
         bytes: ::String,
         format: FormatOption,
+        password: T.nilable(::String),
         block: T.nilable(T.proc.params(reader: ::Oxcel::Reader).returns(T.untyped))
       ).returns(T.untyped)
     end
-    def open_bytes(bytes, format: T.unsafe(nil), &block); end
+    def open_bytes(bytes, format: T.unsafe(nil), password: T.unsafe(nil), &block); end
 
-    sig { params(path_or_io: T.untyped, format: FormatOption).returns(T::Array[::String]) }
-    def sheet_names(path_or_io, format: T.unsafe(nil)); end
+    sig { params(path_or_io: T.untyped, format: FormatOption, password: T.nilable(::String)).returns(T::Array[::String]) }
+    def sheet_names(path_or_io, format: T.unsafe(nil), password: T.unsafe(nil)); end
 
     sig do
       params(
         path_or_io: T.untyped,
         sheet: SheetSelector,
         format: FormatOption,
+        password: T.nilable(::String),
         coerce_integers: T.nilable(T::Boolean),
         expand_merged: T::Boolean
       ).returns(T::Array[T::Array[CellValue]])
@@ -1680,6 +1687,7 @@ module Oxcel
       path_or_io,
       sheet: T.unsafe(nil),
       format: T.unsafe(nil),
+      password: T.unsafe(nil),
       coerce_integers: T.unsafe(nil),
       expand_merged: T.unsafe(nil)
     ); end
@@ -1689,6 +1697,7 @@ module Oxcel
         path_or_io: T.untyped,
         sheet: SheetSelector,
         format: FormatOption,
+        password: T.nilable(::String),
         coerce_integers: T.nilable(T::Boolean),
         skip_empty: T::Boolean,
         expand_merged: T::Boolean,
@@ -1700,6 +1709,7 @@ module Oxcel
       path_or_io,
       sheet: T.unsafe(nil),
       format: T.unsafe(nil),
+      password: T.unsafe(nil),
       coerce_integers: T.unsafe(nil),
       skip_empty: T.unsafe(nil),
       expand_merged: T.unsafe(nil),
@@ -1712,6 +1722,7 @@ module Oxcel
         path_or_io: T.untyped,
         sheet: SheetSelector,
         format: FormatOption,
+        password: T.nilable(::String),
         headers: T.nilable(T::Array[T.untyped]),
         coerce_integers: T.nilable(T::Boolean),
         symbolize_keys: T::Boolean,
@@ -1724,6 +1735,7 @@ module Oxcel
       path_or_io,
       sheet: T.unsafe(nil),
       format: T.unsafe(nil),
+      password: T.unsafe(nil),
       headers: T.unsafe(nil),
       coerce_integers: T.unsafe(nil),
       symbolize_keys: T.unsafe(nil),

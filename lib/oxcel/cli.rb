@@ -52,25 +52,29 @@ module Oxcel
         oxcel #{Oxcel::VERSION} - Fast Rust-backed spreadsheet CLI
 
         Usage:
-          oxcel inspect <file>                                    Show sheets, dimensions, merged regions, and formulas
-          oxcel head [-n 20] [-s SHEET] [--expand-merged] <file>  Preview leading rows as a table
+          oxcel inspect [--password-env VAR] <file>               Show sheets, dimensions, merged regions, and formulas
+          oxcel head [-n 20] [-s SHEET] [--expand-merged] [--password-env VAR] <file>
+                                                                  Preview leading rows as a table
           oxcel diff [--tolerance N] [--formulas] [--merged] <left> <right>
                                                                   Compare two workbooks (exit 1 if different)
-          oxcel to-csv [-s SHEET] [--expand-merged] <file>        Stream a sheet to CSV on stdout
+          oxcel to-csv [-s SHEET] [--expand-merged] [--password-env VAR] <file>
+                                                                  Stream a sheet to CSV on stdout
           oxcel version                                           Print oxcel version
       USAGE
     end
 
     def run_inspect(args)
       format = nil
+      password_env = nil
       parser = OptionParser.new do |opts|
         opts.on("-f", "--format FORMAT", "Explicit format (xlsx, xlsm, xlsb, xls, ods)") { |val| format = val }
+        opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
       end
       parser.parse!(args)
       path = args.shift
       raise ArgumentError, "file path is required" if path.nil?
 
-      Oxcel.open(path, format: format) do |reader|
+      Oxcel.open(path, format: format, password: resolve_password_env(password_env)) do |reader|
         metadata = reader.sheets_metadata
         @stdout.puts("File: #{path}")
         @stdout.puts("Sheets (#{metadata.size}):")
@@ -96,12 +100,14 @@ module Oxcel
       limit = 20
       sheet = nil
       format = nil
+      password_env = nil
       expand_merged = false
 
       parser = OptionParser.new do |opts|
         opts.on("-n", "--rows COUNT", Integer, "Number of rows to preview (default: 20)") { |val| limit = val }
         opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
         opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
+        opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
         opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
       end
       parser.parse!(args)
@@ -114,6 +120,7 @@ module Oxcel
         path,
         sheet: sheet,
         format: format,
+        password: resolve_password_env(password_env),
         coerce_integers: true,
         expand_merged: expand_merged
       ).first(limit)
@@ -177,11 +184,13 @@ module Oxcel
     def run_to_csv(args)
       sheet = nil
       format = nil
+      password_env = nil
       expand_merged = false
 
       parser = OptionParser.new do |opts|
         opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = parse_sheet_arg(val) }
         opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
+        opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
         opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
       end
       parser.parse!(args)
@@ -192,6 +201,7 @@ module Oxcel
         path,
         sheet: sheet,
         format: format,
+        password: resolve_password_env(password_env),
         coerce_integers: true,
         expand_merged: expand_merged
       ) do |row|
@@ -204,6 +214,15 @@ module Oxcel
       return val.to_i if val.match?(/\A\d+\z/)
 
       val
+    end
+
+    def resolve_password_env(var_name)
+      return nil if var_name.nil?
+
+      value = ENV[var_name]
+      raise ArgumentError, "environment variable #{var_name.inspect} is not set" if value.nil?
+
+      value
     end
 
     def display_width(text)

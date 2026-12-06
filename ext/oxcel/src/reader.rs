@@ -11,6 +11,7 @@ use calamine::{
 use chrono::{Datelike, Timelike};
 use magnus::{prelude::*, Error, RArray, RHash, RString, Ruby, Value};
 
+use crate::crypto::{maybe_decrypt, DecryptOutcome};
 use crate::error::{cell_error_value, closed_err, file_err, oxcel_err};
 use crate::gvl::without_gvl;
 
@@ -626,7 +627,37 @@ fn open_typed_rs_pure<RS: Read + Seek>(data: RS, fmt: &str) -> Result<Sheets<RS>
     result.map_err(|e| OpenError::IoOrFormat(format!("Failed to open workbook: {e}")))
 }
 
-fn open_path_pure(path: &str, format: Option<&str>) -> Result<WorkbookSource, OpenError> {
+fn is_ole2_encrypted_file(path: &str) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 8];
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    if magic != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
+        return false;
+    }
+    let Ok(file2) = File::open(path) else {
+        return false;
+    };
+    let Ok(comp) = cfb::CompoundFile::open(BufReader::new(file2)) else {
+        return false;
+    };
+    comp.exists("EncryptionInfo") && comp.exists("EncryptedPackage")
+}
+
+fn open_path_pure(
+    path: &str,
+    format: Option<&str>,
+    password: Option<&str>,
+) -> Result<WorkbookSource, OpenError> {
+    if is_ole2_encrypted_file(path) {
+        let raw = std::fs::read(path)
+            .map_err(|e| OpenError::IoOrFormat(format!("Failed to open file {path:?}: {e}")))?;
+        return open_bytes_pure(raw, format, password);
+    }
+
     if let Some(fmt) = format {
         let file = File::open(path)
             .map_err(|e| OpenError::IoOrFormat(format!("Failed to open file {path:?}: {e}")))?;
@@ -671,10 +702,19 @@ fn open_path_pure(path: &str, format: Option<&str>) -> Result<WorkbookSource, Op
     }
 }
 
-fn open_bytes_pure(data: Vec<u8>, format: Option<&str>) -> Result<WorkbookSource, OpenError> {
+fn open_bytes_pure(
+    data: Vec<u8>,
+    format: Option<&str>,
+    password: Option<&str>,
+) -> Result<WorkbookSource, OpenError> {
+    let resolved_data = match maybe_decrypt(&data, password) {
+        Ok(DecryptOutcome::NotEncrypted) => data,
+        Ok(DecryptOutcome::Decrypted(plain)) => plain,
+        Err(msg) => return Err(OpenError::IoOrFormat(msg)),
+    };
     let sheets = match format {
-        Some(fmt) => open_typed_rs_pure(Cursor::new(data), fmt)?,
-        None => open_workbook_auto_from_rs(Cursor::new(data)).map_err(|e| {
+        Some(fmt) => open_typed_rs_pure(Cursor::new(resolved_data), fmt)?,
+        None => open_workbook_auto_from_rs(Cursor::new(resolved_data)).map_err(|e| {
             OpenError::IoOrFormat(format!("Failed to open workbook from bytes: {e}"))
         })?,
     };
@@ -852,18 +892,30 @@ impl NativeReader {
         Ok(output)
     }
 
-    pub fn open(ruby: &Ruby, path: String, format: Option<String>) -> Result<Self, Error> {
-        let source = without_gvl(move || open_path_pure(&path, format.as_deref()))
-            .map_err(|e| map_open_err(ruby, e))?;
+    pub fn open(
+        ruby: &Ruby,
+        path: String,
+        format: Option<String>,
+        password: Option<String>,
+    ) -> Result<Self, Error> {
+        let source =
+            without_gvl(move || open_path_pure(&path, format.as_deref(), password.as_deref()))
+                .map_err(|e| map_open_err(ruby, e))?;
         Ok(Self::from_source(source))
     }
 
-    pub fn open_bytes(ruby: &Ruby, bytes: RString, format: Option<String>) -> Result<Self, Error> {
+    pub fn open_bytes(
+        ruby: &Ruby,
+        bytes: RString,
+        format: Option<String>,
+        password: Option<String>,
+    ) -> Result<Self, Error> {
         // SAFETY: `bytes` is a live Ruby String read while holding the GVL, and `.to_vec()`
         // copies the bytes immediately without calling back into Ruby or releasing the GVL.
         let data = unsafe { bytes.as_slice().to_vec() };
-        let source = without_gvl(move || open_bytes_pure(data, format.as_deref()))
-            .map_err(|e| map_open_err(ruby, e))?;
+        let source =
+            without_gvl(move || open_bytes_pure(data, format.as_deref(), password.as_deref()))
+                .map_err(|e| map_open_err(ruby, e))?;
         Ok(Self::from_source(source))
     }
 

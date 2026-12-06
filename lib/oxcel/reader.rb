@@ -8,29 +8,30 @@ module Oxcel
 
     attr_reader :path
 
-    def self.from_bytes(bytes, format: nil)
+    def self.from_bytes(bytes, format: nil, password: nil)
       obj = allocate
-      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b, format&.to_s), nil)
+      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b, format&.to_s, password&.to_s), nil)
       obj
     end
 
-    def initialize(path_or_io, format: nil)
+    def initialize(path_or_io, format: nil, password: nil)
       fmt = format&.to_s
+      pw = password&.to_s
       if path_or_io.respond_to?(:to_path) && !path_or_io.is_a?(String)
         raw_path = path_or_io.to_path
         p = raw_path&.to_s
         if p && !p.empty? && (!path_or_io.respond_to?(:read) || File.exist?(p))
-          initialize_from_native(NativeReader.open(p, fmt), p)
+          initialize_from_native(NativeReader.open(p, fmt, pw), p)
         elsif path_or_io.respond_to?(:read)
-          initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt), nil)
+          initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt, pw), nil)
         else
-          initialize_from_native(NativeReader.open(p.to_s, fmt), p.to_s)
+          initialize_from_native(NativeReader.open(p.to_s, fmt, pw), p.to_s)
         end
       elsif path_or_io.respond_to?(:read)
-        initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt), nil)
+        initialize_from_native(NativeReader.open_bytes(path_or_io.read.b, fmt, pw), nil)
       else
         p = path_or_io.to_s
-        initialize_from_native(NativeReader.open(p, fmt), p)
+        initialize_from_native(NativeReader.open(p, fmt, pw), p)
       end
     end
 

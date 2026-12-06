@@ -7,10 +7,10 @@
 
 Fast, low-memory Excel reader, writer, template engine, and importer for Ruby, backed by Rust (`calamine` and `rust_xlsxwriter`).
 
-- **Streaming read**: Reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` with constant-memory streaming for `.xlsx` and `.xlsb`, O(1) `dimensions`, and sweep-line merged-cell expansion (`expand_merged: true`).
+- **Streaming read**: Reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` (including password-protected OOXML Agile/Standard workbooks via `password:`) with constant-memory streaming for `.xlsx` and `.xlsb`, O(1) `dimensions`, and sweep-line merged-cell expansion (`expand_merged: true`).
 - **Constant-memory write**: Writes `.xlsx` in flat ~30 MB RSS at 100k rows with images, charts, tables, conditional formats, rich text, CJK-aware `autofit`, and formula-injection escaping (`escape_formulas: true`).
 - **Bidirectional schemas (`Oxcel::Schema`)**: Define a schema once to generate formatted `.xlsx` upload templates (with dropdowns and notes) and stream-validate user uploads with A1-coordinate errors.
-- **Template fill (`Oxcel::Template`)**: Fill existing `.xlsx` templates (`{{scalar}}`, `{{nested.key}}`, repeating `{{items.col}}` rows) in Rust without losing styles, logos, borders, or merged ranges.
+- **Template fill (`Oxcel::Template`)**: Fill existing `.xlsx` templates (`{{scalar}}`, `{{nested.key}}`, repeating `{{items.col}}` rows) in Rust without losing styles, logos, borders, merged cells, autofilters, conditional formats, data validations, or print areas.
 - **Multi-thread safe**: Releases Ruby's GVL during file open, serialization, template rendering, and full-sheet reads so Puma and Sidekiq threads keep running.
 - **Built-in CLI & test helpers**: Ships the `oxcel` CLI (`inspect`, `head`, `diff`, `to-csv`) and `oxcel/testing` assertions/matchers for Minitest and RSpec.
 
@@ -47,6 +47,12 @@ end
 
 # Expand merged-cell anchor values across the entire merged region
 rows = Oxcel.read("schedule.xlsx", coerce_integers: true, expand_merged: true)
+
+# Read password-protected workbooks (ECMA-376 Agile & Standard encryption)
+# Pass the password from user upload input or credentials/ENV—never hardcode secrets.
+Oxcel.open(uploaded_file, password: params[:password]) do |reader|
+  rows = reader.read(coerce_integers: true)
+end
 
 # Read from bytes, IO, StringIO, or extensionless Tempfile
 Oxcel.open_bytes(blob.download) do |reader|
@@ -95,7 +101,7 @@ end
 
 ### Filling existing `.xlsx` templates (`Oxcel::Template`)
 
-Populate styled `.xlsx` templates (preserving logos, borders, print settings, and merged cells) with automatic repeating-row expansion and merge shifting:
+Populate styled `.xlsx` templates (preserving logos, borders, print settings, and styles) with automatic repeating-row expansion, per-row relative formula shifting, and range updates for `<mergeCells>`, `<autoFilter>`, `<conditionalFormatting>`, `<dataValidations>`, and `_xlnm.Print_Area`:
 
 ```ruby
 filled_bytes = Oxcel::Template.render_bytes(
@@ -244,6 +250,7 @@ Inspect, preview, diff, or convert spreadsheets directly from the terminal:
 ```bash
 oxcel inspect report.xlsx
 oxcel head -n 20 --expand-merged report.xlsx
+oxcel head --password-env EXCEL_PASSWORD protected.xlsx
 oxcel diff --formulas --merged legacy.xlsx migrated.xlsx
 oxcel to-csv report.xlsx > report.csv
 ```
@@ -295,6 +302,14 @@ Type signatures are bundled in the gem with no runtime dependency on `sorbet-run
 
 - Sorbet / Tapioca: [rbi/oxcel.rbi](rbi/oxcel.rbi) (imported via `bin/tapioca gem oxcel`)
 - RBS: [sig/oxcel.rbs](sig/oxcel.rbs)
+
+## Non-Goals
+
+To keep `oxcel` fast, memory-predictable, and maintainable, the following are intentionally out of scope:
+
+- **In-process Excel formula evaluation**: `oxcel` reads cached formula values and writes/reads formula expressions, leaving recalculation to Excel or LibreOffice.
+- **Arbitrary OOXML DOM read-modify-write**: For filling existing formatted reports, use `Oxcel::Template`; full arbitrary mutation of existing workbooks (like `openpyxl` or `excelize`) is not planned.
+- **PivotTable generation and encrypted `.xlsx` writing**: `oxcel` focuses on high-throughput tabular exports, structured report generation, template filling, and reading (including decrypting password-protected `.xlsx` / `.xlsb` inputs).
 
 ## Development
 
