@@ -98,14 +98,19 @@ module Oxcel
     end
 
     def insert_image(row, col, path_or_bytes, bytes: nil, scale_width: nil, scale_height: nil, alt_text: nil, fit_to_cell: false)
+      is_pathname = path_or_bytes.respond_to?(:to_path) && !path_or_bytes.is_a?(String) && !path_or_bytes.respond_to?(:pos)
       is_bytes = if !bytes.nil?
                    !!bytes
+                 elsif is_pathname
+                   false
                  elsif path_or_bytes.respond_to?(:read)
                    true
                  else
                    path_or_bytes.is_a?(String) && path_or_bytes.encoding == Encoding::BINARY
                  end
-      source = if path_or_bytes.respond_to?(:read)
+      source = if is_pathname
+                 path_or_bytes.to_path.to_s
+               elsif path_or_bytes.respond_to?(:read)
                  path_or_bytes.read.b
                elsif is_bytes
                  path_or_bytes.b

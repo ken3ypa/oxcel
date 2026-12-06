@@ -76,13 +76,17 @@ module Oxcel
         @stdout.puts("Sheets (#{metadata.size}):")
         metadata.each_with_index do |sheet_meta, index|
           name = sheet_meta[:name]
-          rows, cols = reader.dimensions(name)
-          merged_count = reader.merged_regions(name).size
-          formula_count = reader.formulas(name).size
-          @stdout.puts(
-            "  [#{index}] #{name} (#{sheet_meta[:visibility]}, #{sheet_meta[:type]}) " \
-            "rows=#{rows} cols=#{cols} merged=#{merged_count} formulas=#{formula_count}"
-          )
+          if sheet_meta[:type] == :worksheet
+            rows, cols = reader.dimensions(name)
+            merged_count = reader.merged_regions(name).size
+            formula_count = reader.formulas(name).size
+            @stdout.puts(
+              "  [#{index}] #{name} (#{sheet_meta[:visibility]}, #{sheet_meta[:type]}) " \
+              "rows=#{rows} cols=#{cols} merged=#{merged_count} formulas=#{formula_count}"
+            )
+          else
+            @stdout.puts("  [#{index}] #{name} (#{sheet_meta[:visibility]}, #{sheet_meta[:type]})")
+          end
         end
       end
       0

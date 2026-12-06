@@ -54,6 +54,10 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     )?;
     writer_cls.define_method("autofit", method!(NativeWriter::autofit, 1))?;
     writer_cls.define_method("autofit_cjk", method!(NativeWriter::autofit_cjk, 3))?;
+    writer_cls.define_method(
+        "set_sheet_hidden",
+        method!(NativeWriter::set_sheet_hidden, 2),
+    )?;
     writer_cls.define_method("insert_image", method!(NativeWriter::insert_image, 6))?;
     writer_cls.define_method("add_table", method!(NativeWriter::add_table, 6))?;
     writer_cls.define_method("insert_chart", method!(NativeWriter::insert_chart, 4))?;

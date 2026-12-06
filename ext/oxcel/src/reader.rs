@@ -92,6 +92,12 @@ impl WorkbookSource {
     }
 }
 
+fn dims_valid(dims: Dimensions) -> bool {
+    dims.end.0 >= dims.start.0
+        && dims.end.1 >= dims.start.1
+        && (dims.start != (0, 0) || dims.end != (0, 0))
+}
+
 fn xlsx_dimensions<RS: Read + Seek>(
     xlsx: &mut Xlsx<RS>,
     name: &str,
@@ -101,10 +107,10 @@ fn xlsx_dimensions<RS: Read + Seek>(
             .worksheet_cells_reader(name)
             .map_err(calamine::Error::Xlsx)?;
         let dims = cells.dimensions();
-        if dims.end >= dims.start && (dims.start != (0, 0) || dims.end != (0, 0)) {
+        if dims_valid(dims) {
             return Ok((
-                (dims.end.0 - dims.start.0 + 1) as usize,
-                (dims.end.1 - dims.start.1 + 1) as usize,
+                (dims.end.0 - dims.start.0).saturating_add(1) as usize,
+                (dims.end.1 - dims.start.1).saturating_add(1) as usize,
             ));
         }
         if cells.next_cell().map_err(calamine::Error::Xlsx)?.is_none() {
@@ -124,10 +130,10 @@ fn xlsb_dimensions<RS: Read + Seek>(
             .worksheet_cells_reader(name)
             .map_err(calamine::Error::Xlsb)?;
         let dims = cells.dimensions();
-        if dims.end >= dims.start && (dims.start != (0, 0) || dims.end != (0, 0)) {
+        if dims_valid(dims) {
             return Ok((
-                (dims.end.0 - dims.start.0 + 1) as usize,
-                (dims.end.1 - dims.start.1 + 1) as usize,
+                (dims.end.0 - dims.start.0).saturating_add(1) as usize,
+                (dims.end.1 - dims.start.1).saturating_add(1) as usize,
             ));
         }
         if cells.next_cell().map_err(calamine::Error::Xlsb)?.is_none() {
@@ -378,7 +384,7 @@ where
     I: FnMut() -> Result<Option<calamine::Cell<DataRef<'a>>>, E>,
     E: std::fmt::Display,
 {
-    let has_valid_dims = dims.end >= dims.start && (dims.start != (0, 0) || dims.end != (0, 0));
+    let has_valid_dims = dims_valid(dims);
     let mut start_col = if opts.preserve_leading_empty {
         0
     } else if has_valid_dims {
@@ -689,9 +695,38 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) {
     let Some((start_r, start_c)) = range.start() else {
         return;
     };
-    let Some((end_r, end_c)) = range.end() else {
+    let Some((mut end_r, mut end_c)) = range.end() else {
         return;
     };
+
+    let mut target_end_r = end_r;
+    let mut target_end_c = end_c;
+    for d in merged {
+        let Some(anchor_val) = range.get_value(d.start) else {
+            continue;
+        };
+        if matches!(anchor_val, Data::Empty) {
+            continue;
+        }
+        if d.end.0 >= d.start.0 && d.end.1 >= d.start.1 {
+            let capped_r = d.end.0.min(start_r.saturating_add(1_048_575));
+            let capped_c = d.end.1.min(start_c.saturating_add(16_383));
+            target_end_r = target_end_r.max(capped_r);
+            target_end_c = target_end_c.max(capped_c);
+        }
+    }
+
+    if target_end_r > end_r || target_end_c > end_c {
+        let mut resized = Range::new((start_r, start_c), (target_end_r, target_end_c));
+        for (rel_r, rel_c, val) in range.used_cells() {
+            if let (Ok(dr), Ok(dc)) = (u32::try_from(rel_r), u32::try_from(rel_c)) {
+                resized.set_value((start_r + dr, start_c + dc), val.clone());
+            }
+        }
+        *range = resized;
+        end_r = target_end_r;
+        end_c = target_end_c;
+    }
 
     for d in merged {
         let Some(anchor_val) = range.get_value(d.start).cloned() else {

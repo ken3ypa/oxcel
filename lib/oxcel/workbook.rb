@@ -22,7 +22,11 @@ module Oxcel
     end
 
     def add_style(**options)
+      raise ClosedWorkbookError, "workbook already saved" if closed?
+
       normalized = options.each_with_object({}) do |(k, v), acc|
+        next if v.nil?
+
         acc[k.to_s] = v.is_a?(Symbol) ? v.to_s : v
       end
       @styles[normalized] ||= Style.new(@native.add_format(normalized), self)
