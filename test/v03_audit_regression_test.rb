@@ -468,6 +468,76 @@ class V03AuditRegressionTest < Minitest::Test
     end
   end
 
+  def test_template_linear_scan_external_ref_row_limit_vml_table_and_links
+    tmpl_linear = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |s|
+        s.add_row(["{{" * 15_000 + "{{ok}}"])
+      end
+    end
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    rendered_linear = Oxcel::Template.render_bytes(StringIO.new(tmpl_linear), { ok: "DONE" })
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    assert_operator elapsed, :<, 2.0
+    assert_includes Oxcel.open_bytes(rendered_linear).read("S")[0][0], "DONE"
+
+    tmpl_ext = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("Sheet1") do |s|
+        s.add_row(["{{items.name}}", "{{items.val}}"])
+        s.add_row([
+          Oxcel.formula("=[1]Sheet1!B2+SUM(Sheet1!B1:Sheet1!B1)"),
+          Oxcel.link("internal:Sheet1!B2", "Jump")
+        ])
+      end
+    end
+    rendered_ext = Oxcel::Template.render_bytes(
+      StringIO.new(tmpl_ext),
+      { items: [{ name: "a", val: 1 }, { name: "b", val: 2 }, { name: "c", val: 3 }] }
+    )
+    formulas = Oxcel.open_bytes(rendered_ext).formulas("Sheet1")
+    assert_includes formulas[[3, 0]], "[1]Sheet1!B2"
+    assert_includes formulas[[3, 0]], "SUM(Sheet1!B1:Sheet1!B3)"
+    sheet_xml = read_zip_entry(rendered_ext, "xl/worksheets/sheet1.xml")
+    assert_includes sheet_xml, 'location="Sheet1!B4"'
+
+    tmpl_limit = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |s|
+        s.write_cell(1_048_574, 0, "{{items.x}}")
+      end
+    end
+    assert_raises(Oxcel::Error) do
+      Oxcel::Template.render_bytes(
+        StringIO.new(tmpl_limit),
+        { items: [{ x: 1 }, { x: 2 }, { x: 3 }] }
+      )
+    end
+
+    tmpl_vml = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |s|
+        s.add_row(["Header"])
+        s.add_row(["{{items.name}}"])
+        s.add_row(["Footer"])
+        s.add_note(1, 0, "Row2Note")
+        s.add_note(2, 0, "Row3Note")
+      end
+    end
+    rendered_vml = Oxcel::Template.render_bytes(StringIO.new(tmpl_vml), { items: [] })
+    comments_xml = read_zip_entry(rendered_vml, "xl/comments1.xml")
+    vml_xml = read_zip_entry(rendered_vml, "xl/drawings/vmlDrawing1.vml")
+    refute_includes comments_xml, "Row2Note"
+    assert_includes comments_xml, "Row3Note"
+    assert_equal 1, vml_xml.scan(/<v:shape\b/).size
+
+    tmpl_tbl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |s|
+        s.add_row(["{{items.name}}"])
+        s.add_table(0, 0, 0, 0, header_row: false)
+      end
+    end
+    rendered_tbl = Oxcel::Template.render_bytes(StringIO.new(tmpl_tbl), { items: [] })
+    tbl_sheet_xml = read_zip_entry(rendered_tbl, "xl/worksheets/sheet1.xml")
+    refute_includes tbl_sheet_xml, "<tablePart"
+  end
+
   private
 
   def read_zip_entry(zip_bytes, target_name)
