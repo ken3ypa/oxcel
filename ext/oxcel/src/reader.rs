@@ -14,7 +14,7 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Timelike};
 use magnus::{prelude::*, DataTypeFunctions, Error, RArray, RClass, RHash, RString, Ruby, Value};
 use zeroize::Zeroizing;
 
-use crate::crypto::{maybe_decrypt, DecryptOutcome};
+use crate::crypto::{maybe_decrypt, DecryptOutcome, OLE2_MAGIC};
 use crate::error::{cell_error_value, closed_err, file_err, oxcel_err};
 use crate::gvl::{check_ints, without_gvl, without_gvl_checked};
 
@@ -34,7 +34,7 @@ pub(crate) fn preflight_zip_check<R: Read + Seek>(reader: &mut R) -> Result<(), 
     let mut magic = [0u8; 4];
     let n = reader.read(&mut magic).unwrap_or(0);
     let _ = reader.seek(SeekFrom::Start(0));
-    if n >= 4 && magic == [0xD0, 0xCF, 0x11, 0xE0] {
+    if n >= 4 && magic == OLE2_MAGIC[..4] {
         return Ok(());
     }
     if let Ok(mut archive) = zip::ZipArchive::new(&mut *reader) {
@@ -113,6 +113,15 @@ pub(crate) enum WorkbookSource {
     Memory(Sheets<Cursor<SharedBytes>>, usize),
 }
 
+macro_rules! dispatch_sheets {
+    ($source:expr, $sheets:ident => $body:expr) => {
+        match $source {
+            WorkbookSource::File($sheets) => $body,
+            WorkbookSource::Memory($sheets, _) => $body,
+        }
+    };
+}
+
 impl WorkbookSource {
     fn mem_bytes(&self) -> usize {
         match self {
@@ -122,68 +131,36 @@ impl WorkbookSource {
     }
 
     fn sheet_names(&self) -> Vec<String> {
-        match self {
-            WorkbookSource::File(s) => s.sheet_names().to_vec(),
-            WorkbookSource::Memory(s, _) => s.sheet_names().to_vec(),
-        }
+        dispatch_sheets!(self, s => s.sheet_names().to_vec())
     }
 
     fn sheets_metadata(&self) -> &[calamine::Sheet] {
-        match self {
-            WorkbookSource::File(s) => s.sheets_metadata(),
-            WorkbookSource::Memory(s, _) => s.sheets_metadata(),
-        }
+        dispatch_sheets!(self, s => s.sheets_metadata())
     }
 
     fn worksheet_range(&mut self, name: &str) -> Result<Range<Data>, calamine::Error> {
-        match self {
-            WorkbookSource::File(s) => s.worksheet_range(name),
-            WorkbookSource::Memory(s, _) => s.worksheet_range(name),
-        }
+        dispatch_sheets!(self, s => s.worksheet_range(name))
     }
 
     fn worksheet_formula(&mut self, name: &str) -> Result<Range<String>, calamine::Error> {
-        match self {
-            WorkbookSource::File(s) => s.worksheet_formula(name),
-            WorkbookSource::Memory(s, _) => s.worksheet_formula(name),
-        }
+        dispatch_sheets!(self, s => s.worksheet_formula(name))
     }
 
     fn merged_regions_raw(&mut self, name: &str) -> Result<Vec<Dimensions>, calamine::Error> {
-        let mut regions = match self {
-            WorkbookSource::File(Sheets::Xlsx(x)) => x
-                .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsx)?,
-            WorkbookSource::Memory(Sheets::Xlsx(x), _) => x
-                .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsx)?,
-            WorkbookSource::File(Sheets::Xlsb(x)) => x
-                .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsb)?,
-            WorkbookSource::Memory(Sheets::Xlsb(x), _) => x
-                .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xlsb)?,
-            WorkbookSource::File(Sheets::Xls(x)) => x
-                .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xls)?,
-            WorkbookSource::Memory(Sheets::Xls(x), _) => x
-                .merge_cells_by_sheet_name(name)
-                .map_err(calamine::Error::Xls)?,
+        let mut regions = dispatch_sheets!(self, s => match s {
+            Sheets::Xlsx(x) => x.merge_cells_by_sheet_name(name).map_err(calamine::Error::Xlsx)?,
+            Sheets::Xlsb(x) => x.merge_cells_by_sheet_name(name).map_err(calamine::Error::Xlsb)?,
+            Sheets::Xls(x) => x.merge_cells_by_sheet_name(name).map_err(calamine::Error::Xls)?,
             _ => {
-                if self.sheet_names().iter().any(|s| s == name) {
+                if s.sheet_names().iter().any(|n| n == name) {
                     Vec::new()
                 } else {
                     return Err(calamine::Error::Msg("Worksheet not found"));
                 }
             }
-        };
+        });
         for d in &mut regions {
-            if d.start.0 > d.end.0 {
-                std::mem::swap(&mut d.start.0, &mut d.end.0);
-            }
-            if d.start.1 > d.end.1 {
-                std::mem::swap(&mut d.start.1, &mut d.end.1);
-            }
+            normalize_merged_region(d);
         }
         Ok(regions)
     }
@@ -192,38 +169,22 @@ impl WorkbookSource {
     /// non-trivial `<dimension>` / `BrtWsDim` headers, falling back safely to full range
     /// inspection only when headers are missing, ambiguous `(0,0)..(0,0)`, or on XLS/ODS.
     fn dimensions(&mut self, name: &str) -> Result<(usize, usize), calamine::Error> {
-        match self {
-            WorkbookSource::File(Sheets::Xlsx(x)) => xlsx_dimensions(x, name),
-            WorkbookSource::Memory(Sheets::Xlsx(x), _) => xlsx_dimensions(x, name),
-            WorkbookSource::File(Sheets::Xlsb(x)) => xlsb_dimensions(x, name),
-            WorkbookSource::Memory(Sheets::Xlsb(x), _) => xlsb_dimensions(x, name),
+        dispatch_sheets!(self, s => match s {
+            Sheets::Xlsx(x) => streamable_dimensions(x, name),
+            Sheets::Xlsb(x) => streamable_dimensions(x, name),
             _ => {
-                let range = self.worksheet_range(name)?;
+                let range = s.worksheet_range(name)?;
                 Ok((range.height(), range.width()))
             }
-        }
+        })
     }
 
     fn check_dense_range_limit(&mut self, name: &str) -> Result<(), String> {
-        let dims = match self {
-            WorkbookSource::File(Sheets::Xlsx(x)) => match x.worksheet_cells_reader(name) {
-                Ok(r) => Some(r.dimensions()),
-                Err(_) => None,
-            },
-            WorkbookSource::Memory(Sheets::Xlsx(x), _) => match x.worksheet_cells_reader(name) {
-                Ok(r) => Some(r.dimensions()),
-                Err(_) => None,
-            },
-            WorkbookSource::File(Sheets::Xlsb(x)) => match x.worksheet_cells_reader(name) {
-                Ok(r) => Some(r.dimensions()),
-                Err(_) => None,
-            },
-            WorkbookSource::Memory(Sheets::Xlsb(x), _) => match x.worksheet_cells_reader(name) {
-                Ok(r) => Some(r.dimensions()),
-                Err(_) => None,
-            },
+        let dims = dispatch_sheets!(self, s => match s {
+            Sheets::Xlsx(x) => x.worksheet_cells_reader(name).ok().map(|r| r.dimensions()),
+            Sheets::Xlsb(x) => x.worksheet_cells_reader(name).ok().map(|r| r.dimensions()),
             _ => None,
-        };
+        });
         if let Some(d) = dims {
             if dims_valid(d) {
                 let rows = u64::from(d.end.0 - d.start.0) + 1;
@@ -247,30 +208,6 @@ fn dims_valid(dims: Dimensions) -> bool {
         && (dims.end.1 as usize) < EXCEL_MAX_COL_COUNT
 }
 
-fn xlsx_dimensions<RS: Read + Seek>(
-    xlsx: &mut Xlsx<RS>,
-    name: &str,
-) -> Result<(usize, usize), calamine::Error> {
-    {
-        let mut cells = match xlsx.worksheet_cells_reader(name) {
-            Ok(reader) => reader,
-            Err(calamine::XlsxError::NotAWorksheet(_)) => return Ok((0, 0)),
-            Err(e) => return Err(calamine::Error::Xlsx(e)),
-        };
-        let dims = cells.dimensions();
-        if dims_valid(dims) {
-            let rows = usize::try_from(u64::from(dims.end.0 - dims.start.0) + 1).unwrap_or(0);
-            let cols = usize::try_from(u64::from(dims.end.1 - dims.start.1) + 1).unwrap_or(0);
-            return Ok((rows, cols));
-        }
-        if cells.next_cell().map_err(calamine::Error::Xlsx)?.is_none() {
-            return Ok((0, 0));
-        }
-    }
-    let range = xlsx.worksheet_range(name).map_err(calamine::Error::Xlsx)?;
-    Ok((range.height(), range.width()))
-}
-
 fn is_non_worksheet(metadata: &[calamine::Sheet], name: &str) -> bool {
     metadata
         .iter()
@@ -278,29 +215,94 @@ fn is_non_worksheet(metadata: &[calamine::Sheet], name: &str) -> bool {
         .is_some_and(|s| s.typ != SheetType::WorkSheet)
 }
 
-fn xlsb_dimensions<RS: Read + Seek>(
-    xlsb: &mut Xlsb<RS>,
-    name: &str,
-) -> Result<(usize, usize), calamine::Error> {
-    if is_non_worksheet(xlsb.sheets_metadata(), name) {
-        return Ok((0, 0));
-    }
+type NextCellFn<'a, 'b> =
+    &'b mut (dyn FnMut() -> Result<Option<calamine::Cell<DataRef<'a>>>, calamine::Error> + 'b);
+
+trait StreamableWorkbook {
+    fn with_cells_stream<T, F>(&mut self, name: &str, f: F) -> Result<Option<T>, calamine::Error>
+    where
+        F: for<'a, 'b> FnOnce(Dimensions, NextCellFn<'a, 'b>) -> T;
+    fn merge_cells(&mut self, name: &str) -> Result<Vec<Dimensions>, calamine::Error>;
+    fn fallback_range(&mut self, name: &str) -> Result<Range<Data>, calamine::Error>;
+}
+
+impl<RS: Read + Seek> StreamableWorkbook for Xlsx<RS> {
+    fn with_cells_stream<T, F>(&mut self, name: &str, f: F) -> Result<Option<T>, calamine::Error>
+    where
+        F: for<'a, 'b> FnOnce(Dimensions, NextCellFn<'a, 'b>) -> T,
     {
-        let mut cells = xlsb
+        let mut reader = match self.worksheet_cells_reader(name) {
+            Ok(reader) => reader,
+            Err(calamine::XlsxError::NotAWorksheet(_)) => return Ok(None),
+            Err(e) => return Err(calamine::Error::Xlsx(e)),
+        };
+        let dims = reader.dimensions();
+        let mut next = || reader.next_cell().map_err(calamine::Error::Xlsx);
+        Ok(Some(f(dims, &mut next)))
+    }
+
+    fn merge_cells(&mut self, name: &str) -> Result<Vec<Dimensions>, calamine::Error> {
+        self.merge_cells_by_sheet_name(name)
+            .map_err(calamine::Error::Xlsx)
+    }
+
+    fn fallback_range(&mut self, name: &str) -> Result<Range<Data>, calamine::Error> {
+        self.worksheet_range(name).map_err(calamine::Error::Xlsx)
+    }
+}
+
+impl<RS: Read + Seek> StreamableWorkbook for Xlsb<RS> {
+    fn with_cells_stream<T, F>(&mut self, name: &str, f: F) -> Result<Option<T>, calamine::Error>
+    where
+        F: for<'a, 'b> FnOnce(Dimensions, NextCellFn<'a, 'b>) -> T,
+    {
+        if is_non_worksheet(self.sheets_metadata(), name) {
+            return Ok(None);
+        }
+        let mut reader = self
             .worksheet_cells_reader(name)
             .map_err(calamine::Error::Xlsb)?;
-        let dims = cells.dimensions();
-        if dims_valid(dims) {
-            let rows = usize::try_from(u64::from(dims.end.0 - dims.start.0) + 1).unwrap_or(0);
-            let cols = usize::try_from(u64::from(dims.end.1 - dims.start.1) + 1).unwrap_or(0);
-            return Ok((rows, cols));
-        }
-        if cells.next_cell().map_err(calamine::Error::Xlsb)?.is_none() {
-            return Ok((0, 0));
-        }
+        let dims = reader.dimensions();
+        let mut next = || reader.next_cell().map_err(calamine::Error::Xlsb);
+        Ok(Some(f(dims, &mut next)))
     }
-    let range = xlsb.worksheet_range(name).map_err(calamine::Error::Xlsb)?;
-    Ok((range.height(), range.width()))
+
+    fn merge_cells(&mut self, name: &str) -> Result<Vec<Dimensions>, calamine::Error> {
+        self.merge_cells_by_sheet_name(name)
+            .map_err(calamine::Error::Xlsb)
+    }
+
+    fn fallback_range(&mut self, name: &str) -> Result<Range<Data>, calamine::Error> {
+        self.worksheet_range(name).map_err(calamine::Error::Xlsb)
+    }
+}
+
+fn streamable_dimensions<W: StreamableWorkbook>(
+    wb: &mut W,
+    name: &str,
+) -> Result<(usize, usize), calamine::Error> {
+    let probe: Option<Result<Option<(usize, usize)>, calamine::Error>> =
+        wb.with_cells_stream(name, |dims, next_cell| {
+            if dims_valid(dims) {
+                let rows = usize::try_from(u64::from(dims.end.0 - dims.start.0) + 1).unwrap_or(0);
+                let cols = usize::try_from(u64::from(dims.end.1 - dims.start.1) + 1).unwrap_or(0);
+                return Ok(Some((rows, cols)));
+            }
+            if next_cell()?.is_none() {
+                return Ok(Some((0, 0)));
+            }
+            Ok(None)
+        })?;
+    match probe {
+        None => Ok((0, 0)),
+        Some(res) => match res? {
+            Some(rc) => Ok(rc),
+            None => {
+                let range = wb.fallback_range(name)?;
+                Ok((range.height(), range.width()))
+            }
+        },
+    }
 }
 
 struct BusyGuard<'a>(&'a Cell<bool>);
@@ -537,30 +539,44 @@ struct MergeTracker {
     next_region_idx: usize,
 }
 
+fn normalize_merged_region(d: &mut Dimensions) {
+    if d.start.0 > d.end.0 {
+        std::mem::swap(&mut d.start.0, &mut d.end.0);
+    }
+    if d.start.1 > d.end.1 {
+        std::mem::swap(&mut d.start.1, &mut d.end.1);
+    }
+}
+
+fn normalize_and_dedup_regions(mut regions: Vec<Dimensions>) -> Vec<Dimensions> {
+    for d in &mut regions {
+        normalize_merged_region(d);
+    }
+    regions.sort_unstable_by_key(|d| (d.start.0, d.start.1, d.end.0, d.end.1));
+    regions.dedup();
+    regions
+}
+
+fn checked_add_merge_budget(total_cells: &mut u64, d: Dimensions) -> Result<(), String> {
+    let rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
+    let cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
+    let region_cells = rows.saturating_mul(cols);
+    *total_cells = total_cells.saturating_add(region_cells);
+    if region_cells > MAX_EXPANDED_MERGE_CELLS || *total_cells > MAX_EXPANDED_MERGE_CELLS {
+        return Err(format!(
+            "merged regions exceed safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)"
+        ));
+    }
+    Ok(())
+}
+
 impl MergeTracker {
-    fn new(mut regions: Vec<Dimensions>) -> Result<Self, String> {
-        for d in &mut regions {
-            if d.start.0 > d.end.0 {
-                std::mem::swap(&mut d.start.0, &mut d.end.0);
-            }
-            if d.start.1 > d.end.1 {
-                std::mem::swap(&mut d.start.1, &mut d.end.1);
-            }
-        }
-        regions.sort_unstable_by_key(|d| (d.start.0, d.start.1, d.end.0, d.end.1));
-        regions.dedup();
+    fn new(regions: Vec<Dimensions>) -> Result<Self, String> {
+        let regions = normalize_and_dedup_regions(regions);
         let mut total_cells: u64 = 0;
         let mut anchor_refcounts: HashMap<(u32, u32), usize> = HashMap::new();
         for d in &regions {
-            let rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
-            let cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
-            let region_cells = rows.saturating_mul(cols);
-            total_cells = total_cells.saturating_add(region_cells);
-            if region_cells > MAX_EXPANDED_MERGE_CELLS || total_cells > MAX_EXPANDED_MERGE_CELLS {
-                return Err(format!(
-                    "merged regions exceed safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)"
-                ));
-            }
+            checked_add_merge_budget(&mut total_cells, *d)?;
             *anchor_refcounts.entry(d.start).or_insert(0) += 1;
         }
         let anchor_coords: HashSet<(u32, u32)> = anchor_refcounts.keys().copied().collect();
@@ -682,6 +698,42 @@ struct StreamOptions {
     preserve_leading_empty: bool,
 }
 
+fn emit_merged_blank_row(
+    ruby: &Ruby,
+    row_pos: (u32, u32),
+    blank_width: usize,
+    opts: StreamOptions,
+    merge_tracker: Option<&mut MergeTracker>,
+    observed_max_cols: &mut usize,
+    closed: &Cell<bool>,
+) -> Result<(), Error> {
+    if closed.get() {
+        return Err(closed_err(ruby, "reader already closed"));
+    }
+    let blank = ruby.ary_new_capa(blank_width);
+    for _ in 0..blank_width {
+        blank.push(ruby.qnil())?;
+    }
+    let mut non_nil = false;
+    if let Some(tracker) = merge_tracker {
+        tracker.apply_to_row(
+            ruby,
+            row_pos,
+            &blank,
+            &mut non_nil,
+            observed_max_cols,
+            opts.coerce_integers,
+        )?;
+    }
+    if !opts.skip_empty || non_nil {
+        let _: Value = ruby.yield_value(blank)?;
+        if closed.get() {
+            return Err(closed_err(ruby, "reader already closed"));
+        }
+    }
+    Ok(())
+}
+
 /// Core streaming cell-to-row loop shared by XLSX and XLSB cell readers.
 /// All Ruby Values are stored directly into GC-managed `RArray` instances (never in an unmarked
 /// Rust heap `Vec<Value>`), ensuring safety under Ruby GC compaction and `GC.stress = true`.
@@ -801,27 +853,15 @@ where
                             if opts.skip_empty && !has_merge {
                                 continue;
                             }
-                            let blank = ruby.ary_new_capa(blank_width);
-                            for _ in 0..blank_width {
-                                blank.push(ruby.qnil())?;
-                            }
-                            let mut gap_non_nil = false;
-                            if let Some(ref mut tracker) = merge_tracker {
-                                tracker.apply_to_row(
-                                    ruby,
-                                    (gap_r, start_col),
-                                    &blank,
-                                    &mut gap_non_nil,
-                                    &mut observed_max_cols,
-                                    opts.coerce_integers,
-                                )?;
-                            }
-                            if !opts.skip_empty || gap_non_nil {
-                                let _: Value = ruby.yield_value(blank)?;
-                                if closed.get() {
-                                    return Err(closed_err(ruby, "reader already closed"));
-                                }
-                            }
+                            emit_merged_blank_row(
+                                ruby,
+                                (gap_r, start_col),
+                                blank_width,
+                                opts,
+                                merge_tracker.as_mut(),
+                                &mut observed_max_cols,
+                                closed,
+                            )?;
                         }
                     }
                 }
@@ -898,25 +938,15 @@ where
                             if !tracker.has_active_merge_at_row(tail_r) {
                                 continue;
                             }
-                            let tail_row = ruby.ary_new_capa(blank_width);
-                            for _ in 0..blank_width {
-                                tail_row.push(ruby.qnil())?;
-                            }
-                            let mut tail_non_nil = false;
-                            tracker.apply_to_row(
+                            emit_merged_blank_row(
                                 ruby,
                                 (tail_r, start_col),
-                                &tail_row,
-                                &mut tail_non_nil,
+                                blank_width,
+                                opts,
+                                Some(tracker),
                                 &mut observed_max_cols,
-                                opts.coerce_integers,
+                                closed,
                             )?;
-                            if !opts.skip_empty || tail_non_nil {
-                                let _: Value = ruby.yield_value(tail_row)?;
-                                if closed.get() {
-                                    return Err(closed_err(ruby, "reader already closed"));
-                                }
-                            }
                         }
                     }
                 }
@@ -927,105 +957,62 @@ where
     Ok(())
 }
 
-fn resolve_stream_start_col_xlsx<RS: Read + Seek>(
-    xlsx: &mut Xlsx<RS>,
+fn scan_min_non_empty_col<'a, 'b>(
+    next_cell: NextCellFn<'a, 'b>,
     name: &str,
-    preserve_leading_empty: bool,
-) -> Result<Option<Dimensions>, String> {
-    let mut dims = {
-        let reader = match xlsx.worksheet_cells_reader(name) {
-            Ok(r) => r,
-            Err(calamine::XlsxError::NotAWorksheet(_)) => return Ok(None),
-            Err(e) => return Err(format!("Failed to stream sheet {name:?}: {e}")),
-        };
-        reader.dimensions()
-    };
-
-    if !preserve_leading_empty {
-        if !dims_valid(dims) {
-            dims.start.1 = 0;
-        } else if dims.start.1 > 0 {
-            let mut scan = xlsx
-                .worksheet_cells_reader(name)
-                .map_err(|e| format!("Failed to stream sheet {name:?}: {e}"))?;
-            let mut min_col = dims.start.1;
-            while let Some(cell) = scan
-                .next_cell()
-                .map_err(|e| format!("Failed reading cell in sheet {name:?}: {e}"))?
-            {
-                if matches!(cell.get_value(), DataRef::Empty) {
-                    continue;
-                }
-                let (_, c) = cell.get_position();
-                if c < min_col {
-                    min_col = c;
-                    if min_col == 0 {
-                        break;
-                    }
-                }
+    init_min: u32,
+) -> Result<u32, String> {
+    let mut min_col = init_min;
+    while let Some(cell) =
+        next_cell().map_err(|e| format!("Failed reading cell in sheet {name:?}: {e}"))?
+    {
+        if matches!(cell.get_value(), DataRef::Empty) {
+            continue;
+        }
+        let (_, c) = cell.get_position();
+        if c < min_col {
+            min_col = c;
+            if min_col == 0 {
+                break;
             }
-            dims.start.1 = min_col;
         }
     }
-
-    Ok(Some(dims))
+    Ok(min_col)
 }
 
-fn resolve_stream_start_col_xlsb<RS: Read + Seek>(
-    xlsb: &mut Xlsb<RS>,
+fn resolve_stream_start_col<W: StreamableWorkbook>(
+    wb: &mut W,
     name: &str,
     preserve_leading_empty: bool,
 ) -> Result<Option<Dimensions>, String> {
-    if is_non_worksheet(xlsb.sheets_metadata(), name) {
+    let Some(res) = wb
+        .with_cells_stream(name, |mut dims, next_cell| {
+            if !preserve_leading_empty {
+                if !dims_valid(dims) {
+                    dims.start.1 = 0;
+                } else if dims.start.1 > 0 {
+                    dims.start.1 = scan_min_non_empty_col(next_cell, name, dims.start.1)?;
+                }
+            }
+            Ok::<Dimensions, String>(dims)
+        })
+        .map_err(|e| format!("Failed to stream sheet {name:?}: {e}"))?
+    else {
         return Ok(None);
-    }
-    let mut dims = {
-        let reader = xlsb
-            .worksheet_cells_reader(name)
-            .map_err(|e| format!("Failed to stream sheet {name:?}: {e}"))?;
-        reader.dimensions()
     };
-
-    if !preserve_leading_empty {
-        if !dims_valid(dims) {
-            dims.start.1 = 0;
-        } else if dims.start.1 > 0 {
-            let mut scan = xlsb
-                .worksheet_cells_reader(name)
-                .map_err(|e| format!("Failed to stream sheet {name:?}: {e}"))?;
-            let mut min_col = dims.start.1;
-            while let Some(cell) = scan
-                .next_cell()
-                .map_err(|e| format!("Failed reading cell in sheet {name:?}: {e}"))?
-            {
-                if matches!(cell.get_value(), DataRef::Empty) {
-                    continue;
-                }
-                let (_, c) = cell.get_position();
-                if c < min_col {
-                    min_col = c;
-                    if min_col == 0 {
-                        break;
-                    }
-                }
-            }
-            dims.start.1 = min_col;
-        }
-    }
-
-    Ok(Some(dims))
+    res.map(Some)
 }
 
-fn stream_xlsx_rows<RS: Read + Seek>(
+fn stream_workbook_rows<W: StreamableWorkbook>(
     ruby: &Ruby,
-    xlsx: &mut Xlsx<RS>,
+    wb: &mut W,
     name: &str,
     dims: Dimensions,
     opts: StreamOptions,
     closed: &Cell<bool>,
 ) -> Result<(), Error> {
     let merge_tracker = if opts.expand_merged {
-        let regions = xlsx.merge_cells_by_sheet_name(name).map_err(|e| {
+        let regions = wb.merge_cells(name).map_err(|e| {
             oxcel_err(
                 ruby,
                 format!("Failed reading merged cells in {name:?}: {e}"),
@@ -1040,58 +1027,15 @@ fn stream_xlsx_rows<RS: Read + Seek>(
         None
     };
 
-    let mut reader = xlsx
-        .worksheet_cells_reader(name)
-        .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
-
-    stream_cells(
-        ruby,
-        name,
-        dims,
-        || reader.next_cell(),
-        opts,
-        merge_tracker,
-        closed,
-    )
-}
-
-fn stream_xlsb_rows<RS: Read + Seek>(
-    ruby: &Ruby,
-    xlsb: &mut Xlsb<RS>,
-    name: &str,
-    dims: Dimensions,
-    opts: StreamOptions,
-    closed: &Cell<bool>,
-) -> Result<(), Error> {
-    let merge_tracker = if opts.expand_merged {
-        let regions = xlsb.merge_cells_by_sheet_name(name).map_err(|e| {
-            oxcel_err(
-                ruby,
-                format!("Failed reading merged cells in {name:?}: {e}"),
-            )
-        })?;
-        if regions.is_empty() {
-            None
-        } else {
-            Some(MergeTracker::new(regions).map_err(|msg| oxcel_err(ruby, msg))?)
-        }
-    } else {
-        None
+    let Some(res) = wb
+        .with_cells_stream(name, |_dims, next_cell| {
+            stream_cells(ruby, name, dims, next_cell, opts, merge_tracker, closed)
+        })
+        .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?
+    else {
+        return Ok(());
     };
-
-    let mut reader = xlsb
-        .worksheet_cells_reader(name)
-        .map_err(|e| oxcel_err(ruby, format!("Failed to stream sheet {name:?}: {e}")))?;
-
-    stream_cells(
-        ruby,
-        name,
-        dims,
-        || reader.next_cell(),
-        opts,
-        merge_tracker,
-        closed,
-    )
+    res
 }
 
 pub(crate) enum OpenError {
@@ -1123,6 +1067,41 @@ fn open_typed_rs_pure<RS: Read + Seek>(data: RS, fmt: &str) -> Result<Sheets<RS>
     result.map_err(|e| OpenError::IoOrFormat(format!("Failed to open workbook: {e}")))
 }
 
+fn magic_format_candidates(magic: &[u8]) -> &'static [&'static str] {
+    if magic.starts_with(b"PK\x03\x04") {
+        &["xlsx", "xlsb", "ods"]
+    } else if magic.starts_with(&OLE2_MAGIC[..4]) {
+        &["xls"]
+    } else {
+        &[]
+    }
+}
+
+fn try_open_candidates<RS, F>(
+    candidates: &[&str],
+    mut open_rs: F,
+) -> (Option<Sheets<RS>>, Option<String>)
+where
+    RS: Read + Seek,
+    F: FnMut() -> Option<RS>,
+{
+    let mut first_err: Option<String> = None;
+    for &fmt in candidates {
+        if let Some(rs) = open_rs() {
+            match open_typed_rs_pure(rs, fmt) {
+                Ok(sheets) => return (Some(sheets), None),
+                Err(OpenError::IoOrFormat(msg)) => {
+                    if first_err.is_none() {
+                        first_err = Some(msg);
+                    }
+                }
+                Err(OpenError::UnsupportedFormat(_)) => {}
+            }
+        }
+    }
+    (None, first_err)
+}
+
 fn is_ole2_encrypted_file(path: &Path) -> bool {
     let Ok(mut file) = File::open(path) else {
         return false;
@@ -1131,7 +1110,7 @@ fn is_ole2_encrypted_file(path: &Path) -> bool {
     if file.read_exact(&mut magic).is_err() {
         return false;
     }
-    if magic != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
+    if magic != OLE2_MAGIC {
         return false;
     }
     if file.seek(SeekFrom::Start(0)).is_err() {
@@ -1181,33 +1160,18 @@ fn open_path_pure(
     match open_workbook_auto(path) {
         Ok(sheets) => Ok(WorkbookSource::File(sheets)),
         Err(first_err) => {
-            let mut last_fallback_err: Option<String> = None;
-            if let Ok(mut file) = File::open(path) {
-                let mut magic = [0u8; 8];
-                if file.read(&mut magic).is_ok() {
-                    let candidates: &[&str] = if magic.starts_with(b"PK\x03\x04") {
-                        &["xlsx", "xlsb", "ods"]
-                    } else if magic.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-                        &["xls"]
-                    } else {
-                        &[]
-                    };
-                    for &fmt in candidates {
-                        if let Ok(f2) = File::open(path) {
-                            match open_typed_rs_pure(BufReader::new(f2), fmt) {
-                                Ok(sheets) => return Ok(WorkbookSource::File(sheets)),
-                                Err(OpenError::IoOrFormat(msg)) => {
-                                    if last_fallback_err.is_none() {
-                                        last_fallback_err = Some(msg);
-                                    }
-                                }
-                                Err(OpenError::UnsupportedFormat(_)) => {}
-                            }
-                        }
-                    }
-                }
+            let mut magic = [0u8; 8];
+            let candidates = File::open(path)
+                .ok()
+                .and_then(|mut f| f.read(&mut magic).ok())
+                .map(|n| magic_format_candidates(&magic[..n]))
+                .unwrap_or(&[]);
+            let (opened, fallback_err) =
+                try_open_candidates(candidates, || File::open(path).ok().map(BufReader::new));
+            if let Some(sheets) = opened {
+                return Ok(WorkbookSource::File(sheets));
             }
-            if let Some(fb_err) = last_fallback_err {
+            if let Some(fb_err) = fallback_err {
                 return Err(OpenError::IoOrFormat(format!(
                     "Failed to open workbook {path:?}: {fb_err}"
                 )));
@@ -1238,29 +1202,9 @@ pub(crate) fn open_bytes_pure(
     let sheets = match format {
         Some(fmt) => open_typed_rs_pure(Cursor::new(shared), fmt)?,
         None => {
-            let candidates: &[&str] = if shared.as_slice().starts_with(b"PK\x03\x04") {
-                &["xlsx", "xlsb", "ods"]
-            } else if shared.as_slice().starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-                &["xls"]
-            } else {
-                &[]
-            };
-            let mut opened = None;
-            let mut first_err: Option<String> = None;
-            for &fmt in candidates {
-                match open_typed_rs_pure(Cursor::new(shared.clone()), fmt) {
-                    Ok(s) => {
-                        opened = Some(s);
-                        break;
-                    }
-                    Err(OpenError::IoOrFormat(msg)) => {
-                        if first_err.is_none() {
-                            first_err = Some(msg);
-                        }
-                    }
-                    Err(OpenError::UnsupportedFormat(_)) => {}
-                }
-            }
+            let candidates = magic_format_candidates(shared.as_slice());
+            let (opened, first_err) =
+                try_open_candidates(candidates, || Some(Cursor::new(shared.clone())));
             if let Some(s) = opened {
                 s
             } else {
@@ -1292,17 +1236,7 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Result
         return Ok(());
     };
 
-    let mut unique_merged: Vec<Dimensions> = merged.to_vec();
-    for d in &mut unique_merged {
-        if d.start.0 > d.end.0 {
-            std::mem::swap(&mut d.start.0, &mut d.end.0);
-        }
-        if d.start.1 > d.end.1 {
-            std::mem::swap(&mut d.start.1, &mut d.end.1);
-        }
-    }
-    unique_merged.sort_unstable_by_key(|d| (d.start.0, d.start.1, d.end.0, d.end.1));
-    unique_merged.dedup();
+    let unique_merged = normalize_and_dedup_regions(merged.to_vec());
 
     let mut target_end_r = end_r;
     let mut target_end_c = end_c;
@@ -1315,15 +1249,7 @@ fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Result
         if matches!(anchor_val, Data::Empty) {
             continue;
         }
-        let merge_rows = u64::from(d.end.0 - d.start.0).saturating_add(1);
-        let merge_cols = u64::from(d.end.1 - d.start.1).saturating_add(1);
-        let region_cells = merge_rows.saturating_mul(merge_cols);
-        total_expanded = total_expanded.saturating_add(region_cells);
-        if region_cells > MAX_EXPANDED_MERGE_CELLS || total_expanded > MAX_EXPANDED_MERGE_CELLS {
-            return Err(format!(
-                "merged regions exceed safety expansion limit ({MAX_EXPANDED_MERGE_CELLS} cells)"
-            ));
-        }
+        checked_add_merge_budget(&mut total_expanded, *d)?;
         let capped_r = d.end.0.min(EXCEL_MAX_ROW_COUNT - 1);
         let capped_c = d
             .end
@@ -1712,32 +1638,18 @@ impl NativeReader {
         let is_streamable = rb_self.with_source(
             ruby,
             "reader is currently streaming; open a separate Oxcel::Reader for nested reads",
-            |src| {
-                Ok(matches!(
-                    src,
-                    WorkbookSource::File(Sheets::Xlsx(_) | Sheets::Xlsb(_))
-                        | WorkbookSource::Memory(Sheets::Xlsx(_) | Sheets::Xlsb(_), _)
-                ))
-            },
+            |src| Ok(dispatch_sheets!(src, s => matches!(s, Sheets::Xlsx(_) | Sheets::Xlsb(_)))),
         )?;
 
         if is_streamable {
             let sheet_name = name.clone();
             let resolved_dims = rb_self
-                .with_source_without_gvl(ruby, move |src| match src {
-                    WorkbookSource::File(Sheets::Xlsx(xlsx)) => {
-                        resolve_stream_start_col_xlsx(xlsx, &sheet_name, preserve_leading_empty)
-                    }
-                    WorkbookSource::Memory(Sheets::Xlsx(xlsx), _) => {
-                        resolve_stream_start_col_xlsx(xlsx, &sheet_name, preserve_leading_empty)
-                    }
-                    WorkbookSource::File(Sheets::Xlsb(xlsb)) => {
-                        resolve_stream_start_col_xlsb(xlsb, &sheet_name, preserve_leading_empty)
-                    }
-                    WorkbookSource::Memory(Sheets::Xlsb(xlsb), _) => {
-                        resolve_stream_start_col_xlsb(xlsb, &sheet_name, preserve_leading_empty)
-                    }
-                    _ => Ok(None),
+                .with_source_without_gvl(ruby, move |src| {
+                    dispatch_sheets!(src, s => match s {
+                        Sheets::Xlsx(x) => resolve_stream_start_col(x, &sheet_name, preserve_leading_empty),
+                        Sheets::Xlsb(x) => resolve_stream_start_col(x, &sheet_name, preserve_leading_empty),
+                        _ => Ok(None),
+                    })
                 })?
                 .map_err(|msg| oxcel_err(ruby, msg))?;
 
@@ -1745,24 +1657,18 @@ impl NativeReader {
                 return Ok(ruby.qnil().as_value());
             };
 
-            return rb_self.with_source_mut(ruby, |src| match src {
-                WorkbookSource::File(Sheets::Xlsx(xlsx)) => {
-                    stream_xlsx_rows(ruby, xlsx, &name, dims, opts, &rb_self.closed)?;
-                    Ok(ruby.qnil().as_value())
-                }
-                WorkbookSource::Memory(Sheets::Xlsx(xlsx), _) => {
-                    stream_xlsx_rows(ruby, xlsx, &name, dims, opts, &rb_self.closed)?;
-                    Ok(ruby.qnil().as_value())
-                }
-                WorkbookSource::File(Sheets::Xlsb(xlsb)) => {
-                    stream_xlsb_rows(ruby, xlsb, &name, dims, opts, &rb_self.closed)?;
-                    Ok(ruby.qnil().as_value())
-                }
-                WorkbookSource::Memory(Sheets::Xlsb(xlsb), _) => {
-                    stream_xlsb_rows(ruby, xlsb, &name, dims, opts, &rb_self.closed)?;
-                    Ok(ruby.qnil().as_value())
-                }
-                _ => Ok(ruby.qnil().as_value()),
+            return rb_self.with_source_mut(ruby, |src| {
+                dispatch_sheets!(src, s => match s {
+                    Sheets::Xlsx(x) => {
+                        stream_workbook_rows(ruby, x, &name, dims, opts, &rb_self.closed)?;
+                        Ok(ruby.qnil().as_value())
+                    }
+                    Sheets::Xlsb(x) => {
+                        stream_workbook_rows(ruby, x, &name, dims, opts, &rb_self.closed)?;
+                        Ok(ruby.qnil().as_value())
+                    }
+                    _ => Ok(ruby.qnil().as_value()),
+                })
             });
         }
 

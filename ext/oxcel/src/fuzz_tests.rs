@@ -88,32 +88,6 @@ fn fuzz_iters(default_iters: usize) -> usize {
         .unwrap_or(default_iters)
 }
 
-fn encode_base64_for_test(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    let mut i = 0;
-    while i < input.len() {
-        let b0 = input[i];
-        let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
-        let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
-        let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        if i + 1 < input.len() {
-            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if i + 2 < input.len() {
-            out.push(TABLE[(triple & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        i += 3;
-    }
-    out
-}
-
 fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -145,7 +119,7 @@ fn property_base64_roundtrip_and_fuzz_never_panics() {
     let iters = fuzz_iters(600);
     for _ in 0..iters {
         let raw = rng.next_bytes(200);
-        let enc = encode_base64_for_test(&raw);
+        let enc = crate::crypto::encode_base64(&raw);
         assert_eq!(decode_base64(&enc), Ok(raw));
 
         let mut noisy = enc.into_bytes();
