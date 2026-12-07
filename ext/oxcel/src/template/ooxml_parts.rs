@@ -547,6 +547,17 @@ pub(super) fn rewrite_workbook_defined_names(
     })
 }
 
+fn range_row_span(range: &str) -> Option<u32> {
+    if let Some((lhs, rhs)) = range.split_once(':') {
+        let (_, r1) = split_cell_ref(lhs)?;
+        let (_, r2) = split_cell_ref(rhs)?;
+        let (lo, hi) = if r1 <= r2 { (r1, r2) } else { (r2, r1) };
+        Some(hi.saturating_sub(lo).saturating_add(1))
+    } else {
+        split_cell_ref(range).map(|_| 1)
+    }
+}
+
 pub(super) fn rewrite_table_xml(xml: &str, row_map: &RowTransformMap) -> Option<String> {
     if !row_map.has_shifts() {
         return Some(xml.to_string());
@@ -562,8 +573,20 @@ pub(super) fn rewrite_table_xml(xml: &str, row_map: &RowTransformMap) -> Option<
         return Some(xml.to_string());
     };
     let open_tag = &xml[start..=open_end];
+    let header_rows = extract_attr(open_tag, "headerRowCount")
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(1);
+    let totals_rows = extract_attr(open_tag, "totalsRowCount")
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let min_non_data_rows = header_rows.saturating_add(totals_rows);
     let updated_root = if let Some(raw_ref) = extract_attr(open_tag, "ref") {
         let shifted = shift_space_separated_ranges(raw_ref, row_map)?;
+        if let Some(span) = range_row_span(&shifted) {
+            if span <= min_non_data_rows {
+                return None;
+            }
+        }
         let mut out = String::with_capacity(xml.len() + 16);
         out.push_str(&xml[..start]);
         out.push_str(&replace_attr_value(open_tag, "ref", &shifted));
@@ -650,7 +673,29 @@ pub(super) fn rewrite_comments_xml(
         .map(|(p, _)| p)
         .unwrap_or("");
     let tag = qname(prefix, local_tag);
-    rewrite_tag_attr_ranges(xml, &tag, "ref", row_map)
+    let close_tag = format!("</{tag}>");
+    rewrite_tag_elements(xml, &tag, |open_tag, body_opt| {
+        let Some(raw_ref) = extract_attr(open_tag, "ref") else {
+            return Some(match body_opt {
+                Some(body) => format!("{open_tag}{body}{close_tag}"),
+                None => open_tag.to_string(),
+            });
+        };
+        let new_ref = if let Some((col, row)) = split_cell_ref(raw_ref.trim()) {
+            if row_map.deleted.contains(&row) {
+                return None;
+            }
+            let new_row = row_map.map_start(row)?;
+            format!("{col}{new_row}")
+        } else {
+            shift_space_separated_ranges(raw_ref, row_map)?
+        };
+        let new_open = replace_attr_value(open_tag, "ref", &new_ref);
+        Some(match body_opt {
+            Some(body) => format!("{new_open}{body}{close_tag}"),
+            None => new_open,
+        })
+    })
 }
 
 pub(super) fn rewrite_vml_drawing(xml: &str, row_map: &RowTransformMap) -> String {

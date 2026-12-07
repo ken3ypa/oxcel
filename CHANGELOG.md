@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+### Breaking changes
+
+- Rename `Oxcel::Resource` to `Oxcel::Exporter` (`lib/oxcel/exporter.rb`) and `Oxcel::CellError` to `Oxcel::ErrorValue`.
+- Nest validation and diff result types under their modules: `Oxcel::Schema::Result` / `Oxcel::Schema::Issue` (0-indexed `row`/`col`, 1-indexed `#row_number`, and `#cell_ref`) and `Oxcel::Diff::Result` / `Oxcel::Diff::CellDiff` (replacing `#sheet_names_match?` with `#sheets_match?` and `#sheet_types_match?`, and removing `Diff.col_index_to_letters`).
+- Rename `Sheet#insert_image` to `Sheet#add_image`, style number-format option to `num_format:` (removing `format:`), and `Schema.column` regex option to `pattern:`.
+- Split `strip_currency:` from `strip_commas:` in `Schema.column`.
+- Change `Oxcel::Template.render` output path argument to keyword `to:` (`Template.render(template, data = {}, to:, escape_formulas: nil)`).
+- Reject vertical-only alignment keywords (`:top`, `:bottom`, `:vcenter`, `:middle`) in `align:` (use `valign:` instead).
+
+### Changed
+
+- Split `ext/oxcel/src/template.rs` into 7 submodules under `ext/oxcel/src/template/` with single-pass worksheet planning, and consolidated Rust helpers across `writer.rs`, `rich.rs`, `reader.rs`, and `crypto.rs`.
+- Split Ruby internals into `lib/oxcel/schema/{result,coercer,header_matcher,template_builder,importer}.rb`, `lib/oxcel/input.rb`, and `lib/oxcel/callable.rb`, replacing `instance_variable_get` with explicit `Workbook#with_escape_formulas`, `Workbook#add_sheet(..., hidden:)`, and `Sheet#hidden`.
+- Add `Send` bounds and `rb_thread_check_ints` before releasing the GVL, and replace `Arc<[u8]>` copy with zero-copy `SharedBytes(Arc<Vec<u8>>)` in `NativeReader`.
+
+### Fixed
+
+- Fix `Compat::Caxlsx`, `Compat::Roo`, and `Diff` standalone `require_relative` paths, `Symbol#to_proc` handling in `Exporter` and `Schema`, and `ActionController::Parameters`-like `params:` handling.
+- Fix `Schema` 2-digit year ambiguity, TZ/AM-PM validation, non-finite `Float`/`Rational` decimal coercion, `max_errors: 0` handling, `default:` coercion, `header_row` upper bound, `in:` range validation, and unmatched optional-only headers.
+- Fix `Exporter` ActiveRecord `fast_pluck` / `find_each` safety with `includes`, `references`, and primary-keyless models.
+- Harden `reader.rs` ZIP preflight, dense `Range` cell-count limits, Gregorian/ISO/leap-second/negative-serial date handling, `Data::Int` consistency when `coerce_integers: false`, GVL-free streaming start-column resolution, and `crypto.rs` spin/salt/integrity limits.
+- Fix `writer.rs` hyperlink formula escaping (`file:///` -> `file://`), `SheetMeta` row tracking and failed-`save` recovery, `align`/`valign` hash-order independence, single-segment and control-character `RichText` handling, `ErrorValue` round-tripping, and unbound `Style` owner checks.
+- Fix `template` quadratic XML/placeholder scans, validated cell ref parsing, `1,048,576` row-limit errors, external workbook reference guards, 0-row `<tableParts>` (including header-row tables) and VML `<v:shape>` cleanup, single-cell comment `ref` mapping on repeating rows, and hyperlink `location` / array formula / sheet-qualified range shifting.
+
 ## [0.2.0] - 2026-12-06
 
 ### Breaking changes
@@ -48,6 +74,7 @@ All notable changes to this project will be documented in this file.
 - Migration toolkit (lazy-loaded via `autoload`): `Oxcel::Compat::Caxlsx`, `Oxcel::Compat::Roo`, O(1) streaming `Oxcel.diff`, and migration guides (`docs/MIGRATING_FROM_CAXLSX.md`, `docs/MIGRATING_FROM_ROO.md`).
 - First-party type definitions & Agent Skill: bundled Sorbet / Tapioca `rbi/oxcel.rbi`, Ruby `sig/oxcel.rbs` (guarded by reflection drift tests), and `skills/oxcel/SKILL.md`.
 
-[Unreleased]: https://github.com/ken3ypa/oxcel/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ken3ypa/oxcel/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ken3ypa/oxcel/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ken3ypa/oxcel/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ken3ypa/oxcel/releases/tag/v0.1.0

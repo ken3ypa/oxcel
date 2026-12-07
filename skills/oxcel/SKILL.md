@@ -176,7 +176,7 @@ See [docs/MIGRATING_FROM_CAXLSX.md](../../docs/MIGRATING_FROM_CAXLSX.md) and [do
 
 ## Common Pitfalls & Rules
 
-1. **`constant_memory: true` limitations**: Rows are flushed sequentially. Do **not** call plain `sheet.autofit` (use `sheet.autofit(cjk: true)` which tracks display widths during writes), write out-of-order rows, or call `merge_range` / `add_note` on already-flushed rows when `constant_memory: true`. Use `constant_memory: false` for richly formatted small/medium reports, and `constant_memory: true` for large tabular exports (10k–1M+ rows).
+1. **`constant_memory: true` limitations**: Rows are flushed sequentially. Do **not** write out-of-order rows or call `merge_range` / `add_note` on already-flushed rows when `constant_memory: true` (`sheet.autofit` and `sheet.autofit(cjk: true)` both track display widths during writes and work with `constant_memory: true`). Use `constant_memory: false` for richly formatted small/medium reports, and `constant_memory: true` for large tabular exports (10k–1M+ rows).
 2. **Formula injection**: Enable `escape_formulas: true` whenever exporting user-supplied text to Excel.
 3. **0-indexed native coordinates**: All native `Oxcel::Sheet` & `Oxcel::Reader` coordinates (`row`, `col`, `merge_range`, `autofilter`, `formulas`, `merged_regions`) are **0-indexed**. Only `Oxcel::Compat::Roo` uses 1-indexed rows/columns.
 4. **Always pass `coerce_integers: true` when reading IDs/counts**: Excel stores numbers as floats; `coerce_integers: true` converts exact whole numbers (`42.0`) to Ruby `Integer` (`42`).
