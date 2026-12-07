@@ -88,6 +88,34 @@ pub fn hash_get_str(ruby: &Ruby, hash: RHash, key: &str) -> Result<Option<Value>
     Ok(None)
 }
 
+fn extract_image_scale(ruby: &Ruby, opts: RHash, key: &str) -> Result<Option<f64>, Error> {
+    let Some(val) = hash_get_str(ruby, opts, key)? else {
+        return Ok(None);
+    };
+    let scale: f64 = magnus::TryConvert::try_convert(val)?;
+    if !scale.is_finite() || scale <= 0.0 || scale > 1000.0 {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("{key} must be a finite number in (0, 1000], got {scale}"),
+        ));
+    }
+    Ok(Some(scale))
+}
+
+fn extract_chart_dim(ruby: &Ruby, opts: RHash, key: &str) -> Result<Option<u32>, Error> {
+    let Some(val) = hash_get_str(ruby, opts, key)? else {
+        return Ok(None);
+    };
+    let raw: i64 = magnus::TryConvert::try_convert(val)?;
+    if raw <= 0 || raw > i64::from(u32::MAX) {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("chart :{key} must be > 0"),
+        ));
+    }
+    Ok(Some(u32::try_from(raw).unwrap_or(1)))
+}
+
 pub fn insert_image(
     ruby: &Ruby,
     ws: &mut Worksheet,
@@ -110,24 +138,10 @@ pub fn insert_image(
         Image::new(&path).map_err(|e| oxcel_err(ruby, e.to_string()))?
     };
 
-    if let Some(val) = hash_get_str(ruby, opts, "scale_width")? {
-        let scale: f64 = magnus::TryConvert::try_convert(val)?;
-        if !scale.is_finite() || scale <= 0.0 || scale > 1000.0 {
-            return Err(Error::new(
-                ruby.exception_arg_error(),
-                format!("scale_width must be a finite number in (0, 1000], got {scale}"),
-            ));
-        }
+    if let Some(scale) = extract_image_scale(ruby, opts, "scale_width")? {
         image = image.set_scale_width(scale);
     }
-    if let Some(val) = hash_get_str(ruby, opts, "scale_height")? {
-        let scale: f64 = magnus::TryConvert::try_convert(val)?;
-        if !scale.is_finite() || scale <= 0.0 || scale > 1000.0 {
-            return Err(Error::new(
-                ruby.exception_arg_error(),
-                format!("scale_height must be a finite number in (0, 1000], got {scale}"),
-            ));
-        }
+    if let Some(scale) = extract_image_scale(ruby, opts, "scale_height")? {
         image = image.set_scale_height(scale);
     }
     if let Some(val) = hash_get_str(ruby, opts, "alt_text")? {
@@ -284,26 +298,10 @@ pub fn insert_chart(
         let title: String = magnus::TryConvert::try_convert(val)?;
         chart.title().set_name(&title);
     }
-    if let Some(val) = hash_get_str(ruby, opts, "width")? {
-        let raw_w: i64 = magnus::TryConvert::try_convert(val)?;
-        if raw_w <= 0 || raw_w > i64::from(u32::MAX) {
-            return Err(Error::new(
-                ruby.exception_arg_error(),
-                "chart :width must be > 0",
-            ));
-        }
-        let width = u32::try_from(raw_w).unwrap_or(1);
+    if let Some(width) = extract_chart_dim(ruby, opts, "width")? {
         chart.set_width(width);
     }
-    if let Some(val) = hash_get_str(ruby, opts, "height")? {
-        let raw_h: i64 = magnus::TryConvert::try_convert(val)?;
-        if raw_h <= 0 || raw_h > i64::from(u32::MAX) {
-            return Err(Error::new(
-                ruby.exception_arg_error(),
-                "chart :height must be > 0",
-            ));
-        }
-        let height = u32::try_from(raw_h).unwrap_or(1);
+    if let Some(height) = extract_chart_dim(ruby, opts, "height")? {
         chart.set_height(height);
     }
 
@@ -376,7 +374,7 @@ fn extract_finite_f64(ruby: &Ruby, val: Value, label: &str) -> Result<f64, Error
 pub fn add_conditional_format(
     ruby: &Ruby,
     ws: &mut Worksheet,
-    formats: &[Format],
+    formats: &[(Format, bool)],
     range: (u32, u16, u32, u16),
     opts: RHash,
 ) -> Result<(), Error> {
@@ -400,7 +398,7 @@ pub fn add_conditional_format(
             return Ok(None);
         };
         let id: usize = magnus::TryConvert::try_convert(val)?;
-        let fmt = formats.get(id).cloned().ok_or_else(|| {
+        let fmt = formats.get(id).map(|(f, _)| f.clone()).ok_or_else(|| {
             Error::new(
                 ruby.exception_arg_error(),
                 format!("invalid format_id: {id}"),
@@ -472,84 +470,30 @@ pub fn add_conditional_format(
                 };
                 ConditionalFormatCell::new().set_rule(rule)
             } else {
+                let require_num = || -> Result<f64, Error> {
+                    extract_finite_f64(
+                        ruby,
+                        val_opt.ok_or_else(|| {
+                            Error::new(
+                                ruby.exception_arg_error(),
+                                "conditional format requires :value",
+                            )
+                        })?,
+                        "value",
+                    )
+                };
                 let rule = match criteria.as_str() {
-                    "equal_to" | "equal" => {
-                        let v = extract_finite_f64(
-                            ruby,
-                            val_opt.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "conditional format requires :value",
-                                )
-                            })?,
-                            "value",
-                        )?;
-                        ConditionalFormatCellRule::EqualTo(v)
-                    }
+                    "equal_to" | "equal" => ConditionalFormatCellRule::EqualTo(require_num()?),
                     "not_equal_to" | "not_equal" => {
-                        let v = extract_finite_f64(
-                            ruby,
-                            val_opt.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "conditional format requires :value",
-                                )
-                            })?,
-                            "value",
-                        )?;
-                        ConditionalFormatCellRule::NotEqualTo(v)
+                        ConditionalFormatCellRule::NotEqualTo(require_num()?)
                     }
-                    "greater_than" => {
-                        let v = extract_finite_f64(
-                            ruby,
-                            val_opt.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "conditional format requires :value",
-                                )
-                            })?,
-                            "value",
-                        )?;
-                        ConditionalFormatCellRule::GreaterThan(v)
-                    }
+                    "greater_than" => ConditionalFormatCellRule::GreaterThan(require_num()?),
                     "greater_than_or_equal_to" => {
-                        let v = extract_finite_f64(
-                            ruby,
-                            val_opt.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "conditional format requires :value",
-                                )
-                            })?,
-                            "value",
-                        )?;
-                        ConditionalFormatCellRule::GreaterThanOrEqualTo(v)
+                        ConditionalFormatCellRule::GreaterThanOrEqualTo(require_num()?)
                     }
-                    "less_than" => {
-                        let v = extract_finite_f64(
-                            ruby,
-                            val_opt.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "conditional format requires :value",
-                                )
-                            })?,
-                            "value",
-                        )?;
-                        ConditionalFormatCellRule::LessThan(v)
-                    }
+                    "less_than" => ConditionalFormatCellRule::LessThan(require_num()?),
                     "less_than_or_equal_to" => {
-                        let v = extract_finite_f64(
-                            ruby,
-                            val_opt.ok_or_else(|| {
-                                Error::new(
-                                    ruby.exception_arg_error(),
-                                    "conditional format requires :value",
-                                )
-                            })?,
-                            "value",
-                        )?;
-                        ConditionalFormatCellRule::LessThanOrEqualTo(v)
+                        ConditionalFormatCellRule::LessThanOrEqualTo(require_num()?)
                     }
                     other => {
                         return Err(Error::new(
