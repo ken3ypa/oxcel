@@ -68,25 +68,14 @@ module Oxcel
     end
 
     def run_inspect(args)
-      format = nil
-      password_env = nil
-      show_help = false
-      parser = OptionParser.new do |opts|
-        opts.banner = "Usage: oxcel inspect [options] <file>"
-        opts.on("-f", "--format FORMAT", "Explicit format (xlsx, xlsm, xlsb, xls, ods)") { |val| format = val }
-        opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
-        opts.on("-h", "--help", "Show help for inspect") { show_help = true }
+      options = { format: nil, password_env: nil }
+      return 0 if parse_subcommand("inspect", "Usage: oxcel inspect [options] <file>", args) do |opts|
+        add_reader_options(opts, options, format_desc: "Explicit format (xlsx, xlsm, xlsb, xls, ods)")
       end
-      parser.parse!(args)
-      if show_help
-        @stdout.puts(parser.to_s)
-        return 0
-      end
-      path = args.shift
-      raise ArgumentError, "file path is required" if path.nil?
-      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
 
-      Oxcel.open(path, format: format, password: resolve_password_env(password_env)) do |reader|
+      path = extract_single_path!(args)
+
+      Oxcel.open(path, format: options[:format], password: resolve_password_env(options[:password_env])) do |reader|
         metadata = reader.sheets_metadata
         @stdout.puts("File: #{path}")
         @stdout.puts("Sheets (#{metadata.size}):")
@@ -109,43 +98,27 @@ module Oxcel
     end
 
     def run_head(args)
-      limit = 20
-      sheet = nil
-      format = nil
-      password_env = nil
-      expand_merged = false
-      show_help = false
-
-      parser = OptionParser.new do |opts|
-        opts.banner = "Usage: oxcel head [options] <file>"
-        opts.on("-n", "--rows COUNT", Integer, "Number of rows to preview (default: 20)") { |val| limit = val }
-        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = val }
-        opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
-        opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
-        opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
-        opts.on("-h", "--help", "Show help for head") { show_help = true }
+      options = { limit: 20, sheet: nil, format: nil, password_env: nil, expand_merged: false }
+      return 0 if parse_subcommand("head", "Usage: oxcel head [options] <file>", args) do |opts|
+        opts.on("-n", "--rows COUNT", Integer, "Number of rows to preview (default: 20)") { |val| options[:limit] = val }
+        add_sheet_options(opts, options)
+        add_reader_options(opts, options)
       end
-      parser.parse!(args)
-      if show_help
-        @stdout.puts(parser.to_s)
-        return 0
-      end
-      raise ArgumentError, "rows count must be >= 0" if limit < 0
 
-      path = args.shift
-      raise ArgumentError, "file path is required" if path.nil?
-      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
+      raise ArgumentError, "rows count must be >= 0" if options[:limit] < 0
 
-      rows = Oxcel.open(path, format: format, password: resolve_password_env(password_env)) do |reader|
-        resolved_sheet = resolve_cli_sheet(reader, sheet)
+      path = extract_single_path!(args)
+
+      rows = Oxcel.open(path, format: options[:format], password: resolve_password_env(options[:password_env])) do |reader|
+        resolved_sheet = resolve_cli_sheet(reader, options[:sheet])
         validate_cli_sheet!(reader, resolved_sheet)
-        return 0 if limit == 0
+        return 0 if options[:limit] == 0
 
         reader.each_row(
           resolved_sheet,
           coerce_integers: true,
-          expand_merged: expand_merged
-        ).first(limit)
+          expand_merged: options[:expand_merged]
+        ).first(options[:limit])
       end
 
       if rows.empty?
@@ -153,6 +126,102 @@ module Oxcel
         return 0
       end
 
+      render_table(rows)
+      0
+    end
+
+    def run_diff(args)
+      options = { tolerance: 0.0, max_diffs: 100, check_formulas: false, check_merged: false }
+      return 0 if parse_subcommand("diff", "Usage: oxcel diff [options] <left> <right>", args) do |opts|
+        opts.on("--tolerance FLOAT", Float, "Numeric tolerance (default: 0.0)") { |val| options[:tolerance] = val }
+        opts.on("--max-diffs COUNT", Integer, "Maximum differences to report (default: 100)") { |val| options[:max_diffs] = val }
+        opts.on("--formulas", "Also compare formula expressions") { options[:check_formulas] = true }
+        opts.on("--merged", "Also compare merged cell regions") { options[:check_merged] = true }
+      end
+
+      if !options[:tolerance].finite? || options[:tolerance] < 0.0
+        raise ArgumentError, "tolerance must be a finite number >= 0"
+      end
+      raise ArgumentError, "max-diffs must be >= 0" if options[:max_diffs] < 0
+
+      left, right = extract_two_paths!(args)
+
+      result = Oxcel.diff(
+        left,
+        right,
+        tolerance: options[:tolerance],
+        max_diffs: options[:max_diffs],
+        check_formulas: options[:check_formulas],
+        check_merged: options[:check_merged]
+      )
+      @stdout.puts(result.to_s)
+      result.identical? ? 0 : 1
+    end
+
+    def run_to_csv(args)
+      options = { sheet: nil, format: nil, password_env: nil, expand_merged: false }
+      return 0 if parse_subcommand("to-csv", "Usage: oxcel to-csv [options] <file>", args) do |opts|
+        add_sheet_options(opts, options)
+        add_reader_options(opts, options)
+      end
+
+      path = extract_single_path!(args)
+
+      Oxcel.open(path, format: options[:format], password: resolve_password_env(options[:password_env])) do |reader|
+        resolved_sheet = resolve_cli_sheet(reader, options[:sheet])
+        reader.each_row(
+          resolved_sheet,
+          coerce_integers: true,
+          expand_merged: options[:expand_merged]
+        ) do |row|
+          @stdout.write(CSV.generate_line(row.map { |cell| cell.is_a?(ErrorValue) ? cell.code : cell }))
+        end
+      end
+      0
+    end
+
+    def parse_subcommand(name, banner, args)
+      show_help = false
+      parser = OptionParser.new do |opts|
+        opts.banner = banner
+        yield opts
+        opts.on("-h", "--help", "Show help for #{name}") { show_help = true }
+      end
+      parser.parse!(args)
+      return false unless show_help
+
+      @stdout.puts(parser.to_s)
+      true
+    end
+
+    def add_reader_options(opts, state, format_desc: "Explicit format")
+      opts.on("-f", "--format FORMAT", format_desc) { |val| state[:format] = val }
+      opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| state[:password_env] = val }
+    end
+
+    def add_sheet_options(opts, state)
+      opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| state[:sheet] = val }
+      opts.on("--expand-merged", "Expand merged cell values across merged ranges") { state[:expand_merged] = true }
+    end
+
+    def extract_single_path!(args)
+      path = args.shift
+      raise ArgumentError, "file path is required" if path.nil?
+      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
+
+      path
+    end
+
+    def extract_two_paths!(args)
+      left = args.shift
+      right = args.shift
+      raise ArgumentError, "two file paths are required" if left.nil? || right.nil?
+      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
+
+      [left, right]
+    end
+
+    def render_table(rows)
       formatted = rows.map do |row|
         row.map { |cell| cell.nil? ? "" : sanitize_preview_cell(cell.to_s) }
       end
@@ -160,8 +229,8 @@ module Oxcel
       widths = Array.new(col_count, 1)
       formatted.each do |row|
         row.each_with_index do |text, col_idx|
-          w = display_width(text)
-          widths[col_idx] = w if w > widths[col_idx]
+          width = display_width(text)
+          widths[col_idx] = width if width > widths[col_idx]
         end
       end
 
@@ -174,85 +243,6 @@ module Oxcel
           @stdout.puts(widths.map { |width| "-" * [width, 1].max }.join("-+-"))
         end
       end
-      0
-    end
-
-    def run_diff(args)
-      tolerance = 0.0
-      max_diffs = 100
-      check_formulas = false
-      check_merged = false
-      show_help = false
-
-      parser = OptionParser.new do |opts|
-        opts.banner = "Usage: oxcel diff [options] <left> <right>"
-        opts.on("--tolerance FLOAT", Float, "Numeric tolerance (default: 0.0)") { |val| tolerance = val }
-        opts.on("--max-diffs COUNT", Integer, "Maximum differences to report (default: 100)") { |val| max_diffs = val }
-        opts.on("--formulas", "Also compare formula expressions") { check_formulas = true }
-        opts.on("--merged", "Also compare merged cell regions") { check_merged = true }
-        opts.on("-h", "--help", "Show help for diff") { show_help = true }
-      end
-      parser.parse!(args)
-      if show_help
-        @stdout.puts(parser.to_s)
-        return 0
-      end
-      if !tolerance.finite? || tolerance < 0.0
-        raise ArgumentError, "tolerance must be a finite number >= 0"
-      end
-      raise ArgumentError, "max-diffs must be >= 0" if max_diffs < 0
-      left = args.shift
-      right = args.shift
-      raise ArgumentError, "two file paths are required" if left.nil? || right.nil?
-      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
-
-      result = Oxcel.diff(
-        left,
-        right,
-        tolerance: tolerance,
-        max_diffs: max_diffs,
-        check_formulas: check_formulas,
-        check_merged: check_merged
-      )
-      @stdout.puts(result.to_s)
-      result.identical? ? 0 : 1
-    end
-
-    def run_to_csv(args)
-      sheet = nil
-      format = nil
-      password_env = nil
-      expand_merged = false
-      show_help = false
-
-      parser = OptionParser.new do |opts|
-        opts.banner = "Usage: oxcel to-csv [options] <file>"
-        opts.on("-s", "--sheet SHEET", "Sheet name or 0-based index") { |val| sheet = val }
-        opts.on("-f", "--format FORMAT", "Explicit format") { |val| format = val }
-        opts.on("--password-env VAR", "Read decryption password from environment variable") { |val| password_env = val }
-        opts.on("--expand-merged", "Expand merged cell values across merged ranges") { expand_merged = true }
-        opts.on("-h", "--help", "Show help for to-csv") { show_help = true }
-      end
-      parser.parse!(args)
-      if show_help
-        @stdout.puts(parser.to_s)
-        return 0
-      end
-      path = args.shift
-      raise ArgumentError, "file path is required" if path.nil?
-      raise ArgumentError, "unexpected arguments: #{args.join(' ')}" unless args.empty?
-
-      Oxcel.open(path, format: format, password: resolve_password_env(password_env)) do |reader|
-        resolved_sheet = resolve_cli_sheet(reader, sheet)
-        reader.each_row(
-          resolved_sheet,
-          coerce_integers: true,
-          expand_merged: expand_merged
-        ) do |row|
-          @stdout.write(CSV.generate_line(row.map { |cell| cell.is_a?(CellError) ? cell.code : cell }))
-        end
-      end
-      0
     end
 
     def resolve_cli_sheet(reader, raw)

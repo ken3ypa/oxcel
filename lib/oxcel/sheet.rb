@@ -5,14 +5,17 @@ module Oxcel
   class Sheet
     BATCH_SIZE = 1024
 
-    attr_reader :name, :row_count
+    attr_reader :name
 
     def initialize(native, index, name, workbook)
       @native = native
       @index = index
       @name = name
       @workbook = workbook
-      @row_count = 0
+    end
+
+    def row_count
+      @native.sheet_row_count(@index)
     end
 
     def initialize_copy(_other)
@@ -26,8 +29,7 @@ module Oxcel
     def add_row(values, style: nil, styles: nil)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
-      @native.write_row(@index, @row_count, values, format_id, col_format_ids)
-      @row_count += 1
+      @native.write_row(@index, row_count, values, format_id, col_format_ids)
       self
     end
     alias << add_row
@@ -38,8 +40,7 @@ module Oxcel
 
       if enum.is_a?(Array) && enum.size <= BATCH_SIZE
         validate_row_batch(enum)
-        written = @native.write_rows(@index, @row_count, enum, format_id, col_format_ids)
-        @row_count += written
+        @native.write_rows(@index, row_count, enum, format_id, col_format_ids)
         return self
       end
 
@@ -56,7 +57,6 @@ module Oxcel
       validate_non_negative_int(row, "row")
       validate_non_negative_int(col, "col")
       @native.write_cell(@index, row, col, value, resolve_style_id(style))
-      @row_count = row + 1 if row >= @row_count
       self
     end
 
@@ -66,7 +66,6 @@ module Oxcel
       validate_non_negative_int(last_row, "last_row")
       validate_non_negative_int(last_col, "last_col")
       @native.merge_range(@index, first_row, first_col, last_row, last_col, text.to_s, resolve_style_id(style))
-      @row_count = last_row + 1 if last_row >= @row_count
       self
     end
 
@@ -109,52 +108,8 @@ module Oxcel
       self
     end
 
-    def insert_image(row, col, path_or_bytes, bytes: nil, scale_width: nil, scale_height: nil, alt_text: nil, fit_to_cell: false)
-      if path_or_bytes.respond_to?(:closed?) && path_or_bytes.closed?
-        raise IOError, "closed stream"
-      end
-
-      is_pathname = path_or_bytes.respond_to?(:to_path) && !path_or_bytes.is_a?(String) && !path_or_bytes.respond_to?(:pos)
-      is_bytes = if !bytes.nil?
-                   !!bytes
-                 elsif is_pathname
-                   false
-                 elsif path_or_bytes.respond_to?(:read)
-                   true
-                 else
-                   image_bytes_string?(path_or_bytes)
-                 end
-      source = if is_bytes
-                 if path_or_bytes.respond_to?(:read)
-                   if path_or_bytes.respond_to?(:flush)
-                     path_or_bytes.flush
-                   end
-                   if path_or_bytes.respond_to?(:rewind) && path_or_bytes.respond_to?(:pos) && path_or_bytes.pos > 0
-                     begin
-                       path_or_bytes.rewind
-                     rescue Errno::ESPIPE, IOError
-                       nil
-                     end
-                   end
-                   data = path_or_bytes.read
-                   raise FileError, "failed to read image bytes from IO" unless data.is_a?(String)
-
-                   data.b
-                 elsif is_pathname
-                   begin
-                     File.binread(path_or_bytes.to_path.to_s)
-                   rescue SystemCallError => error
-                     raise FileError, "Failed to read image #{path_or_bytes}: #{error.message}"
-                   end
-                 else
-                   path_or_bytes.to_s.b
-                 end
-               elsif path_or_bytes.respond_to?(:to_path)
-                 path_or_bytes.flush if path_or_bytes.respond_to?(:flush)
-                 path_or_bytes.to_path.to_s
-               else
-                 path_or_bytes.to_s
-               end
+    def add_image(row, col, path_or_bytes, bytes: nil, scale_width: nil, scale_height: nil, alt_text: nil, fit_to_cell: false)
+      source, is_bytes = resolve_image_source(path_or_bytes, bytes: bytes)
 
       options = {}
       options["scale_width"] = coerce_strict_float(scale_width, "scale_width") unless scale_width.nil?
@@ -234,6 +189,11 @@ module Oxcel
       self
     end
 
+    def hidden(flag = true)
+      @native.set_sheet_hidden(@index, !!flag)
+      self
+    end
+
     def protect(password: nil)
       if !password.nil? && !password.is_a?(String)
         raise TypeError, "password must be a String or nil"
@@ -282,7 +242,7 @@ module Oxcel
     end
 
     def inspect
-      "#<#{self.class.name} name=#{@name.inspect} rows=#{@row_count}>"
+      "#<#{self.class.name} name=#{@name.inspect} rows=#{row_count}>"
     end
 
     private
@@ -295,14 +255,12 @@ module Oxcel
 
         batch << row
         if batch.size >= BATCH_SIZE
-          written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
-          @row_count += written
+          @native.write_rows(@index, row_count, batch, format_id, col_format_ids)
           batch.clear
         end
       end
       unless batch.empty?
-        written = @native.write_rows(@index, @row_count, batch, format_id, col_format_ids)
-        @row_count += written
+        @native.write_rows(@index, row_count, batch, format_id, col_format_ids)
       end
       self
     end
@@ -339,6 +297,46 @@ module Oxcel
       end
     rescue ArgumentError
       raise ArgumentError, "#{label} must be a number, got #{val.inspect}"
+    end
+
+    def resolve_image_source(path_or_bytes, bytes:)
+      Input.ensure_open_stream!(path_or_bytes)
+
+      is_pathname = path_or_bytes.respond_to?(:to_path) && !path_or_bytes.is_a?(String) && !path_or_bytes.respond_to?(:pos)
+      is_bytes = if !bytes.nil?
+                   !!bytes
+                 elsif is_pathname
+                   false
+                 elsif path_or_bytes.respond_to?(:read)
+                   true
+                 else
+                   image_bytes_string?(path_or_bytes)
+                 end
+
+      source = if is_bytes
+                 read_image_bytes(path_or_bytes, is_pathname: is_pathname)
+               elsif path_or_bytes.respond_to?(:to_path)
+                 path_or_bytes.flush if path_or_bytes.respond_to?(:flush)
+                 path_or_bytes.to_path.to_s
+               else
+                 path_or_bytes.to_s
+               end
+
+      [source, is_bytes]
+    end
+
+    def read_image_bytes(source, is_pathname:)
+      if source.respond_to?(:read)
+        Input.read_io_bytes(source, error_message: "failed to read image bytes from IO", rewind: true)
+      elsif is_pathname
+        begin
+          File.binread(source.to_path.to_s)
+        rescue SystemCallError => error
+          raise FileError, "Failed to read image #{source}: #{error.message}"
+        end
+      else
+        source.to_s.b
+      end
     end
 
     def image_bytes_string?(val)

@@ -69,16 +69,16 @@ class HardeningTest < Minitest::Test
       na = read_rows[1][2]
       plain = read_rows[1][3]
 
-      assert_instance_of Oxcel::CellError, div0
+      assert_instance_of Oxcel::ErrorValue, div0
       assert_equal "#DIV/0!", div0.code
       assert_equal "#DIV/0!", div0.to_s
-      assert_equal Oxcel::CellError.new("#DIV/0!"), div0
-      assert_equal Oxcel::CellError.new("#DIV/0!").hash, div0.hash
+      assert_equal Oxcel::ErrorValue.new("#DIV/0!"), div0
+      assert_equal Oxcel::ErrorValue.new("#DIV/0!").hash, div0.hash
       assert_includes div0.inspect, "#DIV/0!"
 
-      assert_equal Oxcel::CellError.new("#N/A"), na
-      assert_equal Oxcel::CellError.new("#REF!"), read_rows[2][1]
-      assert_equal Oxcel::CellError.new("#NAME?"), read_rows[2][2]
+      assert_equal Oxcel::ErrorValue.new("#N/A"), na
+      assert_equal Oxcel::ErrorValue.new("#REF!"), read_rows[2][1]
+      assert_equal Oxcel::ErrorValue.new("#NAME?"), read_rows[2][2]
 
       # Plain text "#DIV/0!" is kept distinct from real Excel error cells
       assert_instance_of String, plain
@@ -185,9 +185,9 @@ class HardeningTest < Minitest::Test
       assert_equal({ [2, 2] => "SUM(A3:B3)" }, reader.formulas("Safe"))
     end
 
-    # Works via Oxcel::Resource DSL as well
+    # Works via Oxcel::Exporter DSL as well
     exporter_class = Class.new do
-      include Oxcel::Resource
+      include Oxcel::Exporter
       sheet_name "Users"
       escape_formulas true
       column :name

@@ -1,6 +1,19 @@
 use std::ffi::c_void;
 use std::panic::{self, AssertUnwindSafe};
 
+use magnus::{rb_sys::AsRawValue, Error, Ruby};
+
+/// Checks for pending Ruby thread interrupts while holding the GVL.
+pub fn check_ints(ruby: &Ruby) -> Result<(), Error> {
+    magnus::rb_sys::protect(|| {
+        // SAFETY: Called on a Ruby thread while holding the GVL; `protect` catches any
+        // Ruby exception raised by pending interrupts without unwinding across Rust frames.
+        unsafe { rb_sys::rb_thread_check_ints() };
+        ruby.qnil().as_raw()
+    })?;
+    Ok(())
+}
+
 /// Runs a pure-Rust closure without holding Ruby's GVL (Global VM Lock).
 ///
 /// Uses `rb_thread_call_without_gvl2` so Ruby never `longjmp`s across Rust stack frames
@@ -10,7 +23,8 @@ use std::panic::{self, AssertUnwindSafe};
 /// Callers must guarantee that `f` does not touch any Ruby `Value` or invoke Ruby C APIs.
 pub fn without_gvl<F, R>(f: F) -> R
 where
-    F: FnOnce() -> R,
+    F: FnOnce() -> R + Send,
+    R: Send,
 {
     struct Payload<F, R> {
         func: Option<F>,
@@ -19,7 +33,8 @@ where
 
     unsafe extern "C" fn trampoline<F, R>(data: *mut c_void) -> *mut c_void
     where
-        F: FnOnce() -> R,
+        F: FnOnce() -> R + Send,
+        R: Send,
     {
         // SAFETY: `data` was created from `&mut payload` in `without_gvl` and remains
         // exclusively borrowed on the caller's stack until `rb_thread_call_without_gvl2` returns.
@@ -62,4 +77,14 @@ where
             func()
         }
     }
+}
+
+/// Checks for pending Ruby interrupts, then runs `f` without holding Ruby's GVL.
+pub fn without_gvl_checked<F, R>(ruby: &Ruby, f: F) -> Result<R, Error>
+where
+    F: FnOnce() -> R + Send,
+    R: Send,
+{
+    check_ints(ruby)?;
+    Ok(without_gvl(f))
 }

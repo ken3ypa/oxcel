@@ -50,6 +50,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     writer_cls.define_method("write_row", method!(NativeWriter::write_row, 5))?;
     writer_cls.define_method("write_rows", method!(NativeWriter::write_rows, 5))?;
     writer_cls.define_method("write_cell", method!(NativeWriter::write_cell, 5))?;
+    writer_cls.define_method("sheet_row_count", method!(NativeWriter::sheet_row_count, 1))?;
     writer_cls.define_method("merge_range", method!(NativeWriter::merge_range, 7))?;
     writer_cls.define_method("autofilter", method!(NativeWriter::autofilter, 5))?;
     writer_cls.define_method(

@@ -5,7 +5,7 @@
 You can migrate in **two phases**:
 
 1. **Phase 1 (Compatibility adapter + diff verification)**: Switch to `Oxcel::Compat::Caxlsx::Package` and verify value parity against your existing `caxlsx` output with `Oxcel.diff`.
-2. **Phase 2 (Native Oxcel)**: Move to `Oxcel.write` or `Oxcel::Resource` for declarative exporters, batched FFI streaming (`add_rows` / `stream`), formula-injection escaping, and full formatting options.
+2. **Phase 2 (Native Oxcel)**: Move to `Oxcel.write` or `Oxcel::Exporter` for declarative exporters, batched FFI streaming (`add_rows` / `stream`), formula-injection escaping, and full formatting options.
 
 ---
 
@@ -97,15 +97,15 @@ raise result.to_s if result.different?
 | `sheet.sheet_view.pane { |pane| pane.state = :frozen; pane.y_split = 1 }` | `sheet.freeze_panes(1, 0)` | Row/column count to freeze |
 | `sheet.add_comment(ref: "A2", text: "Note", author: "QA")` | `sheet.add_note(1, 0, "Note", author: "QA", width: 200, height: 100)` | **0-indexed**; supports author and box dimensions |
 | `sheet.add_data_validation("B2:B20", type: :list, formula1: '"Open,Closed"')` | `sheet.add_dropdown(1, 1, 19, 1, %w[Open Closed])` | **0-indexed**; also accepts `Oxcel.formula("=Lists!$A$1:$A$10")` |
-| Repeated `sheet.add_row` in a loop | `sheet.stream(relation.find_each) { |record| [...] }` or `Oxcel::Resource` | Batches 1,024 rows per Rust FFI call |
+| Repeated `sheet.add_row` in a loop | `sheet.stream(relation.find_each) { |record| [...] }` or `Oxcel::Exporter` | Batches 1,024 rows per Rust FFI call |
 
-### Declarative Export with `Oxcel::Resource`
+### Declarative Export with `Oxcel::Exporter`
 
-For ActiveRecord or service-object exports, `Oxcel::Resource` removes boilerplate while keeping flat memory usage:
+For ActiveRecord or service-object exports, `Oxcel::Exporter` removes boilerplate while keeping flat memory usage:
 
 ```ruby
 class StoreCodeExporter
-  include Oxcel::Resource
+  include Oxcel::Exporter
 
   sheet_name "Store Codes"
   constant_memory true
@@ -132,8 +132,8 @@ bytes = StoreCodeExporter.new(Store.find_each).to_bytes
    - Features that require random access across the sheet (`autofit`, `merge_range` on already-flushed rows, `add_note` on flushed rows) require `constant_memory: false` (pass `Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)` or `workbook.add_sheet("Report", constant_memory: false)`).
 3. **Formula injection protection (`escape_formulas: true`)**:
    - If spreadsheets include untrusted user input, strings beginning with `=`, `+`, `-`, `@`, `\t`, or `\r` can be evaluated as formulas by Excel.
-   - Enable `escape_formulas: true` (globally via `Oxcel.configure`, per workbook, or in `Oxcel::Resource`) to prefix those strings with `'` automatically while still allowing explicit `Oxcel.formula(...)` cells.
+   - Enable `escape_formulas: true` (globally via `Oxcel.configure`, per workbook, or in `Oxcel::Exporter`) to prefix those strings with `'` automatically while still allowing explicit `Oxcel.formula(...)` cells.
 4. **Hex colors**: Native `workbook.add_style` expects `"#RRGGBB"` or `"#RGB"`. `Oxcel::Compat::Caxlsx` normalizes `caxlsx`'s `"FFFFFF"` and 8-digit ARGB `"FF1F4E78"` to `"#FFFFFF"` / `"#1F4E78"` automatically.
 5. **String preservation (`types: :string`)**: In `caxlsx`, `types: %i[string string]` prevents numeric-looking codes like `"00123"` from losing leading zeros. In `oxcel`, Ruby `String` values are always written as Excel strings—pass `.to_s` rather than an `Integer`.
 6. **Timezones**: Excel does not store timezone offsets. `oxcel` writes the wall-clock components (`year..sec` plus milliseconds) of the given `Time` object. Convert timestamps to the desired display timezone (e.g. `timestamp.in_time_zone("Asia/Tokyo")`) before writing.
-7. **Sorbet / Tapioca (`# typed: strict`)**: `oxcel` ships `rbi/oxcel.rbi` in the gem. Run `bin/tapioca gem oxcel` and Tapioca imports full Sorbet signatures for `Oxcel`, `Oxcel::Resource`, `Oxcel.diff`, and `Oxcel::Compat::Caxlsx`.
+7. **Sorbet / Tapioca (`# typed: strict`)**: `oxcel` ships `rbi/oxcel.rbi` in the gem. Run `bin/tapioca gem oxcel` and Tapioca imports full Sorbet signatures for `Oxcel`, `Oxcel::Exporter`, `Oxcel.diff`, and `Oxcel::Compat::Caxlsx`.

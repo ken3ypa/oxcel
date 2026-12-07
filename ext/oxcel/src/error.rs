@@ -21,8 +21,8 @@ pub fn closed_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
 
 pub fn cell_error_value(ruby: &Ruby, code: &str) -> Result<Value, Error> {
     if let Ok(oxcel_mod) = ruby.class_object().const_get::<_, magnus::RModule>("Oxcel") {
-        if let Ok(cell_error_cls) = oxcel_mod.const_get::<_, magnus::RClass>("CellError") {
-            return cell_error_cls.funcall("new", (code,));
+        if let Ok(error_value_cls) = oxcel_mod.const_get::<_, magnus::RClass>("ErrorValue") {
+            return error_value_cls.funcall("new", (code,));
         }
     }
     Ok(ruby.str_new(code).as_value())

@@ -9,8 +9,11 @@ use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::{Sha256, Sha384, Sha512};
 use zeroize::Zeroizing;
 
-const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-const MAX_SPIN_COUNT: u32 = 10_000_000;
+use crate::template::xml::xml_unescape;
+
+pub(crate) const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+const MAX_SPIN_COUNT: u32 = 2_000_000;
+const MAX_SALT_SIZE: usize = 64;
 const MAX_ENCRYPTION_INFO_BYTES: u64 = 1_048_576;
 const MAX_ENCRYPTED_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 const SEGMENT_SIZE: usize = 4096;
@@ -114,49 +117,6 @@ impl HashAlg {
         let inner = self.hash_pair(&ipad, msg);
         self.hash_pair(&opad, &inner)
     }
-}
-
-fn unescape_xml_attr(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_string();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';') {
-            let entity = &after[..semi];
-            let decoded = match entity {
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                "amp" => Some('&'),
-                _ => {
-                    if let Some(hex) = entity
-                        .strip_prefix("#x")
-                        .or_else(|| entity.strip_prefix("#X"))
-                    {
-                        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
-                    } else if let Some(dec) = entity.strip_prefix('#') {
-                        dec.parse::<u32>().ok().and_then(char::from_u32)
-                    } else {
-                        None
-                    }
-                }
-            };
-            if let Some(ch) = decoded {
-                out.push(ch);
-                rest = &after[semi + 1..];
-                continue;
-            }
-        }
-        out.push('&');
-        rest = after;
-    }
-    out.push_str(rest);
-    out
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -306,18 +266,134 @@ fn aes_ecb_decrypt_in_place(key: &[u8], data: &mut [u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) struct AgileParams {
-    data_salt: Vec<u8>,
-    data_block_size: usize,
-    data_key_bits: usize,
-    data_hash_size: usize,
-    data_hash_alg: HashAlg,
-    data_integrity: Option<(Vec<u8>, Vec<u8>)>,
-    key_salt: Vec<u8>,
-    key_block_size: usize,
+#[derive(Default)]
+struct AgileCipherSection {
+    salt: Option<Vec<u8>>,
+    salt_size: Option<usize>,
+    block_size: Option<usize>,
+    key_bits: Option<usize>,
+    hash_size: Option<usize>,
+    hash_alg: Option<HashAlg>,
+    cipher_alg: Option<String>,
+    cipher_chaining: Option<String>,
+}
+
+struct ValidatedCipherSection {
+    salt: Vec<u8>,
+    block_size: usize,
     key_bits: usize,
-    key_hash_size: usize,
-    key_hash_alg: HashAlg,
+    hash_size: usize,
+    hash_alg: HashAlg,
+}
+
+impl AgileCipherSection {
+    fn parse_common_attr(
+        &mut self,
+        section: &str,
+        name: &str,
+        val: String,
+    ) -> Result<bool, String> {
+        match name {
+            "saltValue" => self.salt = Some(decode_base64(&val)?),
+            "saltSize" => {
+                self.salt_size = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| format!("Invalid {section} saltSize"))?,
+                );
+            }
+            "blockSize" => {
+                self.block_size = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| format!("Invalid {section} blockSize"))?,
+                );
+            }
+            "keyBits" => {
+                self.key_bits = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| format!("Invalid {section} keyBits"))?,
+                );
+            }
+            "hashSize" => {
+                self.hash_size = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| format!("Invalid {section} hashSize"))?,
+                );
+            }
+            "hashAlgorithm" => self.hash_alg = Some(HashAlg::parse(&val)?),
+            "cipherAlgorithm" => self.cipher_alg = Some(val),
+            "cipherChaining" => self.cipher_chaining = Some(val),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn validate(
+        self,
+        section: &str,
+        require_hash_size: bool,
+    ) -> Result<ValidatedCipherSection, String> {
+        match self.cipher_alg.as_deref() {
+            Some("AES") => {}
+            Some(other) => return Err(format!("Unsupported cipherAlgorithm: {other:?}")),
+            None => return Err(format!("Missing {section} cipherAlgorithm")),
+        }
+        match self.cipher_chaining.as_deref() {
+            Some("ChainingModeCBC") => {}
+            Some(other) => return Err(format!("Unsupported cipherChaining: {other:?}")),
+            None => return Err(format!("Missing {section} cipherChaining")),
+        }
+        let block_size = self
+            .block_size
+            .ok_or_else(|| format!("Missing {section} blockSize"))?;
+        if block_size != 16 {
+            return Err(format!("Unsupported {section} blockSize: {block_size}"));
+        }
+        let key_bits = self
+            .key_bits
+            .ok_or_else(|| format!("Missing {section} keyBits"))?;
+        if !matches!(key_bits, 128 | 192 | 256) {
+            return Err(format!("Unsupported {section} keyBits: {key_bits}"));
+        }
+        let hash_alg = self
+            .hash_alg
+            .ok_or_else(|| format!("Missing {section} hashAlgorithm"))?;
+        let hash_size = match (self.hash_size, require_hash_size) {
+            (Some(hs), _) => hs,
+            (None, true) => return Err(format!("Missing {section} hashSize")),
+            (None, false) => hash_alg.digest_len(),
+        };
+        if hash_size != hash_alg.digest_len() {
+            return Err(format!(
+                "{section} hashSize ({hash_size}) does not match hashAlgorithm digest length"
+            ));
+        }
+        let salt = self
+            .salt
+            .ok_or_else(|| format!("Missing {section} saltValue"))?;
+        if salt.is_empty() || salt.len() > MAX_SALT_SIZE {
+            return Err(format!("Invalid {section} saltValue length"));
+        }
+        if let Some(ss) = self.salt_size {
+            if ss == 0 || ss > MAX_SALT_SIZE || ss != salt.len() {
+                return Err(format!(
+                    "{section} saltSize does not match saltValue length"
+                ));
+            }
+        }
+        Ok(ValidatedCipherSection {
+            salt,
+            block_size,
+            key_bits,
+            hash_size,
+            hash_alg,
+        })
+    }
+}
+
+pub(crate) struct AgileParams {
+    data: ValidatedCipherSection,
+    data_integrity: Option<(Vec<u8>, Vec<u8>)>,
+    key: ValidatedCipherSection,
     spin_count: u32,
     enc_verifier_input: Vec<u8>,
     enc_verifier_hash: Vec<u8>,
@@ -328,27 +404,14 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
     let mut reader = XmlReader::from_str(xml);
     let mut buf = Vec::new();
 
-    let mut data_salt = None;
-    let mut data_salt_size = None;
-    let mut data_block_size = None;
-    let mut data_key_bits = None;
-    let mut data_hash_size = None;
-    let mut data_hash_alg = None;
-    let mut data_cipher_alg = None;
-    let mut data_cipher_chaining = None;
+    let mut data_sec = AgileCipherSection::default();
     let mut captured_key_data = false;
+    let mut captured_data_integrity = false;
 
     let mut hmac_key_enc = None;
     let mut hmac_val_enc = None;
 
-    let mut key_salt = None;
-    let mut key_salt_size = None;
-    let mut key_block_size = None;
-    let mut key_bits = None;
-    let mut key_hash_size = None;
-    let mut key_hash_alg = None;
-    let mut key_cipher_alg = None;
-    let mut key_cipher_chaining = None;
+    let mut key_sec = AgileCipherSection::default();
     let mut spin_count = None;
     let mut enc_verifier_input = None;
     let mut enc_verifier_hash = None;
@@ -373,7 +436,7 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
                                 format!("Invalid EncryptionInfo XML attribute: {err}")
                             })?;
                             if attr.key.local_name().as_ref() == "uri" {
-                                let uri = unescape_xml_attr(attr.value.as_ref());
+                                let uri = xml_unescape(attr.value.as_ref());
                                 is_pw = uri == PASSWORD_KEY_ENCRYPTOR_URI;
                             }
                         }
@@ -390,46 +453,26 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
                             let attr = attr_res.map_err(|err| {
                                 format!("Invalid EncryptionInfo XML attribute: {err}")
                             })?;
-                            let val = unescape_xml_attr(attr.value.as_ref());
-                            match attr.key.local_name().as_ref() {
-                                "saltValue" => data_salt = Some(decode_base64(&val)?),
-                                "saltSize" => {
-                                    data_salt_size = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid keyData saltSize")?,
-                                    );
-                                }
-                                "blockSize" => {
-                                    data_block_size = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid keyData blockSize")?,
-                                    );
-                                }
-                                "keyBits" => {
-                                    data_key_bits = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid keyData keyBits")?,
-                                    );
-                                }
-                                "hashSize" => {
-                                    data_hash_size = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid keyData hashSize")?,
-                                    );
-                                }
-                                "hashAlgorithm" => data_hash_alg = Some(HashAlg::parse(&val)?),
-                                "cipherAlgorithm" => data_cipher_alg = Some(val),
-                                "cipherChaining" => data_cipher_chaining = Some(val),
-                                _ => {}
-                            }
+                            let val = xml_unescape(attr.value.as_ref());
+                            let _ = data_sec.parse_common_attr(
+                                "keyData",
+                                attr.key.local_name().as_ref(),
+                                val,
+                            )?;
                         }
                     }
                     "dataIntegrity" => {
+                        if captured_data_integrity {
+                            return Err(
+                                "Duplicate dataIntegrity element in EncryptionInfo".to_string()
+                            );
+                        }
+                        captured_data_integrity = true;
                         for attr_res in e.attributes() {
                             let attr = attr_res.map_err(|err| {
                                 format!("Invalid EncryptionInfo XML attribute: {err}")
                             })?;
-                            let val = unescape_xml_attr(attr.value.as_ref());
+                            let val = xml_unescape(attr.value.as_ref());
                             match attr.key.local_name().as_ref() {
                                 "encryptedHmacKey" => hmac_key_enc = Some(decode_base64(&val)?),
                                 "encryptedHmacValue" => hmac_val_enc = Some(decode_base64(&val)?),
@@ -445,52 +488,31 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
                             let attr = attr_res.map_err(|err| {
                                 format!("Invalid EncryptionInfo XML attribute: {err}")
                             })?;
-                            let val = unescape_xml_attr(attr.value.as_ref());
-                            match attr.key.local_name().as_ref() {
-                                "saltValue" => key_salt = Some(decode_base64(&val)?),
-                                "saltSize" => {
-                                    key_salt_size = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid encryptedKey saltSize")?,
-                                    );
+                            let val = xml_unescape(attr.value.as_ref());
+                            let attr_name = attr.key.local_name();
+                            if !key_sec.parse_common_attr(
+                                "encryptedKey",
+                                attr_name.as_ref(),
+                                val.clone(),
+                            )? {
+                                match attr_name.as_ref() {
+                                    "spinCount" => {
+                                        spin_count = Some(
+                                            val.parse::<u32>()
+                                                .map_err(|_| "Invalid encryptedKey spinCount")?,
+                                        );
+                                    }
+                                    "encryptedVerifierHashInput" => {
+                                        enc_verifier_input = Some(decode_base64(&val)?);
+                                    }
+                                    "encryptedVerifierHashValue" => {
+                                        enc_verifier_hash = Some(decode_base64(&val)?);
+                                    }
+                                    "encryptedKeyValue" => {
+                                        enc_key_value = Some(decode_base64(&val)?);
+                                    }
+                                    _ => {}
                                 }
-                                "blockSize" => {
-                                    key_block_size = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid encryptedKey blockSize")?,
-                                    );
-                                }
-                                "keyBits" => {
-                                    key_bits = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid encryptedKey keyBits")?,
-                                    );
-                                }
-                                "hashSize" => {
-                                    key_hash_size = Some(
-                                        val.parse::<usize>()
-                                            .map_err(|_| "Invalid encryptedKey hashSize")?,
-                                    );
-                                }
-                                "hashAlgorithm" => key_hash_alg = Some(HashAlg::parse(&val)?),
-                                "spinCount" => {
-                                    spin_count = Some(
-                                        val.parse::<u32>()
-                                            .map_err(|_| "Invalid encryptedKey spinCount")?,
-                                    );
-                                }
-                                "encryptedVerifierHashInput" => {
-                                    enc_verifier_input = Some(decode_base64(&val)?);
-                                }
-                                "encryptedVerifierHashValue" => {
-                                    enc_verifier_hash = Some(decode_base64(&val)?);
-                                }
-                                "encryptedKeyValue" => {
-                                    enc_key_value = Some(decode_base64(&val)?);
-                                }
-                                "cipherAlgorithm" => key_cipher_alg = Some(val),
-                                "cipherChaining" => key_cipher_chaining = Some(val),
-                                _ => {}
                             }
                         }
                     }
@@ -511,98 +533,14 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
         }
     }
 
-    match data_cipher_alg.as_deref() {
-        Some("AES") => {}
-        Some(other) => return Err(format!("Unsupported cipherAlgorithm: {other:?}")),
-        None => return Err("Missing keyData cipherAlgorithm".to_string()),
-    }
-    match data_cipher_chaining.as_deref() {
-        Some("ChainingModeCBC") => {}
-        Some(other) => return Err(format!("Unsupported cipherChaining: {other:?}")),
-        None => return Err("Missing keyData cipherChaining".to_string()),
-    }
-    match key_cipher_alg.as_deref() {
-        Some("AES") => {}
-        Some(other) => return Err(format!("Unsupported cipherAlgorithm: {other:?}")),
-        None => return Err("Missing encryptedKey cipherAlgorithm".to_string()),
-    }
-    match key_cipher_chaining.as_deref() {
-        Some("ChainingModeCBC") => {}
-        Some(other) => return Err(format!("Unsupported cipherChaining: {other:?}")),
-        None => return Err("Missing encryptedKey cipherChaining".to_string()),
-    }
+    let data = data_sec.validate("keyData", false)?;
+    let key = key_sec.validate("encryptedKey", true)?;
 
     let spin = spin_count.ok_or_else(|| "Missing spinCount in EncryptionInfo".to_string())?;
     if spin > MAX_SPIN_COUNT {
         return Err(format!(
             "Encryption spinCount ({spin}) exceeds safety limit"
         ));
-    }
-    let resolved_data_block_size =
-        data_block_size.ok_or_else(|| "Missing keyData blockSize".to_string())?;
-    if resolved_data_block_size != 16 {
-        return Err(format!(
-            "Unsupported keyData blockSize: {resolved_data_block_size}"
-        ));
-    }
-    let resolved_key_block_size =
-        key_block_size.ok_or_else(|| "Missing encryptedKey blockSize".to_string())?;
-    if resolved_key_block_size != 16 {
-        return Err(format!(
-            "Unsupported encryptedKey blockSize: {resolved_key_block_size}"
-        ));
-    }
-    let resolved_data_key_bits =
-        data_key_bits.ok_or_else(|| "Missing keyData keyBits".to_string())?;
-    let resolved_key_bits = key_bits.ok_or_else(|| "Missing encryptedKey keyBits".to_string())?;
-    if !matches!(resolved_data_key_bits, 128 | 192 | 256) {
-        return Err(format!(
-            "Unsupported keyData keyBits: {resolved_data_key_bits}"
-        ));
-    }
-    if !matches!(resolved_key_bits, 128 | 192 | 256) {
-        return Err(format!(
-            "Unsupported encryptedKey keyBits: {resolved_key_bits}"
-        ));
-    }
-
-    let resolved_data_hash_alg =
-        data_hash_alg.ok_or_else(|| "Missing keyData hashAlgorithm".to_string())?;
-    let resolved_key_hash_alg =
-        key_hash_alg.ok_or_else(|| "Missing encryptedKey hashAlgorithm".to_string())?;
-    let resolved_key_hash_size =
-        key_hash_size.ok_or_else(|| "Missing encryptedKey hashSize".to_string())?;
-    if resolved_key_hash_size != resolved_key_hash_alg.digest_len() {
-        return Err(format!(
-            "encryptedKey hashSize ({resolved_key_hash_size}) does not match hashAlgorithm digest length"
-        ));
-    }
-    let resolved_data_hash_size =
-        data_hash_size.unwrap_or_else(|| resolved_data_hash_alg.digest_len());
-    if resolved_data_hash_size != resolved_data_hash_alg.digest_len() {
-        return Err(format!(
-            "keyData hashSize ({resolved_data_hash_size}) does not match hashAlgorithm digest length"
-        ));
-    }
-
-    let resolved_data_salt = data_salt.ok_or_else(|| "Missing keyData saltValue".to_string())?;
-    if resolved_data_salt.is_empty() || resolved_data_salt.len() > 65_536 {
-        return Err("Invalid keyData saltValue length".to_string());
-    }
-    if let Some(ss) = data_salt_size {
-        if ss != resolved_data_salt.len() {
-            return Err("keyData saltSize does not match saltValue length".to_string());
-        }
-    }
-
-    let resolved_key_salt = key_salt.ok_or_else(|| "Missing encryptedKey saltValue".to_string())?;
-    if resolved_key_salt.is_empty() || resolved_key_salt.len() > 65_536 {
-        return Err("Invalid encryptedKey saltValue length".to_string());
-    }
-    if let Some(ss) = key_salt_size {
-        if ss != resolved_key_salt.len() {
-            return Err("encryptedKey saltSize does not match saltValue length".to_string());
-        }
     }
 
     let resolved_enc_verifier_input =
@@ -630,17 +568,9 @@ pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
     };
 
     Ok(AgileParams {
-        data_salt: resolved_data_salt,
-        data_block_size: resolved_data_block_size,
-        data_key_bits: resolved_data_key_bits,
-        data_hash_size: resolved_data_hash_size,
-        data_hash_alg: resolved_data_hash_alg,
+        data,
         data_integrity,
-        key_salt: resolved_key_salt,
-        key_block_size: resolved_key_block_size,
-        key_bits: resolved_key_bits,
-        key_hash_size: resolved_key_hash_size,
-        key_hash_alg: resolved_key_hash_alg,
+        key,
         spin_count: spin,
         enc_verifier_input: resolved_enc_verifier_input,
         enc_verifier_hash: resolved_enc_verifier_hash,
@@ -656,114 +586,91 @@ fn password_to_utf16le(password: &str) -> Zeroizing<Vec<u8>> {
     Zeroizing::new(out)
 }
 
+fn derive_agile_block(
+    alg: HashAlg,
+    seed: &[u8],
+    block_key: &[u8],
+    out_len: usize,
+) -> Zeroizing<Vec<u8>> {
+    let digest = Zeroizing::new(alg.hash_pair(seed, block_key));
+    Zeroizing::new(pad_or_truncate(&digest, out_len, 0x36))
+}
+
+fn decrypt_cbc_truncated(
+    key: &[u8],
+    iv: &[u8],
+    ciphertext: &[u8],
+    expected_len: usize,
+    label: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut out = Zeroizing::new(ciphertext.to_vec());
+    aes_cbc_decrypt_in_place(key, iv, &mut out)?;
+    if out.len() < expected_len {
+        return Err(format!("Invalid {label} length"));
+    }
+    out.truncate(expected_len);
+    Ok(out)
+}
+
 fn derive_agile_secret_key(
     params: &AgileParams,
     password: &str,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
     let pw_bytes = password_to_utf16le(password);
-    let mut h = Zeroizing::new(params.key_hash_alg.hash_pair(&params.key_salt, &pw_bytes));
+    let mut h = Zeroizing::new(params.key.hash_alg.hash_pair(&params.key.salt, &pw_bytes));
     drop(pw_bytes);
 
     for iter in 0..params.spin_count {
-        h = Zeroizing::new(params.key_hash_alg.hash_pair(&iter.to_le_bytes(), &h));
+        h = Zeroizing::new(params.key.hash_alg.hash_pair(&iter.to_le_bytes(), &h));
     }
 
-    let key_len = params.key_bits / 8;
-    let iv = pad_or_truncate(&params.key_salt, params.key_block_size, 0x36);
+    let key_len = params.key.key_bits / 8;
+    let iv = pad_or_truncate(&params.key.salt, params.key.block_size, 0x36);
 
-    let k_input = Zeroizing::new(pad_or_truncate(
-        &params.key_hash_alg.hash_pair(&h, &BLK_VERIFIER_HASH_INPUT),
-        key_len,
-        0x36,
-    ));
-    let mut verifier_input = Zeroizing::new(params.enc_verifier_input.clone());
-    aes_cbc_decrypt_in_place(&k_input, &iv, &mut verifier_input)?;
+    let k_input = derive_agile_block(params.key.hash_alg, &h, &BLK_VERIFIER_HASH_INPUT, key_len);
+    let verifier_input = decrypt_cbc_truncated(
+        &k_input,
+        &iv,
+        &params.enc_verifier_input,
+        params.key.salt.len(),
+        "encryptedVerifierHashInput",
+    )?;
     drop(k_input);
-    if verifier_input.len() < params.key_salt.len() {
-        return Err("Invalid encryptedVerifierHashInput length".to_string());
-    }
-    verifier_input.truncate(params.key_salt.len());
 
-    let k_hash = Zeroizing::new(pad_or_truncate(
-        &params.key_hash_alg.hash_pair(&h, &BLK_VERIFIER_HASH_VALUE),
-        key_len,
-        0x36,
-    ));
-    let mut expected_hash = Zeroizing::new(params.enc_verifier_hash.clone());
-    aes_cbc_decrypt_in_place(&k_hash, &iv, &mut expected_hash)?;
+    let k_hash = derive_agile_block(params.key.hash_alg, &h, &BLK_VERIFIER_HASH_VALUE, key_len);
+    let expected_hash = decrypt_cbc_truncated(
+        &k_hash,
+        &iv,
+        &params.enc_verifier_hash,
+        params.key.hash_size,
+        "encryptedVerifierHashValue",
+    )?;
     drop(k_hash);
-    if expected_hash.len() < params.key_hash_size {
-        return Err("Invalid encryptedVerifierHashValue length".to_string());
-    }
-    expected_hash.truncate(params.key_hash_size);
 
-    let actual_hash = Zeroizing::new(params.key_hash_alg.hash_one(&verifier_input));
+    let actual_hash = Zeroizing::new(params.key.hash_alg.hash_one(&verifier_input));
     drop(verifier_input);
     if !ct_eq(&actual_hash, &expected_hash) {
         return Err("Invalid password for encrypted workbook".to_string());
     }
 
-    let k_wrap = Zeroizing::new(pad_or_truncate(
-        &params.key_hash_alg.hash_pair(&h, &BLK_ENCRYPTED_KEY_VALUE),
-        key_len,
-        0x36,
-    ));
+    let k_wrap = derive_agile_block(params.key.hash_alg, &h, &BLK_ENCRYPTED_KEY_VALUE, key_len);
     drop(h);
-    let mut secret_key = Zeroizing::new(params.enc_key_value.clone());
-    aes_cbc_decrypt_in_place(&k_wrap, &iv, &mut secret_key)?;
+    let data_key_len = params.data.key_bits / 8;
+    let secret_key = decrypt_cbc_truncated(
+        &k_wrap,
+        &iv,
+        &params.enc_key_value,
+        data_key_len,
+        "encryptedKeyValue",
+    )?;
     drop(k_wrap);
-    let data_key_len = params.data_key_bits / 8;
-    if secret_key.len() < data_key_len {
-        return Err("Invalid encryptedKeyValue length".to_string());
-    }
-    secret_key.truncate(data_key_len);
     Ok(secret_key)
 }
 
-fn decrypt_agile_package(
-    params: &AgileParams,
-    secret_key: &[u8],
-    mut pkg_bytes: Vec<u8>,
-) -> Result<Vec<u8>, String> {
+fn unwrap_encrypted_package_frame(pkg_bytes: &mut Vec<u8>) -> Result<usize, String> {
     if pkg_bytes.len() < 8 {
         return Err("Truncated EncryptedPackage stream".to_string());
     }
-
-    if let Some((ref enc_hmac_key, ref enc_hmac_val)) = params.data_integrity {
-        let hmac_key_iv = pad_or_truncate(
-            &params
-                .data_hash_alg
-                .hash_pair(&params.data_salt, &BLK_HMAC_KEY),
-            params.data_block_size,
-            0x36,
-        );
-        let mut hmac_key = Zeroizing::new(enc_hmac_key.clone());
-        aes_cbc_decrypt_in_place(secret_key, &hmac_key_iv, &mut hmac_key)?;
-        if hmac_key.len() < params.data_hash_size {
-            return Err("Invalid encryptedHmacKey length".to_string());
-        }
-        hmac_key.truncate(params.data_hash_size);
-
-        let hmac_val_iv = pad_or_truncate(
-            &params
-                .data_hash_alg
-                .hash_pair(&params.data_salt, &BLK_HMAC_VALUE),
-            params.data_block_size,
-            0x36,
-        );
-        let mut expected_hmac = Zeroizing::new(enc_hmac_val.clone());
-        aes_cbc_decrypt_in_place(secret_key, &hmac_val_iv, &mut expected_hmac)?;
-        if expected_hmac.len() < params.data_hash_size {
-            return Err("Invalid encryptedHmacValue length".to_string());
-        }
-        expected_hmac.truncate(params.data_hash_size);
-
-        let actual_hmac = params.data_hash_alg.hmac(&hmac_key, &pkg_bytes);
-        if !ct_eq(&actual_hmac, &expected_hmac) {
-            return Err("EncryptedPackage HMAC integrity verification failed".to_string());
-        }
-    }
-
     let orig_size_u64 = u64::from_le_bytes(
         pkg_bytes[..8]
             .try_into()
@@ -780,14 +687,64 @@ fn decrypt_agile_package(
 
     pkg_bytes.copy_within(8..8 + padded_len, 0);
     pkg_bytes.truncate(padded_len);
+    Ok(orig_size)
+}
+
+fn decrypt_agile_package(
+    params: &AgileParams,
+    secret_key: &[u8],
+    mut pkg_bytes: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if pkg_bytes.len() < 8 {
+        return Err("Truncated EncryptedPackage stream".to_string());
+    }
+
+    if let Some((ref enc_hmac_key, ref enc_hmac_val)) = params.data_integrity {
+        let hmac_key_iv = derive_agile_block(
+            params.data.hash_alg,
+            &params.data.salt,
+            &BLK_HMAC_KEY,
+            params.data.block_size,
+        );
+        let hmac_key = decrypt_cbc_truncated(
+            secret_key,
+            &hmac_key_iv,
+            enc_hmac_key,
+            params.data.hash_size,
+            "encryptedHmacKey",
+        )?;
+
+        let hmac_val_iv = derive_agile_block(
+            params.data.hash_alg,
+            &params.data.salt,
+            &BLK_HMAC_VALUE,
+            params.data.block_size,
+        );
+        let expected_hmac = decrypt_cbc_truncated(
+            secret_key,
+            &hmac_val_iv,
+            enc_hmac_val,
+            params.data.hash_size,
+            "encryptedHmacValue",
+        )?;
+
+        let actual_hmac = Zeroizing::new(params.data.hash_alg.hmac(&hmac_key, &pkg_bytes));
+        if !ct_eq(&actual_hmac, &expected_hmac) {
+            return Err("EncryptedPackage HMAC integrity verification failed".to_string());
+        }
+    }
+
+    let orig_size = unwrap_encrypted_package_frame(&mut pkg_bytes)?;
 
     for (seg_idx, chunk) in pkg_bytes.chunks_mut(SEGMENT_SIZE).enumerate() {
         let seg_u32 = u32::try_from(seg_idx)
             .map_err(|_| "EncryptedPackage exceeds maximum segment count".to_string())?;
-        let seg_hash = params
-            .data_hash_alg
-            .hash_pair(&params.data_salt, &seg_u32.to_le_bytes());
-        let seg_iv = pad_or_truncate(&seg_hash, params.data_block_size, 0x36);
+        let seg_iv = derive_agile_block(
+            params.data.hash_alg,
+            &params.data.salt,
+            &seg_u32.to_le_bytes(),
+            params.data.block_size,
+        );
         aes_cbc_decrypt_in_place(secret_key, &seg_iv, chunk)?;
     }
     pkg_bytes.truncate(orig_size);
@@ -795,8 +752,11 @@ fn decrypt_agile_package(
 }
 
 fn read_le_u32(slice: &[u8], offset: usize) -> Result<u32, String> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| "Truncated Standard EncryptionInfo stream".to_string())?;
     let bytes: [u8; 4] = slice
-        .get(offset..offset + 4)
+        .get(offset..end)
         .ok_or_else(|| "Truncated Standard EncryptionInfo stream".to_string())?
         .try_into()
         .map_err(|_| "Truncated Standard EncryptionInfo stream".to_string())?;
@@ -928,43 +888,27 @@ fn derive_standard_secret_key(
 }
 
 fn decrypt_standard_package(secret_key: &[u8], mut pkg_bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    if pkg_bytes.len() < 8 {
-        return Err("Truncated EncryptedPackage stream".to_string());
-    }
-    let orig_size_u64 = u64::from_le_bytes(
-        pkg_bytes[..8]
-            .try_into()
-            .map_err(|_| "Truncated EncryptedPackage size header")?,
-    );
-    let orig_size = usize::try_from(orig_size_u64)
-        .map_err(|_| "EncryptedPackage exceeds addressable size".to_string())?;
-    let padded_len = orig_size
-        .checked_next_multiple_of(16)
-        .ok_or_else(|| "EncryptedPackage exceeds addressable size".to_string())?;
-    if padded_len > pkg_bytes.len() - 8 {
-        return Err("EncryptedPackage size header exceeds available payload".to_string());
-    }
-
-    pkg_bytes.copy_within(8..8 + padded_len, 0);
-    pkg_bytes.truncate(padded_len);
+    let orig_size = unwrap_encrypted_package_frame(&mut pkg_bytes)?;
     aes_ecb_decrypt_in_place(secret_key, &mut pkg_bytes)?;
     pkg_bytes.truncate(orig_size);
     Ok(pkg_bytes)
 }
 
-fn read_encrypted_package_limited<R: Read + std::io::Seek>(
+fn read_stream_limited<R: Read + std::io::Seek>(
     comp: &mut CompoundFile<R>,
+    name: &str,
+    max_bytes: u64,
 ) -> Result<Vec<u8>, String> {
-    let mut pkg_bytes = Vec::new();
-    comp.open_stream("EncryptedPackage")
-        .map_err(|e| format!("Failed reading EncryptedPackage stream: {e}"))?
-        .take(MAX_ENCRYPTED_PACKAGE_BYTES + 1)
-        .read_to_end(&mut pkg_bytes)
-        .map_err(|e| format!("Failed reading EncryptedPackage stream: {e}"))?;
-    if pkg_bytes.len() as u64 > MAX_ENCRYPTED_PACKAGE_BYTES {
-        return Err("EncryptedPackage stream exceeds safety size limit".to_string());
+    let mut bytes = Vec::new();
+    comp.open_stream(name)
+        .map_err(|e| format!("Failed reading {name} stream: {e}"))?
+        .take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed reading {name} stream: {e}"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("{name} stream exceeds safety size limit"));
     }
-    Ok(pkg_bytes)
+    Ok(bytes)
 }
 
 /// Inspects `data` for an ECMA-376 MS-OFFCRYPTO encrypted OLE2 wrapper (`EncryptionInfo` +
@@ -986,15 +930,7 @@ pub fn maybe_decrypt(data: &[u8], password: Option<&str>) -> Result<DecryptOutco
         return Err("Workbook is password-protected; pass password: to open it".to_string());
     };
 
-    let mut info_bytes = Vec::new();
-    comp.open_stream("EncryptionInfo")
-        .map_err(|e| format!("Failed reading EncryptionInfo stream: {e}"))?
-        .take(MAX_ENCRYPTION_INFO_BYTES + 1)
-        .read_to_end(&mut info_bytes)
-        .map_err(|e| format!("Failed reading EncryptionInfo stream: {e}"))?;
-    if info_bytes.len() as u64 > MAX_ENCRYPTION_INFO_BYTES {
-        return Err("EncryptionInfo stream exceeds safety size limit".to_string());
-    }
+    let info_bytes = read_stream_limited(&mut comp, "EncryptionInfo", MAX_ENCRYPTION_INFO_BYTES)?;
 
     if info_bytes.len() < 8 {
         return Err("Truncated EncryptionInfo header".to_string());
@@ -1013,12 +949,14 @@ pub fn maybe_decrypt(data: &[u8], password: Option<&str>) -> Result<DecryptOutco
                 .trim_start_matches('\u{FEFF}');
             let params = parse_agile_xml(xml)?;
             let secret_key = derive_agile_secret_key(&params, pw)?;
-            let pkg_bytes = read_encrypted_package_limited(&mut comp)?;
+            let pkg_bytes =
+                read_stream_limited(&mut comp, "EncryptedPackage", MAX_ENCRYPTED_PACKAGE_BYTES)?;
             decrypt_agile_package(&params, &secret_key, pkg_bytes)?
         }
         (2..=4, 2) => {
             let secret_key = derive_standard_secret_key(&info_bytes, pw)?;
-            let pkg_bytes = read_encrypted_package_limited(&mut comp)?;
+            let pkg_bytes =
+                read_stream_limited(&mut comp, "EncryptedPackage", MAX_ENCRYPTED_PACKAGE_BYTES)?;
             decrypt_standard_package(&secret_key, pkg_bytes)?
         }
         _ => {
@@ -1032,6 +970,33 @@ pub fn maybe_decrypt(data: &[u8], password: Option<&str>) -> Result<DecryptOutco
 }
 
 #[cfg(test)]
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut i = 0;
+    while i < input.len() {
+        let b0 = input[i];
+        let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
+        let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+#[cfg(test)]
 mod tests {
     use std::io::Write;
 
@@ -1039,6 +1004,20 @@ mod tests {
     use cbc::cipher::{block_padding::NoPadding, BlockModeEncrypt, KeyInit};
 
     use super::*;
+
+    fn wrap_cfb_streams(info: &[u8], pkg: &[u8]) -> Vec<u8> {
+        let cursor = Cursor::new(Vec::new());
+        if let Ok(mut comp) = CompoundFile::create(cursor) {
+            if let Ok(mut s) = comp.create_stream("EncryptionInfo") {
+                let _ = s.write_all(info);
+            }
+            if let Ok(mut s) = comp.create_stream("EncryptedPackage") {
+                let _ = s.write_all(pkg);
+            }
+            return comp.into_inner().into_inner();
+        }
+        Vec::new()
+    }
 
     fn build_standard_cfb(plaintext: &[u8], password: &str) -> Vec<u8> {
         let salt: [u8; 16] = [
@@ -1107,17 +1086,7 @@ mod tests {
         pkg.extend_from_slice(&(plaintext.len() as u64).to_le_bytes());
         pkg.extend_from_slice(&enc_payload);
 
-        let cursor = Cursor::new(Vec::new());
-        if let Ok(mut comp) = CompoundFile::create(cursor) {
-            if let Ok(mut s) = comp.create_stream("EncryptionInfo") {
-                let _ = s.write_all(&info);
-            }
-            if let Ok(mut s) = comp.create_stream("EncryptedPackage") {
-                let _ = s.write_all(&pkg);
-            }
-            return comp.into_inner().into_inner();
-        }
-        Vec::new()
+        wrap_cfb_streams(&info, &pkg)
     }
 
     #[test]
@@ -1170,33 +1139,6 @@ mod tests {
             <keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="10" saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/></keyEncryptor></keyEncryptors>
         </encryption>"#;
         assert!(parse_agile_xml(dup_keydata).is_err());
-    }
-
-    fn encode_base64(input: &[u8]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        let mut i = 0;
-        while i < input.len() {
-            let b0 = input[i];
-            let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
-            let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
-            let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-            out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-            out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-            if i + 1 < input.len() {
-                out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
-            } else {
-                out.push('=');
-            }
-            if i + 2 < input.len() {
-                out.push(TABLE[(triple & 0x3F) as usize] as char);
-            } else {
-                out.push('=');
-            }
-            i += 3;
-        }
-        out
     }
 
     fn aes128_cbc_encrypt_raw(key: &[u8], iv: &[u8], plain: &[u8]) -> Vec<u8> {
@@ -1301,17 +1243,7 @@ mod tests {
         info.extend_from_slice(&0x0000_0040u32.to_le_bytes());
         info.extend_from_slice(xml.as_bytes());
 
-        let cursor = Cursor::new(Vec::new());
-        if let Ok(mut comp) = CompoundFile::create(cursor) {
-            if let Ok(mut s) = comp.create_stream("EncryptionInfo") {
-                let _ = s.write_all(&info);
-            }
-            if let Ok(mut s) = comp.create_stream("EncryptedPackage") {
-                let _ = s.write_all(&pkg);
-            }
-            return comp.into_inner().into_inner();
-        }
-        Vec::new()
+        wrap_cfb_streams(&info, &pkg)
     }
 
     #[test]
@@ -1346,5 +1278,36 @@ mod tests {
         info[24..28].copy_from_slice(&0x0000_8004u32.to_le_bytes());
         info[28..32].copy_from_slice(&256u32.to_le_bytes());
         assert!(derive_standard_secret_key(&info, "pw").is_err());
+    }
+
+    #[test]
+    fn agile_xml_rejects_excessive_spin_salt_duplicate_integrity_and_offset_overflow() {
+        let high_spin_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+            <keyData saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="2000001" saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/></keyEncryptor></keyEncryptors>
+        </encryption>"#;
+        assert!(parse_agile_xml(high_spin_xml).is_err());
+
+        let dup_integrity_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+            <keyData saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <dataIntegrity encryptedHmacKey="AAAAAAAAAAAAAAAAAAAAAA==" encryptedHmacValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <dataIntegrity encryptedHmacKey="AAAAAAAAAAAAAAAAAAAAAA==" encryptedHmacValue="AAAAAAAAAAAAAAAAAAAAAA=="/>
+            <keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="10" saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/></keyEncryptor></keyEncryptors>
+        </encryption>"#;
+        assert!(parse_agile_xml(dup_integrity_xml).is_err());
+
+        let huge_salt_b64 = "A".repeat(120);
+        let huge_salt_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+                <keyData saltSize="90" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="{huge_salt_b64}"/>
+                <keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password"><p:encryptedKey spinCount="10" saltSize="16" blockSize="16" keyBits="128" hashSize="20" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA1" saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAAAAAAA=" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/></keyEncryptor></keyEncryptors>
+            </encryption>"#
+        );
+        assert!(parse_agile_xml(&huge_salt_xml).is_err());
+
+        assert!(read_le_u32(&[0u8; 8], usize::MAX).is_err());
     }
 }

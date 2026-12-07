@@ -16,7 +16,7 @@ cbc = "0.2"
 cfb = "0.16"
 chrono = { version = "0.4", default-features = false }
 ecb = "0.2"
-magnus = "0.9"
+magnus = { version = "0.9", features = ["rb-sys"] }
 quick-xml = "0.42"
 rb-sys = "0.9"
 rust_xlsxwriter = { version = "0.105", features = ["constant_memory"] }
