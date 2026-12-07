@@ -118,7 +118,7 @@ class StoreCodeExporter
   end
 end
 
-bytes = StoreCodeExporter.new(Store.find_each).to_bytes
+bytes = StoreCodeExporter.new(Store.all).to_bytes
 ```
 
 ---
@@ -129,7 +129,7 @@ bytes = StoreCodeExporter.new(Store.find_each).to_bytes
 2. **`constant_memory: true` ordering rules**:
    - Rows are flushed sequentially to a temp buffer as you advance to the next row.
    - Set `row_height(row, height)` **before** writing the next row, and avoid writing back to earlier rows.
-   - Features that require random access across the sheet (`autofit`, `merge_range` on already-flushed rows, `add_note` on flushed rows) require `constant_memory: false` (pass `Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)` or `workbook.add_sheet("Report", constant_memory: false)`).
+   - Features that require random access across the sheet (`merge_range` on already-flushed rows, `add_note` on flushed rows) require `constant_memory: false` (pass `Oxcel::Compat::Caxlsx::Package.new(constant_memory: false)` or `workbook.add_sheet("Report", constant_memory: false)`). `sheet.autofit` and `sheet.autofit(cjk: true)` track widths during writes and work in both modes.
 3. **Formula injection protection (`escape_formulas: true`)**:
    - If spreadsheets include untrusted user input, strings beginning with `=`, `+`, `-`, `@`, `\t`, or `\r` can be evaluated as formulas by Excel.
    - Enable `escape_formulas: true` (globally via `Oxcel.configure`, per workbook, or in `Oxcel::Exporter`) to prefix those strings with `'` automatically while still allowing explicit `Oxcel.formula(...)` cells.

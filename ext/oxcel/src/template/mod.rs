@@ -28,7 +28,9 @@ use opc::{
 };
 use sheet::{plan_worksheet, render_planned_worksheet, PlannedSheet};
 use value::{parse_shared_strings, value_to_template_val};
-use xml::{detect_xml_prefix, qname, strip_xml_element_containing};
+use xml::{
+    detect_xml_prefix, extract_attr, qname, rewrite_tag_elements, strip_xml_element_containing,
+};
 
 pub(crate) use value::TemplateVal;
 
@@ -264,10 +266,19 @@ pub(crate) fn render_template_pure(
                                 .map(|(p, _)| p)
                                 .unwrap_or("");
                             let rel_tag = qname(rel_prefix, "Relationship");
-                            ws_rels_xml = strip_xml_element_containing(
+                            let rel_close = format!("</{rel_tag}>");
+                            ws_rels_xml = rewrite_tag_elements(
                                 &ws_rels_xml,
                                 &rel_tag,
-                                &format!("Id=\"{}\"", rel.id),
+                                |open_tag, body_opt| {
+                                    if extract_attr(open_tag, "Id") == Some(rel.id.as_str()) {
+                                        return None;
+                                    }
+                                    Some(match body_opt {
+                                        Some(body) => format!("{open_tag}{body}{rel_close}"),
+                                        None => open_tag.to_string(),
+                                    })
+                                },
                             );
                             ws_rels_modified = true;
                         }

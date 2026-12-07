@@ -536,6 +536,26 @@ class V03AuditRegressionTest < Minitest::Test
     rendered_tbl = Oxcel::Template.render_bytes(StringIO.new(tmpl_tbl), { items: [] })
     tbl_sheet_xml = read_zip_entry(rendered_tbl, "xl/worksheets/sheet1.xml")
     refute_includes tbl_sheet_xml, "<tablePart"
+
+    tmpl_hdr_tbl = Oxcel.to_bytes(constant_memory: false) do |wb|
+      wb.add_sheet("S") do |s|
+        s.add_row(["Item"])
+        s.add_row(["{{items.name}}"])
+        s.add_table(0, 0, 1, 0, header_row: true)
+      end
+    end
+    rendered_hdr_tbl = Oxcel::Template.render_bytes(StringIO.new(tmpl_hdr_tbl), { items: [] })
+    hdr_tbl_sheet_xml = read_zip_entry(rendered_hdr_tbl, "xl/worksheets/sheet1.xml")
+    refute_includes hdr_tbl_sheet_xml, "<tablePart"
+
+    rendered_multi_vml = Oxcel::Template.render_bytes(
+      StringIO.new(tmpl_vml),
+      { items: [{ name: "a" }, { name: "b" }, { name: "c" }] }
+    )
+    multi_comments_xml = read_zip_entry(rendered_multi_vml, "xl/comments1.xml")
+    assert_includes multi_comments_xml, 'ref="A2"'
+    refute_includes multi_comments_xml, 'ref="A2:A4"'
+    assert_includes multi_comments_xml, 'ref="A5"'
   end
 
   private

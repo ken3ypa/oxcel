@@ -10,7 +10,7 @@ Fast, low-memory Excel reader, writer, template filler, and upload validator for
 
 `oxcel` replaces `roo`, `caxlsx`, `rubyXL`, and external password-decryption scripts with a single native gem. On 100,000 rows, it writes 15.8x faster than `caxlsx` in 30 MB peak RSS, reads 35.9x faster than `roo`, and releases Ruby's GVL during I/O, decryption, serialization, and template rendering so Puma and Sidekiq threads keep running.
 
-Early `v0.2` release. The public API may change before `1.0`.
+Early `v0.3` release. The public API may change before `1.0`.
 
 ## Contents
 
@@ -60,7 +60,7 @@ Precompiled native `.gem` packages are published to RubyGems and attached to [Gi
 To install a specific precompiled package downloaded from GitHub Releases:
 
 ```bash
-gem install oxcel-0.2.0-arm64-darwin.gem
+gem install oxcel-0.3.0-arm64-darwin.gem
 ```
 
 To build from source via Bundler (requires Rust 1.89+):
