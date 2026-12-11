@@ -1,9 +1,10 @@
 [workspace]
-members = ["ext/oxcel"]
+members = ["crates/oxcel-core", "ext/oxcel"]
 resolver = "2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 # Safety & explicitness

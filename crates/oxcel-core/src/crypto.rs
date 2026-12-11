@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::template::xml::xml_unescape;
 
-pub(crate) const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+pub const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const MAX_SPIN_COUNT: u32 = 2_000_000;
 const MAX_SALT_SIZE: usize = 64;
 const MAX_ENCRYPTION_INFO_BYTES: u64 = 1_048_576;
@@ -141,7 +141,7 @@ fn pad_or_truncate(src: &[u8], target_len: usize, fill: u8) -> Vec<u8> {
     out
 }
 
-pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf = [0u8; 4];
     let mut count = 0usize;
@@ -390,7 +390,7 @@ impl AgileCipherSection {
     }
 }
 
-pub(crate) struct AgileParams {
+pub struct AgileParams {
     data: ValidatedCipherSection,
     data_integrity: Option<(Vec<u8>, Vec<u8>)>,
     key: ValidatedCipherSection,
@@ -400,7 +400,7 @@ pub(crate) struct AgileParams {
     enc_key_value: Vec<u8>,
 }
 
-pub(crate) fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
+pub fn parse_agile_xml(xml: &str) -> Result<AgileParams, String> {
     let mut reader = XmlReader::from_str(xml);
     let mut buf = Vec::new();
 
@@ -970,7 +970,7 @@ pub fn maybe_decrypt(data: &[u8], password: Option<&str>) -> Result<DecryptOutco
 }
 
 #[cfg(test)]
-pub(crate) fn encode_base64(input: &[u8]) -> String {
+pub fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     let mut i = 0;

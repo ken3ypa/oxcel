@@ -7,8 +7,10 @@ require "stringio"
 require "date"
 require "bigdecimal"
 require "oxcel"
+require_relative "support/ooxml_oracle"
 
 class OxcelTest < Minitest::Test
+  include OoxmlOracle::Assertions
   def test_write_and_read_roundtrip_with_types_dates_formulas_and_metadata
     Tempfile.create(["oxcel_test", ".xlsx"]) do |tmp|
       Oxcel.write(tmp.path) do |wb|
@@ -54,6 +56,7 @@ class OxcelTest < Minitest::Test
         end
       end
 
+      assert_valid_xlsx(tmp.path)
       reader = Oxcel.open(Pathname.new(tmp.path))
       assert_equal ["売上データ", "Summary"], reader.sheet_names
       assert_equal [5, 6], reader.dimensions("売上データ")

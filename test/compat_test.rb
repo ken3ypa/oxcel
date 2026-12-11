@@ -5,8 +5,10 @@ require "tempfile"
 require "oxcel"
 require "oxcel/compat/caxlsx"
 require "oxcel/compat/roo"
+require_relative "support/ooxml_oracle"
 
 class CompatTest < Minitest::Test
+  include OoxmlOracle::Assertions
   def test_caxlsx_compat_package_styles_types_stream_and_diff_parity
     package = Oxcel::Compat::Caxlsx::Package.new(constant_memory: true)
     package.use_shared_strings = true
@@ -31,6 +33,7 @@ class CompatTest < Minitest::Test
 
     bytes = package.to_stream.read
     assert bytes.start_with?("PK")
+    assert_valid_xlsx(bytes)
 
     # Compare against equivalent native Oxcel output via Oxcel.diff
     native_bytes = Oxcel.to_bytes(constant_memory: true) do |wb|
@@ -66,6 +69,7 @@ class CompatTest < Minitest::Test
       end
 
       assert_equal true, package.serialize(tmp.path)
+      assert_valid_xlsx(tmp.path)
       Oxcel.open(tmp.path) do |reader|
         assert_equal ["Report"], reader.sheet_names
         assert_equal [[0, 0, 0, 2]], reader.merged_regions("Report")

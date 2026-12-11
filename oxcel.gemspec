@@ -20,6 +20,7 @@ Gem::Specification.new do |spec|
     "rbi/**/*.rbi",
     "docs/**/*.md",
     "skills/**/*.md",
+    "crates/**/*.{rs,toml}",
     "ext/**/*.{rs,toml,rb}",
     "Cargo.toml",
     "Cargo.lock",

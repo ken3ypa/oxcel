@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use magnus::{prelude::*, Error, Float, Integer, Ruby, Value};
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
 
@@ -9,8 +8,8 @@ use super::xml::{
     unwrap_cdata, xml_escape, xml_escape_text, xml_unescape,
 };
 
-#[derive(Clone, Debug)]
-pub(crate) enum TemplateVal {
+#[derive(Clone, Debug, PartialEq)]
+pub enum TemplateVal {
     Empty,
     Str(String),
     Int(i64),
@@ -53,7 +52,7 @@ impl TemplateVal {
 
 const EMPTY_VAL: TemplateVal = TemplateVal::Empty;
 
-fn normalize_template_float(num: f64) -> TemplateVal {
+pub fn normalize_template_float(num: f64) -> TemplateVal {
     if !num.is_finite() {
         TemplateVal::Empty
     } else if num == 0.0 {
@@ -61,42 +60,6 @@ fn normalize_template_float(num: f64) -> TemplateVal {
     } else {
         TemplateVal::Num(num)
     }
-}
-
-pub(super) fn value_to_template_val(ruby: &Ruby, val: Value) -> Result<TemplateVal, Error> {
-    if val.is_nil() {
-        return Ok(TemplateVal::Empty);
-    }
-    if val.is_kind_of(ruby.class_true_class()) {
-        return Ok(TemplateVal::Bool(true));
-    }
-    if val.is_kind_of(ruby.class_false_class()) {
-        return Ok(TemplateVal::Bool(false));
-    }
-    if let Some(int_val) = Integer::from_value(val) {
-        if let Ok(i) = int_val.to_i64() {
-            return Ok(TemplateVal::Int(i));
-        }
-        let bits: usize = val.funcall("bit_length", ())?;
-        if bits <= 1023 {
-            let num: f64 = val.funcall("to_f", ())?;
-            if num.is_finite() {
-                return Ok(normalize_template_float(num));
-            }
-        }
-        let s: String = val.funcall("to_s", ())?;
-        return Ok(TemplateVal::Str(s));
-    }
-    if let Some(flt_val) = Float::from_value(val) {
-        return Ok(normalize_template_float(flt_val.to_f64()));
-    }
-    if val.is_kind_of(ruby.class_numeric()) {
-        if let Ok(num) = val.funcall::<_, _, f64>("to_f", ()) {
-            return Ok(normalize_template_float(num));
-        }
-    }
-    let s: String = val.funcall("to_s", ())?;
-    Ok(TemplateVal::Str(s))
 }
 
 fn truncate_utf16(input: &str, max_units: usize) -> String {

@@ -1,0 +1,23 @@
+name: Mutation Testing
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install cargo-mutants
+        run: cargo install --locked cargo-mutants
+      - name: Run cargo-mutants on formula.rs and crypto.rs
+        run: |
+          cargo mutants -p oxcel-core -f crates/oxcel-core/src/template/formula.rs -f crates/oxcel-core/src/crypto.rs --timeout 60

@@ -9,8 +9,10 @@ require "tmpdir"
 require "oxcel"
 require "oxcel/compat/caxlsx"
 require "oxcel/compat/roo"
+require_relative "support/ooxml_oracle"
 
 class FuzzPropertyTest < Minitest::Test
+  include OoxmlOracle::Assertions
   def test_property_a1_roundtrip_and_fuzz
     rng = Random.new(0xA1_0001)
     iters = (ENV["OXCEL_FUZZ_ITERS"] || 500).to_i
@@ -385,6 +387,7 @@ class FuzzPropertyTest < Minitest::Test
       }
     )
 
+    assert_valid_xlsx(rendered)
     out_wb = read_zip_entry(rendered, "xl/workbook2.xml")
     out_wb_rels = read_zip_entry(rendered, "xl/_rels/workbook2.xml.rels")
     out_ct = read_zip_entry(rendered, "[Content_Types].xml")
