@@ -111,3 +111,46 @@ jobs:
           ruby -I"$UNPACKED_DIR/lib" -roxcel/compat/roo -e 'raise unless defined?(Oxcel::Compat::Roo::Spreadsheet)'
           ruby -I"$UNPACKED_DIR/lib" -roxcel/compat/caxlsx -e 'raise unless defined?(Oxcel::Compat::Caxlsx::Package)'
           ruby -I"$UNPACKED_DIR/lib" -roxcel/diff -e 'raise unless defined?(Oxcel::Diff::Result)'
+
+  gc_stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: gc-stress-3.4
+      - run: bundle exec rake test:gc_stress
+
+  libreoffice_roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: libreoffice-3.4
+      - name: Install LibreOffice headless
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-calc-nogui
+      - run: bundle exec rake compile
+      - run: bundle exec ruby -Ilib script/libreoffice_roundtrip.rb
