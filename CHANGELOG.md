@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
+### Added
+
+- Split Ruby-independent spreadsheet core (`crypto`, `reader`, `template`, `error`, `fuzz_tests`) into a pure-Rust `crates/oxcel-core` workspace crate with structured `thiserror` error types (`TemplateError`, `OpenError`) and public API docs.
+- Add OOXML/OPC structural oracle (`test/support/ooxml_oracle.rb`), differential 2D-grid & multi-sheet/OOXML-parts `proptest` suites, `#[cfg(kani)]` bounded model checking proofs, cross-path differential tests (Reader / Streaming / `Compat::Roo` / Writer / Exporter / Schema / `Compat::Caxlsx`), GC stress suite (`rake test:gc_stress`), and LibreOffice roundtrip + formula recalculation CI job.
+- Add hero banner (`docs/assets/hero.jpg`) and refreshed top-level README presentation.
+
+### Fixed
+
+- Fix `Oxcel::Template` formula rewriting corrupting external workbook references with quoted sheet names (e.g. `[1]'Sales, 2026'!B2`).
+
 ## [0.3.0] - 2026-12-07
 
 ### Breaking changes
