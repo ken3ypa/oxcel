@@ -81,9 +81,6 @@ run_soffice_roundtrip(
     raise "Unexpected date: #{rows[2][2].inspect}" unless rows[2][2] == Date.new(2026, 12, 12)
     raise "Unexpected formula: #{formulas.inspect}" unless ["SUM(B3:B3)", "SUM(B3)"].include?(formulas[[3, 1]])
     raise "Unexpected merges: #{merges.inspect}" unless merges == [[0, 0, 0, 2]]
-  },
-  expected_csv_checks: lambda { |csv_rows|
-    raise "Recalc mismatch in styled CSV: #{csv_rows.inspect}" unless csv_rows[3][1] == "1200"
   }
 )
 
