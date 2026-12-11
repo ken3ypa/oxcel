@@ -2,8 +2,10 @@
 
 require "minitest/autorun"
 require "oxcel"
+require_relative "support/ooxml_oracle"
 
 class OxcelB2bFeaturesTest < Minitest::Test
+  include OoxmlOracle::Assertions
   def test_print_setup_borders_notes_dropdown_and_protection
     bytes = Oxcel.to_bytes do |wb|
       rich_style = wb.add_style(
@@ -55,6 +57,7 @@ class OxcelB2bFeaturesTest < Minitest::Test
     end
 
     assert_equal "PK\x03\x04".b, bytes.byteslice(0, 4)
+    assert_valid_xlsx(bytes)
     rows = Oxcel.open_bytes(bytes).read("請求書", coerce_integers: true)
     assert_equal %w[品目 ステータス 金額], rows[0]
     assert_equal ["保守費用", "未払い", 50_000], rows[1]

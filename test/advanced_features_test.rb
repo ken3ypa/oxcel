@@ -11,9 +11,11 @@ require "oxcel"
 require "oxcel/cli"
 require "oxcel/compat/roo"
 require "oxcel/testing"
+require_relative "support/ooxml_oracle"
 
 class AdvancedFeaturesTest < Minitest::Test
   include Oxcel::Testing::MinitestAssertions
+  include OoxmlOracle::Assertions
 
   # Valid 1x1 red PNG image generated deterministically (67 bytes)
   TINY_PNG = [
@@ -459,6 +461,7 @@ class AdvancedFeaturesTest < Minitest::Test
       }
     )
 
+    assert_valid_xlsx(filled)
     Oxcel.open_bytes(filled) do |reader|
       rows = reader.read("Calc", coerce_integers: true)
       assert_equal ["Widget", 2, 100, nil, nil], rows[1]
@@ -480,6 +483,7 @@ class AdvancedFeaturesTest < Minitest::Test
     end
 
     zero_filled = Oxcel::Template.render_bytes(zero_template, { items: [] })
+    assert_valid_xlsx(zero_filled)
     Oxcel.open_bytes(zero_filled) do |reader|
       rows = reader.read("Zero", coerce_integers: true)
       assert_equal 2, rows.size
@@ -912,8 +916,8 @@ class AdvancedFeaturesTest < Minitest::Test
 
     wb_xml = read_zip_entry(base, "xl/workbook.xml")
     patched_wb_xml = wb_xml.sub(
-      "</workbook>",
-      "<definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'Sales, 2026'!$A$1:$C$30</definedName></definedNames></workbook>"
+      "<calcPr",
+      "<definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">'Sales, 2026'!$A$1:$C$30</definedName></definedNames><calcPr"
     )
     tmpl = replace_zip_entry(base, "xl/workbook.xml", patched_wb_xml)
 
@@ -930,6 +934,7 @@ class AdvancedFeaturesTest < Minitest::Test
       }
     )
 
+    assert_valid_xlsx(filled)
     sheet_xml = read_zip_entry(filled, "xl/worksheets/sheet1.xml")
     out_wb_xml = read_zip_entry(filled, "xl/workbook.xml")
 
@@ -951,6 +956,7 @@ class AdvancedFeaturesTest < Minitest::Test
       end
     end
     zero_merged = Oxcel::Template.render_bytes(degenerate_merge_tmpl, { items: [] })
+    assert_valid_xlsx(zero_merged)
     Oxcel.open_bytes(zero_merged) do |reader|
       assert_equal [], reader.merged_regions("M")
     end
@@ -1323,6 +1329,7 @@ class AdvancedFeaturesTest < Minitest::Test
       end
     end
     out_empty = Oxcel::Template.render_bytes(empty_tbl, { items: [] })
+    assert_valid_xlsx(out_empty)
     Oxcel.open_bytes(out_empty) do |reader|
       assert_equal "SUM(#REF!)", reader.formulas("Inv")[[1, 1]]
     end
@@ -1342,6 +1349,7 @@ class AdvancedFeaturesTest < Minitest::Test
         t2: [{ name: "X", val: 100 }, { name: "Y", val: 200 }]
       }
     )
+    assert_valid_xlsx(out_two)
     Oxcel.open_bytes(out_two) do |reader|
       formulas = reader.formulas("Two")
       assert_equal "B6*(1-$B$5)", formulas[[5, 2]]
@@ -1696,6 +1704,7 @@ class AdvancedFeaturesTest < Minitest::Test
       '</sheetData></worksheet>'
     )
     shrunk = Oxcel::Template.render_bytes(shrink_tpl, { items: [] })
+    assert_valid_xlsx(shrunk)
     assert_includes read_zip_entry(shrunk, "xl/worksheets/sheet1.xml"), '<dimension ref="A1:A1"/>'
   end
 

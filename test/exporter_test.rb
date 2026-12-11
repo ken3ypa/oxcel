@@ -4,8 +4,10 @@ require "minitest/autorun"
 require "tempfile"
 require "date"
 require "oxcel"
+require_relative "support/ooxml_oracle"
 
 class OxcelExporterTest < Minitest::Test
+  include OoxmlOracle::Assertions
   OrderRecord = Struct.new(:id, :customer_name, :amount, :ordered_on, :secret_note, keyword_init: true)
 
   class OrderExporter
@@ -49,6 +51,7 @@ class OxcelExporterTest < Minitest::Test
 
   def test_declarative_exporter_with_params_and_conditional_columns
     bytes_public = OrderExporter.new(sample_orders, params: { admin: false, tax_rate: 0.1 }).to_bytes
+    assert_valid_xlsx(bytes_public)
     rows_public = Oxcel.open_bytes(bytes_public).read("注文一覧", coerce_integers: true)
 
     assert_equal %w[ID 顧客名 金額 注文日 税込金額], rows_public[0]
@@ -56,6 +59,7 @@ class OxcelExporterTest < Minitest::Test
     assert_equal [2, "株式会社B", 2500, Date.new(2026, 12, 2), 2750], rows_public[2]
 
     bytes_admin = OrderExporter.new(sample_orders, params: { admin: true, tax_rate: 0.08 }).to_bytes
+    assert_valid_xlsx(bytes_admin)
     rows_admin = Oxcel.open_bytes(bytes_admin).read("注文一覧", coerce_integers: true)
 
     assert_equal %w[ID 顧客名 金額 注文日 税込金額 内部メモ], rows_admin[0]
@@ -72,6 +76,7 @@ class OxcelExporterTest < Minitest::Test
         ]).write_to(wb)
       end
 
+      assert_valid_xlsx(tmp.path)
       reader = Oxcel.open(tmp.path)
       assert_equal %w[注文一覧 サマリ], reader.sheet_names
       assert_equal [["指標", "値"], ["件数", 2], ["合計", 3500]], reader.read("サマリ", coerce_integers: true)
@@ -107,11 +112,13 @@ class OxcelExporterTest < Minitest::Test
 
   def test_exporter_inheritance_optional_params_and_empty_records
     bytes = ExtendedOrderExporter.new(sample_orders, params: { tag: "Q4" }).to_bytes
+    assert_valid_xlsx(bytes)
     rows = Oxcel.open_bytes(bytes).read("拡張注文", coerce_integers: true)
     assert_equal %w[ID 顧客名 金額 注文日 税込金額 タグ], rows[0]
     assert_equal "Q4", rows[1][5]
 
     empty_bytes = OrderExporter.new([]).to_bytes
+    assert_valid_xlsx(empty_bytes)
     empty_rows = Oxcel.open_bytes(empty_bytes).read("注文一覧")
     assert_equal 1, empty_rows.size
     assert_equal %w[ID 顧客名 金額 注文日 税込金額], empty_rows[0]
@@ -162,6 +169,7 @@ class OxcelExporterTest < Minitest::Test
 
     Tempfile.create(["rendered_template", ".xlsx"]) do |tmp|
       returned = Oxcel::Template.render(template_bytes, { name: "Oxcel" }, to: tmp.path)
+      assert_valid_xlsx(tmp.path)
       assert_equal tmp.path, returned
       assert_equal [["Hello Oxcel"]], Oxcel.read(tmp.path, sheet: "Invoice")
     end

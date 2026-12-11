@@ -13,8 +13,10 @@ require "oxcel/diff"
 require "oxcel/rails"
 require "oxcel/compat/roo"
 require "oxcel/compat/caxlsx"
+require_relative "support/ooxml_oracle"
 
 class V03AuditRegressionTest < Minitest::Test
+  include OoxmlOracle::Assertions
   def test_standalone_require_compat_and_diff
     lib_dir = File.expand_path("../lib", __dir__)
     [
@@ -478,6 +480,7 @@ class V03AuditRegressionTest < Minitest::Test
     rendered_linear = Oxcel::Template.render_bytes(StringIO.new(tmpl_linear), { ok: "DONE" })
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
     assert_operator elapsed, :<, 2.0
+    assert_valid_xlsx(rendered_linear)
     assert_includes Oxcel.open_bytes(rendered_linear).read("S")[0][0], "DONE"
 
     tmpl_ext = Oxcel.to_bytes(constant_memory: false) do |wb|
@@ -493,6 +496,7 @@ class V03AuditRegressionTest < Minitest::Test
       StringIO.new(tmpl_ext),
       { items: [{ name: "a", val: 1 }, { name: "b", val: 2 }, { name: "c", val: 3 }] }
     )
+    assert_valid_xlsx(rendered_ext)
     formulas = Oxcel.open_bytes(rendered_ext).formulas("Sheet1")
     assert_includes formulas[[3, 0]], "[1]Sheet1!B2"
     assert_includes formulas[[3, 0]], "SUM(Sheet1!B1:Sheet1!B3)"
@@ -521,6 +525,7 @@ class V03AuditRegressionTest < Minitest::Test
       end
     end
     rendered_vml = Oxcel::Template.render_bytes(StringIO.new(tmpl_vml), { items: [] })
+    assert_valid_xlsx(rendered_vml)
     comments_xml = read_zip_entry(rendered_vml, "xl/comments1.xml")
     vml_xml = read_zip_entry(rendered_vml, "xl/drawings/vmlDrawing1.vml")
     refute_includes comments_xml, "Row2Note"
@@ -534,6 +539,7 @@ class V03AuditRegressionTest < Minitest::Test
       end
     end
     rendered_tbl = Oxcel::Template.render_bytes(StringIO.new(tmpl_tbl), { items: [] })
+    assert_valid_xlsx(rendered_tbl)
     tbl_sheet_xml = read_zip_entry(rendered_tbl, "xl/worksheets/sheet1.xml")
     refute_includes tbl_sheet_xml, "<tablePart"
 
@@ -545,6 +551,7 @@ class V03AuditRegressionTest < Minitest::Test
       end
     end
     rendered_hdr_tbl = Oxcel::Template.render_bytes(StringIO.new(tmpl_hdr_tbl), { items: [] })
+    assert_valid_xlsx(rendered_hdr_tbl)
     hdr_tbl_sheet_xml = read_zip_entry(rendered_hdr_tbl, "xl/worksheets/sheet1.xml")
     refute_includes hdr_tbl_sheet_xml, "<tablePart"
 
@@ -552,6 +559,7 @@ class V03AuditRegressionTest < Minitest::Test
       StringIO.new(tmpl_vml),
       { items: [{ name: "a" }, { name: "b" }, { name: "c" }] }
     )
+    assert_valid_xlsx(rendered_multi_vml)
     multi_comments_xml = read_zip_entry(rendered_multi_vml, "xl/comments1.xml")
     assert_includes multi_comments_xml, 'ref="A2"'
     refute_includes multi_comments_xml, 'ref="A2:A4"'
