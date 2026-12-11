@@ -328,11 +328,7 @@ pub fn checked_add_merge_budget(total_cells: &mut u64, d: Dimensions) -> Result<
     Ok(())
 }
 
-#[derive(Debug)]
-pub enum OpenError {
-    UnsupportedFormat(String),
-    IoOrFormat(String),
-}
+pub use crate::error::OpenError;
 
 fn open_typed_rs_pure<RS: Read + Seek>(data: RS, fmt: &str) -> Result<Sheets<RS>, OpenError> {
     let normalized = fmt.trim().trim_start_matches('.').to_ascii_lowercase();

@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use magnus::{
     prelude::*, r_hash::ForEach, Error, Float, Integer, RArray, RHash, RString, Ruby, Value,
 };
-use oxcel_core::template::{normalize_template_float, render_template_pure, TemplateVal};
+use oxcel_core::template::{
+    normalize_template_float, render_template_pure, TemplateError, TemplateVal,
+};
 
 use crate::error::{file_err, oxcel_err};
 use crate::gvl::without_gvl_checked;
@@ -90,12 +92,9 @@ pub fn render_template_bytes(
     let output = without_gvl_checked(ruby, move || {
         render_template_pure(raw_bytes, &scalars, &tables, escape_formulas)
     })?
-    .map_err(|msg| {
-        if msg.starts_with("Invalid xlsx zip") {
-            file_err(ruby, msg)
-        } else {
-            oxcel_err(ruby, msg)
-        }
+    .map_err(|err| match err {
+        TemplateError::InvalidZip(_) => file_err(ruby, err.to_string()),
+        TemplateError::Render(_) => oxcel_err(ruby, err.to_string()),
     })?;
 
     Ok(ruby.str_from_slice(&output))

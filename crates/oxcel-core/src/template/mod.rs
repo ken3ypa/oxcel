@@ -28,6 +28,7 @@ use xml::{
     detect_xml_prefix, extract_attr, qname, rewrite_tag_elements, strip_xml_element_containing,
 };
 
+pub use crate::error::TemplateError;
 pub use value::{normalize_template_float, TemplateVal};
 
 pub fn render_template_pure(
@@ -35,11 +36,11 @@ pub fn render_template_pure(
     scalars: &HashMap<String, TemplateVal>,
     tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
     escape_formulas: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, TemplateError> {
     let mut preflight_cursor = Cursor::new(&template_bytes);
     crate::reader::preflight_zip_check(&mut preflight_cursor)?;
     let mut archive = ZipArchive::new(Cursor::new(template_bytes))
-        .map_err(|e| format!("Invalid xlsx zip: {e}"))?;
+        .map_err(|e| TemplateError::InvalidZip(e.to_string()))?;
 
     let mut total_read = 0u64;
     let mut entry_index_by_norm: HashMap<String, (usize, String)> = HashMap::new();
