@@ -882,7 +882,10 @@ pub fn rewrite_formula_refs(
             if bytes.get(j) == Some(&b'!') {
                 out.push_str(&formula[start..=j]);
                 i = j + 1;
-                if unquoted.contains(':') || unquoted.contains('[') {
+                if unquoted.contains(':')
+                    || unquoted.contains('[')
+                    || (start > 0 && bytes[start - 1] == b']')
+                {
                     pending = PendingSheet::Skip;
                 } else {
                     pending = PendingSheet::Target(unquoted.to_lowercase());
