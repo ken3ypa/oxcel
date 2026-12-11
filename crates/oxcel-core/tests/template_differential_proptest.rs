@@ -6,10 +6,12 @@
     reason = "Integration test helpers and proptest harness"
 )]
 
-use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read, Write};
+mod common;
+
+use std::collections::HashMap;
 
 use calamine::Data;
+use common::{read_and_validate_ooxml_zip, XlsxBuilder};
 use oxcel_core::reader::open_bytes_pure;
 use oxcel_core::template::formula::{
     col_index_to_letters, col_letters_to_index, rewrite_formula_refs, shift_a1_range,
@@ -17,10 +19,6 @@ use oxcel_core::template::formula::{
 };
 use oxcel_core::template::{render_template_pure, TemplateVal};
 use proptest::prelude::*;
-use quick_xml::events::Event;
-use quick_xml::Reader as XmlReader;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 #[derive(Clone, Debug)]
 enum SpecRow {
@@ -309,215 +307,15 @@ fn build_template_xlsx(spec: &TemplateSpec) -> Vec<u8> {
     };
 
     let max_r = spec.rows.len().max(1);
-    let sheet_xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
-         <dimension ref=\"A1:D{max_r}\"/>\
-         <sheetData>{sheet_rows_xml}</sheetData>\
-         {merges_xml}\
-         </worksheet>"
+    let sheet_inner = format!(
+        r#"<dimension ref="A1:D{max_r}"/><sheetData>{sheet_rows_xml}</sheetData>{merges_xml}"#
     );
 
-    let defined_names_xml = if spec.has_print_area {
-        format!(
-            "<definedNames><definedName name=\"_xlnm.Print_Area\" localSheetId=\"0\">Sheet1!$A$1:$D${max_r}</definedName></definedNames>"
-        )
-    } else {
-        String::new()
-    };
-
-    let workbook_xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" \
-                   xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
-         <sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>\
-         {defined_names_xml}\
-         </workbook>"
-    );
-
-    let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-        <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
-        <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-        <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
-        <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\
-        <Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\
-        </Types>";
-
-    let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-        <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-        <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>\
-        </Relationships>";
-
-    let wb_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-        <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-        <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>\
-        </Relationships>";
-
-    let mut cur = Cursor::new(Vec::new());
-    {
-        let mut zw = ZipWriter::new(&mut cur);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        for (name, body) in [
-            ("[Content_Types].xml", content_types),
-            ("_rels/.rels", root_rels),
-            ("xl/workbook.xml", &workbook_xml),
-            ("xl/_rels/workbook.xml.rels", wb_rels),
-            ("xl/worksheets/sheet1.xml", &sheet_xml),
-        ] {
-            zw.start_file(name, opts).unwrap();
-            zw.write_all(body.as_bytes()).unwrap();
-        }
-        zw.finish().unwrap();
+    let mut builder = XlsxBuilder::new().sheet("Sheet1", sheet_inner);
+    if spec.has_print_area {
+        builder = builder.print_area(0, format!("Sheet1!$A$1:$D${max_r}"));
     }
-    cur.into_inner()
-}
-
-fn verify_opc_and_xml_invariants(xlsx_bytes: &[u8]) -> (String, String) {
-    let mut archive =
-        ZipArchive::new(Cursor::new(xlsx_bytes)).expect("rendered bytes must be valid zip");
-    let mut names = HashSet::new();
-    let mut sheet_xml = String::new();
-    let mut workbook_xml = String::new();
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).unwrap();
-        let name = entry.name().unwrap().into_owned();
-        assert!(
-            names.insert(name.to_ascii_lowercase()),
-            "duplicate zip entry {name}"
-        );
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf).unwrap();
-        if name.ends_with(".xml") || name.ends_with(".rels") {
-            let text = String::from_utf8(buf).expect("xml must be utf-8");
-            let mut reader = XmlReader::from_str(&text);
-            let mut event_buf = Vec::new();
-            loop {
-                match reader.read_event_into(&mut event_buf) {
-                    Ok(Event::Eof) => break,
-                    Ok(_) => {}
-                    Err(e) => panic!("malformed XML in {name}: {e}"),
-                }
-                event_buf.clear();
-            }
-            if name == "xl/worksheets/sheet1.xml" {
-                sheet_xml = text;
-            } else if name == "xl/workbook.xml" {
-                workbook_xml = text;
-            }
-        }
-    }
-
-    assert!(names.contains("[content_types].xml"));
-    assert!(names.contains("_rels/.rels"));
-    assert!(names.contains("xl/workbook.xml"));
-    assert!(names.contains("xl/worksheets/sheet1.xml"));
-
-    let mut reader = XmlReader::from_str(&sheet_xml);
-    let mut buf = Vec::new();
-    let mut prev_row: u32 = 0;
-    let mut cur_row: Option<u32> = None;
-    let mut prev_col: Option<usize> = None;
-    let mut min_r = u32::MAX;
-    let mut max_r = 0u32;
-    let mut min_c = usize::MAX;
-    let mut max_c = 0usize;
-    let mut dim_ref: Option<String> = None;
-    let mut merge_refs: Vec<String> = Vec::new();
-    let mut merge_count_attr: Option<usize> = None;
-
-    loop {
-        match reader.read_event_into(&mut buf).unwrap() {
-            Event::Start(e) | Event::Empty(e) => {
-                let tag = e.local_name().as_ref().to_string();
-                match tag.as_str() {
-                    "dimension" => {
-                        for a in e.attributes().flatten() {
-                            if a.key.as_ref() == "ref" {
-                                dim_ref = Some(a.value.as_ref().to_string());
-                            }
-                        }
-                    }
-                    "row" => {
-                        for a in e.attributes().flatten() {
-                            if a.key.as_ref() == "r" {
-                                let r: u32 = a.value.as_ref().parse().unwrap();
-                                assert!(
-                                    r > prev_row,
-                                    "row numbers not strictly ascending: {r} after {prev_row}"
-                                );
-                                prev_row = r;
-                                cur_row = Some(r);
-                                prev_col = None;
-                            }
-                        }
-                    }
-                    "c" => {
-                        for a in e.attributes().flatten() {
-                            if a.key.as_ref() == "r" {
-                                let cref = a.value.as_ref().to_string();
-                                let (col_str, r) = split_cell_ref(&cref).expect("valid cell ref");
-                                let c = col_letters_to_index(col_str);
-                                if let Some(parent_r) = cur_row {
-                                    assert_eq!(
-                                        r, parent_r,
-                                        "cell {cref} row != parent row {parent_r}"
-                                    );
-                                }
-                                if let Some(pc) = prev_col {
-                                    assert!(
-                                        c > pc,
-                                        "cells in row {r} not strictly ascending: {cref}"
-                                    );
-                                }
-                                prev_col = Some(c);
-                                min_r = min_r.min(r);
-                                max_r = max_r.max(r);
-                                min_c = min_c.min(c);
-                                max_c = max_c.max(c);
-                            }
-                        }
-                    }
-                    "mergeCells" => {
-                        for a in e.attributes().flatten() {
-                            if a.key.as_ref() == "count" {
-                                merge_count_attr = Some(a.value.as_ref().parse().unwrap());
-                            }
-                        }
-                    }
-                    "mergeCell" => {
-                        for a in e.attributes().flatten() {
-                            if a.key.as_ref() == "ref" {
-                                merge_refs.push(a.value.as_ref().to_string());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-
-    if let Some(count) = merge_count_attr {
-        assert_eq!(count, merge_refs.len(), "mergeCells count mismatch");
-    }
-
-    if let (Some(dref), true) = (dim_ref, max_r > 0) {
-        let (s, e) = dref.split_once(':').unwrap_or((&dref, &dref));
-        let (sc, sr) = split_cell_ref(s).expect("valid dim start");
-        let (ec, er) = split_cell_ref(e).expect("valid dim end");
-        let sc_i = col_letters_to_index(sc);
-        let ec_i = col_letters_to_index(ec);
-        assert!(
-            sr <= min_r && er >= max_r && sc_i <= min_c && ec_i >= max_c,
-            "dimension {dref} does not cover ({min_r}..={max_r}, {min_c}..={max_c})"
-        );
-    }
-
-    (sheet_xml, workbook_xml)
+    builder.build()
 }
 
 fn arb_template_spec() -> impl Strategy<Value = TemplateSpec> {
@@ -607,7 +405,8 @@ proptest! {
         let rendered = render_template_pure(template_bytes, &scalars, &tables, false)
             .expect("render_template_pure should succeed");
 
-        let (_sheet_xml, workbook_xml) = verify_opc_and_xml_invariants(&rendered);
+        let parts = read_and_validate_ooxml_zip(&rendered);
+        let workbook_xml = &parts["xl/workbook.xml"];
 
         let mut wb = open_bytes_pure(rendered, Some("xlsx"), None)
             .expect("rendered xlsx must be readable by calamine");

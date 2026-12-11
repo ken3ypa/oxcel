@@ -439,108 +439,117 @@ module OoxmlOracle
     root = doc.root
     validate_element_order(root, WORKSHEET_ELEMENT_ORDER, ws_key, errors)
 
+    bounds = validate_sheet_data(ws_key, root.elements["sheetData"], errors)
+    validate_dimension(ws_key, root.elements["dimension"], bounds, errors)
+    validate_merge_cells(ws_key, root.elements["mergeCells"], errors)
+
+    table_parts = root.elements["tableParts"]
+    validate_table_parts(ws_key, table_parts, lower_map, parsed_xmls, errors) if table_parts
+  end
+
+  def validate_sheet_data(ws_key, sheet_data, errors)
+    return nil unless sheet_data
+
     min_row = nil
     max_row = nil
     min_col = nil
     max_col = nil
+    prev_row = 0
 
-    sheet_data = root.elements.find { |el| el.name == "sheetData" }
-    if sheet_data
-      prev_row = 0
-      sheet_data.each_element do |row_el|
-        next unless row_el.name == "row"
+    sheet_data.each_element("row") do |row_el|
+      row_num = parse_ascending_row_num(ws_key, row_el.attributes["r"], prev_row, errors)
+      next if row_num == :invalid
 
-        row_attr = row_el.attributes["r"]
-        row_num = nil
-        if row_attr && !row_attr.empty?
-          unless row_attr.match?(/\A[1-9]\d*\z/)
-            errors << "#{ws_key}: Invalid row number r='#{row_attr}'"
-            next
-          end
-          row_num = row_attr.to_i
-          if row_num <= prev_row
-            errors << "#{ws_key}: Row numbers not strictly ascending (#{row_num} after #{prev_row})"
-          end
-          prev_row = row_num
-        end
+      prev_row = row_num if row_num
+      prev_col = 0
 
-        prev_col = 0
-        row_el.each_element do |cell_el|
-          next unless cell_el.name == "c"
+      row_el.each_element("c") do |cell_el|
+        cell_ref = cell_el.attributes["r"]
+        next if cell_ref.nil? || cell_ref.empty?
 
-          cell_ref = cell_el.attributes["r"]
-          next if cell_ref.nil? || cell_ref.empty?
-
-          parsed = parse_cell_ref(cell_ref)
-          if parsed.nil?
-            errors << "#{ws_key}: Invalid cell reference r='#{cell_ref}'"
-            next
-          end
-          c_row, c_col = parsed
-
-          if row_num && c_row != row_num
-            errors << "#{ws_key}: Cell #{cell_ref} row #{c_row} does not match parent <row r='#{row_num}'>"
-          end
-
-          if c_col <= prev_col
-            errors << "#{ws_key}: Cell columns in row #{row_num || c_row} not strictly ascending (#{cell_ref})"
-          end
-          prev_col = c_col
-
-          min_row = c_row if min_row.nil? || c_row < min_row
-          max_row = c_row if max_row.nil? || c_row > max_row
-          min_col = c_col if min_col.nil? || c_col < min_col
-          max_col = c_col if max_col.nil? || c_col > max_col
-        end
-      end
-    end
-
-    dimension = root.elements.find { |el| el.name == "dimension" }
-    if dimension && (dim_ref = dimension.attributes["ref"]) && !dim_ref.empty?
-      dim_range = parse_range(dim_ref)
-      if dim_range.nil?
-        errors << "#{ws_key}: Invalid <dimension ref='#{dim_ref}'>"
-      elsif min_row
-        d_r1, d_c1, d_r2, d_c2 = dim_range
-        if d_r1 > min_row || d_r2 < max_row || d_c1 > min_col || d_c2 < max_col
-          errors << "#{ws_key}: <dimension ref='#{dim_ref}'> does not cover all cells (rows #{min_row}..#{max_row}, cols #{min_col}..#{max_col})"
-        end
-      end
-    end
-
-    merge_cells = root.elements.find { |el| el.name == "mergeCells" }
-    if merge_cells
-      ranges = []
-      merge_cells.each_element do |mc|
-        next unless mc.name == "mergeCell"
-
-        ref = mc.attributes["ref"]
-        parsed = parse_range(ref)
+        parsed = parse_cell_ref(cell_ref)
         if parsed.nil?
-          errors << "#{ws_key}: Invalid <mergeCell ref='#{ref}'>"
-        else
-          ranges << [ref, parsed]
+          errors << "#{ws_key}: Invalid cell reference r='#{cell_ref}'"
+          next
         end
-      end
+        c_row, c_col = parsed
 
-      count_attr = merge_cells.attributes["count"]
-      if count_attr && !count_attr.empty? && count_attr.to_i != ranges.size
-        errors << "#{ws_key}: <mergeCells count='#{count_attr}'> does not match actual count #{ranges.size}"
-      end
-
-      ranges.each_with_index do |(ref_a, (r1a, c1a, r2a, c2a)), i|
-        ((i + 1)...ranges.size).each do |j|
-          ref_b, (r1b, c1b, r2b, c2b) = ranges[j]
-          if r1a <= r2b && r2a >= r1b && c1a <= c2b && c2a >= c1b
-            errors << "#{ws_key}: Overlapping mergeCells #{ref_a} and #{ref_b}"
-          end
+        if row_num && c_row != row_num
+          errors << "#{ws_key}: Cell #{cell_ref} row #{c_row} does not match parent <row r='#{row_num}'>"
         end
+        if c_col <= prev_col
+          errors << "#{ws_key}: Cell columns in row #{row_num || c_row} not strictly ascending (#{cell_ref})"
+        end
+        prev_col = c_col
+
+        min_row = c_row if min_row.nil? || c_row < min_row
+        max_row = c_row if max_row.nil? || c_row > max_row
+        min_col = c_col if min_col.nil? || c_col < min_col
+        max_col = c_col if max_col.nil? || c_col > max_col
       end
     end
 
-    table_parts = root.elements.find { |el| el.name == "tableParts" }
-    if table_parts
-      validate_table_parts(ws_key, table_parts, lower_map, parsed_xmls, errors)
+    min_row ? [min_row, max_row, min_col, max_col] : nil
+  end
+
+  def parse_ascending_row_num(ws_key, row_attr, prev_row, errors)
+    return nil if row_attr.nil? || row_attr.empty?
+
+    unless row_attr.match?(/\A[1-9]\d*\z/)
+      errors << "#{ws_key}: Invalid row number r='#{row_attr}'"
+      return :invalid
+    end
+    row_num = row_attr.to_i
+    if row_num <= prev_row
+      errors << "#{ws_key}: Row numbers not strictly ascending (#{row_num} after #{prev_row})"
+    end
+    row_num
+  end
+
+  def validate_dimension(ws_key, dimension, bounds, errors)
+    return unless dimension
+
+    dim_ref = dimension.attributes["ref"]
+    return if dim_ref.nil? || dim_ref.empty?
+
+    dim_range = parse_range(dim_ref)
+    if dim_range.nil?
+      errors << "#{ws_key}: Invalid <dimension ref='#{dim_ref}'>"
+    elsif bounds
+      min_row, max_row, min_col, max_col = bounds
+      d_r1, d_c1, d_r2, d_c2 = dim_range
+      if d_r1 > min_row || d_r2 < max_row || d_c1 > min_col || d_c2 < max_col
+        errors << "#{ws_key}: <dimension ref='#{dim_ref}'> does not cover all cells (rows #{min_row}..#{max_row}, cols #{min_col}..#{max_col})"
+      end
+    end
+  end
+
+  def validate_merge_cells(ws_key, merge_cells, errors)
+    return unless merge_cells
+
+    ranges = []
+    merge_cells.each_element("mergeCell") do |mc|
+      ref = mc.attributes["ref"]
+      parsed = parse_range(ref)
+      if parsed.nil?
+        errors << "#{ws_key}: Invalid <mergeCell ref='#{ref}'>"
+      else
+        ranges << [ref, parsed]
+      end
+    end
+
+    count_attr = merge_cells.attributes["count"]
+    if count_attr && !count_attr.empty? && count_attr.to_i != ranges.size
+      errors << "#{ws_key}: <mergeCells count='#{count_attr}'> does not match actual count #{ranges.size}"
+    end
+
+    ranges.each_with_index do |(ref_a, (r1a, c1a, r2a, c2a)), i|
+      ((i + 1)...ranges.size).each do |j|
+        ref_b, (r1b, c1b, r2b, c2b) = ranges[j]
+        if r1a <= r2b && r2a >= r1b && c1a <= c2b && c2a >= c1b
+          errors << "#{ws_key}: Overlapping mergeCells #{ref_a} and #{ref_b}"
+        end
+      end
     end
   end
 
