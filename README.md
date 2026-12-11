@@ -1,4 +1,14 @@
+<div align="center">
+
+<img src="docs/assets/hero.jpg" alt="oxcel — Fast, low-memory Excel for Ruby, powered by Rust" width="100%" />
+
+<br />
+
 # oxcel
+
+**Stop waking up to OOM-killed Sidekiq workers just because someone clicked *"Export to Excel"*.**
+
+*One native Ruby gem — powered by Rust — to read, write, fill, validate, diff, and decrypt spreadsheets without melting RAM or blocking Puma.*
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ken3ypa/oxcel/ci.yml?branch=main&label=CI)](https://github.com/ken3ypa/oxcel/actions/workflows/ci.yml)
 [![Gem Version](https://img.shields.io/gem/v/oxcel)](https://rubygems.org/gems/oxcel)
@@ -6,11 +16,19 @@
 [![Ruby](https://img.shields.io/badge/Ruby-%3E%3D%203.3-CC342D)](https://www.ruby-lang.org/)
 [![License: MIT](https://img.shields.io/github/license/ken3ypa/oxcel)](LICENSE.txt)
 
-Fast, low-memory Excel reader, writer, template filler, and upload validator for Ruby and Rails, backed by Rust (`calamine`, `rust_xlsxwriter`, and RustCrypto).
+[Capabilities](#capabilities) · [Installation](#installation) · [Exporting](#exporting-spreadsheets) · [Templates](#filling-existing-xlsx-templates) · [Reading](#reading-spreadsheets-and-encrypted-workbooks) · [Benchmarks](#benchmarks) · [Migration](#migrating-from-caxlsx-or-roo)
 
-`oxcel` replaces `roo`, `caxlsx`, `rubyXL`, and external password-decryption scripts with a single native gem. On 100,000 rows, it writes 15.8x faster than `caxlsx` in 30 MB peak RSS, reads 35.9x faster than `roo`, and releases Ruby's GVL during I/O, decryption, serialization, and template rendering so Puma and Sidekiq threads keep running.
+</div>
 
-Early `v0.3` release. The public API may change before `1.0`.
+---
+
+> **TL;DR — Why `oxcel`?**
+> - **15.8× faster** writes than `caxlsx` on 100,000 rows — in **~30 MB peak RSS** (constant memory).
+> - **35.9× faster** reads than `roo`, with O(1) streaming and sweep-line merged-cell expansion.
+> - **Zero GVL stalls** — I/O, AES decryption, XML serialization, and template rendering all run off Ruby's GVL so Puma & Sidekiq keep flying.
+> - **One gem instead of four** — replaces `roo`, `caxlsx`, `rubyXL`, and shell-out password-decryption scripts, backed by Rust (`calamine`, `rust_xlsxwriter`, and RustCrypto).
+>
+> *Early `v0.3` release. The public API may evolve before `1.0`.*
 
 ## Contents
 
