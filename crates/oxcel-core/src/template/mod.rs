@@ -1,19 +1,15 @@
-mod formula;
+pub mod formula;
 mod ooxml_parts;
 mod opc;
 mod sheet;
 mod value;
-pub(crate) mod xml;
+pub mod xml;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
-use magnus::{r_hash::ForEach, Error, RArray, RHash, RString, Ruby, Value};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
-
-use crate::error::{file_err, oxcel_err};
-use crate::gvl::without_gvl_checked;
 
 use formula::RowTransformMap;
 use ooxml_parts::{
@@ -27,14 +23,14 @@ use opc::{
     write_zip_bytes,
 };
 use sheet::{plan_worksheet, render_planned_worksheet, PlannedSheet};
-use value::{parse_shared_strings, value_to_template_val};
+use value::parse_shared_strings;
 use xml::{
     detect_xml_prefix, extract_attr, qname, rewrite_tag_elements, strip_xml_element_containing,
 };
 
-pub(crate) use value::TemplateVal;
+pub use value::{normalize_template_float, TemplateVal};
 
-pub(crate) fn render_template_pure(
+pub fn render_template_pure(
     template_bytes: Vec<u8>,
     scalars: &HashMap<String, TemplateVal>,
     tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
@@ -440,61 +436,4 @@ pub(crate) fn render_template_pure(
     }
 
     Ok(out_cursor.into_inner())
-}
-
-pub fn render_template_bytes(
-    ruby: &Ruby,
-    template_bytes: RString,
-    scalars_hash: RHash,
-    tables_hash: RHash,
-    escape_formulas: bool,
-) -> Result<RString, Error> {
-    // SAFETY: We hold Ruby's GVL and immediately copy the bytes into an owned Vec<u8>.
-    let raw_bytes = unsafe { template_bytes.as_slice().to_vec() };
-
-    let mut scalars: HashMap<String, TemplateVal> = HashMap::new();
-    scalars_hash.foreach(|k: String, v: Value| {
-        scalars.insert(k, value_to_template_val(ruby, v)?);
-        Ok(ForEach::Continue)
-    })?;
-
-    let mut tables: HashMap<String, Vec<HashMap<String, TemplateVal>>> = HashMap::new();
-    tables_hash.foreach(|table_name: String, rows_val: Value| {
-        let rows_arr = RArray::from_value(rows_val).ok_or_else(|| {
-            Error::new(
-                ruby.exception_type_error(),
-                format!("template table {table_name:?} must be an Array of Hashes"),
-            )
-        })?;
-        let mut parsed_rows = Vec::with_capacity(rows_arr.len());
-        for row_val in rows_arr {
-            let row_hash = RHash::from_value(row_val).ok_or_else(|| {
-                Error::new(
-                    ruby.exception_type_error(),
-                    format!("each row in template table {table_name:?} must be a Hash"),
-                )
-            })?;
-            let mut row_map = HashMap::new();
-            row_hash.foreach(|col_k: String, col_v: Value| {
-                row_map.insert(col_k, value_to_template_val(ruby, col_v)?);
-                Ok(ForEach::Continue)
-            })?;
-            parsed_rows.push(row_map);
-        }
-        tables.insert(table_name, parsed_rows);
-        Ok(ForEach::Continue)
-    })?;
-
-    let output = without_gvl_checked(ruby, move || {
-        render_template_pure(raw_bytes, &scalars, &tables, escape_formulas)
-    })?
-    .map_err(|msg| {
-        if msg.starts_with("Invalid xlsx zip") {
-            file_err(ruby, msg)
-        } else {
-            oxcel_err(ruby, msg)
-        }
-    })?;
-
-    Ok(ruby.str_from_slice(&output))
 }

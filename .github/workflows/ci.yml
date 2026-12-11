@@ -61,7 +61,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ruby-${{ matrix.ruby }}
-      - run: cargo clippy --manifest-path ext/oxcel/Cargo.toml -- -D warnings
+      - run: cargo test -p oxcel-core
+      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy -p oxcel-core --all-targets -- -D warnings
       - run: bundle exec rake test
       - run: rbs -r date -r time -I sig validate
 

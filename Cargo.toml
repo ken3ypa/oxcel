@@ -1,5 +1,5 @@
 [workspace]
-members = ["ext/oxcel"]
+members = ["crates/oxcel-core", "ext/oxcel"]
 resolver = "2"
 
 [workspace.lints.rust]

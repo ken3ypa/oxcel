@@ -549,16 +549,26 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "oxcel"
 version = "0.3.0"
 dependencies = [
+ "calamine",
+ "chrono",
+ "magnus",
+ "oxcel-core",
+ "rb-sys",
+ "rust_xlsxwriter",
+ "zeroize",
+]
+
+[[package]]
+name = "oxcel-core"
+version = "0.3.0"
+dependencies = [
  "aes",
  "calamine",
  "cbc",
  "cfb",
  "chrono",
  "ecb",
- "magnus",
  "quick-xml",
- "rb-sys",
- "rust_xlsxwriter",
  "sha1",
  "sha2",
  "zeroize",
