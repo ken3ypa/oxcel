@@ -328,6 +328,7 @@ pub fn checked_add_merge_budget(total_cells: &mut u64, d: Dimensions) -> Result<
     Ok(())
 }
 
+#[derive(Debug)]
 pub enum OpenError {
     UnsupportedFormat(String),
     IoOrFormat(String),

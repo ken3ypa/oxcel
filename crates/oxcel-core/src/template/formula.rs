@@ -5,7 +5,8 @@ use super::xml::{
     replace_attr_value, unwrap_cdata, xml_escape_text,
 };
 
-pub(super) struct RowTransformMap {
+#[derive(Clone, Debug, Default)]
+pub struct RowTransformMap {
     pub(super) mapped: HashMap<u32, (u32, u32)>,
     pub(super) deleted: HashSet<u32>,
     deltas: Vec<(u32, i64)>,
@@ -13,16 +14,11 @@ pub(super) struct RowTransformMap {
 }
 
 impl RowTransformMap {
-    pub(super) fn new() -> Self {
-        Self {
-            mapped: HashMap::new(),
-            deleted: HashSet::new(),
-            deltas: Vec::new(),
-            has_shifts_flag: false,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub(super) fn record_mapped(&mut self, orig: u32, first: u32, last: u32, row_delta: i64) {
+    pub fn record_mapped(&mut self, orig: u32, first: u32, last: u32, row_delta: i64) {
         if first != orig || last != orig {
             self.has_shifts_flag = true;
         }
@@ -30,7 +26,7 @@ impl RowTransformMap {
         self.record_delta(orig, row_delta);
     }
 
-    pub(super) fn record_deleted(&mut self, orig: u32, row_delta: i64) {
+    pub fn record_deleted(&mut self, orig: u32, row_delta: i64) {
         self.has_shifts_flag = true;
         self.deleted.insert(orig);
         self.record_delta(orig, row_delta);
@@ -42,15 +38,15 @@ impl RowTransformMap {
         }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.mapped.is_empty() && self.deleted.is_empty()
     }
 
-    pub(super) fn has_shifts(&self) -> bool {
+    pub fn has_shifts(&self) -> bool {
         self.has_shifts_flag
     }
 
-    pub(super) fn delta_before(&self, r: u32) -> i64 {
+    pub fn delta_before(&self, r: u32) -> i64 {
         let idx = self.deltas.partition_point(|&(orig, _)| orig < r);
         if idx == 0 {
             0
@@ -59,7 +55,7 @@ impl RowTransformMap {
         }
     }
 
-    pub(super) fn map_start(&self, r: u32) -> Option<u32> {
+    pub fn map_start(&self, r: u32) -> Option<u32> {
         if let Some(&(first, _)) = self.mapped.get(&r) {
             return Some(first);
         }
@@ -81,7 +77,7 @@ impl RowTransformMap {
         Some(shift_row_num(r, self.delta_before(r)))
     }
 
-    pub(super) fn map_end(&self, r: u32) -> Option<u32> {
+    pub fn map_end(&self, r: u32) -> Option<u32> {
         if let Some(&(_, last)) = self.mapped.get(&r) {
             return Some(last);
         }
@@ -104,7 +100,7 @@ impl RowTransformMap {
     }
 }
 
-pub(super) fn shift_row_num_checked(orig: u32, delta: i64) -> Result<u32, String> {
+pub fn shift_row_num_checked(orig: u32, delta: i64) -> Result<u32, String> {
     let shifted = i64::from(orig) + delta;
     if shifted > 1_048_576 {
         return Err("Template expansion exceeds Excel limit of 1,048,576 rows".to_string());
@@ -117,7 +113,7 @@ pub(super) fn shift_row_num_checked(orig: u32, delta: i64) -> Result<u32, String
     }
 }
 
-pub(super) fn shift_row_num(orig: u32, delta: i64) -> u32 {
+pub fn shift_row_num(orig: u32, delta: i64) -> u32 {
     let shifted = i64::from(orig) + delta;
     if shifted <= 1 {
         1
@@ -126,7 +122,7 @@ pub(super) fn shift_row_num(orig: u32, delta: i64) -> u32 {
     }
 }
 
-pub(super) fn col_index_to_letters(index: usize) -> String {
+pub fn col_index_to_letters(index: usize) -> String {
     let mut n = index + 1;
     let mut chars = Vec::new();
     while n > 0 {
@@ -137,7 +133,7 @@ pub(super) fn col_index_to_letters(index: usize) -> String {
     chars.into_iter().rev().collect()
 }
 
-pub(super) fn col_letters_to_index(col: &str) -> usize {
+pub fn col_letters_to_index(col: &str) -> usize {
     let mut acc = 0usize;
     for b in col.bytes() {
         if b.is_ascii_alphabetic() {
@@ -149,7 +145,7 @@ pub(super) fn col_letters_to_index(col: &str) -> usize {
     acc.saturating_sub(1)
 }
 
-pub(super) fn split_cell_ref(cell_ref: &str) -> Option<(&str, u32)> {
+pub fn split_cell_ref(cell_ref: &str) -> Option<(&str, u32)> {
     let bytes = cell_ref.as_bytes();
     let mut split_idx = 0;
     while split_idx < bytes.len() && bytes[split_idx].is_ascii_alphabetic() {
@@ -236,7 +232,7 @@ fn is_whole_col_range(range_str: &str) -> bool {
     }
 }
 
-pub(super) fn shift_a1_range(range_str: &str, row_map: &RowTransformMap) -> Option<String> {
+pub fn shift_a1_range(range_str: &str, row_map: &RowTransformMap) -> Option<String> {
     if is_whole_col_range(range_str) {
         return Some(range_str.to_string());
     }
@@ -778,7 +774,7 @@ fn map_row_range(
     })
 }
 
-pub(super) fn rewrite_formula_refs(
+pub fn rewrite_formula_refs(
     formula: &str,
     row_map: &RowTransformMap,
     current_sheet_lower: Option<&str>,
@@ -1279,4 +1275,105 @@ pub(super) fn materialize_shared_follower(
     out.push_str(&format!("<{f_tag}>{escaped}</{f_tag}>"));
     out.push_str(&inner_xml[replace_end..]);
     out
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn kani_col_index_letters_bijection() {
+        let idx: usize = kani::any();
+        kani::assume(idx < 16_384);
+        let letters = col_index_to_letters(idx);
+        assert!(!letters.is_empty());
+        assert_eq!(col_letters_to_index(&letters), idx);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn kani_split_cell_ref_roundtrip() {
+        let col_idx: usize = kani::any();
+        let row: u32 = kani::any();
+        kani::assume(col_idx < 702);
+        kani::assume((1..=1_048_576).contains(&row));
+        let col = col_index_to_letters(col_idx);
+        let cell_ref = format!("{col}{row}");
+        let parsed = split_cell_ref(&cell_ref);
+        assert_eq!(parsed, Some((col.as_str(), row)));
+    }
+
+    #[kani::proof]
+    fn kani_shift_row_num_checked_bounds() {
+        let orig: u32 = kani::any();
+        let delta: i64 = kani::any();
+        kani::assume((1..=1_048_576).contains(&orig));
+        kani::assume((-1_048_576..=1_048_576).contains(&delta));
+        match shift_row_num_checked(orig, delta) {
+            Ok(shifted) => {
+                assert!((1..=1_048_576).contains(&shifted));
+            }
+            Err(_) => {
+                assert!(i64::from(orig) + delta > 1_048_576);
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn kani_row_transform_map_monotonicity() {
+        let counts: [u32; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        for c in counts {
+            kani::assume(c <= 3);
+        }
+
+        let mut map = RowTransformMap::new();
+        let mut cur_new: u32 = 1;
+        let mut delta: i64 = 0;
+
+        for (i, &count) in counts.iter().enumerate() {
+            let orig = (i as u32) + 1;
+            if count == 0 {
+                delta -= 1;
+                map.record_deleted(orig, delta);
+            } else {
+                let first = cur_new;
+                let last = cur_new + count - 1;
+                delta += i64::from(count) - 1;
+                map.record_mapped(orig, first, last, delta);
+                cur_new += count;
+            }
+        }
+
+        let r1: u32 = kani::any();
+        let r2: u32 = kani::any();
+        kani::assume((1..=6).contains(&r1));
+        kani::assume((1..=6).contains(&r2));
+        kani::assume(r1 < r2);
+
+        if let (Some(s1), Some(s2)) = (map.map_start(r1), map.map_start(r2)) {
+            assert!(s1 <= s2);
+            assert!((1..=1_048_576).contains(&s1));
+            assert!((1..=1_048_576).contains(&s2));
+        }
+        if let (Some(e1), Some(e2)) = (map.map_end(r1), map.map_end(r2)) {
+            assert!(e1 <= e2);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn kani_deleted_row_becomes_ref_error_and_absolute_pinned() {
+        let mut map = RowTransformMap::new();
+        map.record_mapped(1, 1, 1, 0);
+        map.record_deleted(2, -1);
+        map.record_mapped(3, 2, 2, -1);
+
+        let rewritten_del = rewrite_formula_refs("SUM(B2:B2)+$A$1", &map, None, None, None);
+        assert_eq!(rewritten_del, "SUM(#REF!)+$A$1");
+
+        let range_del = shift_a1_range("A2:C2", &map);
+        assert!(range_del.is_none());
+    }
 }
