@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/hero.jpg" alt="oxcel: Fast, low-memory Excel for Ruby powered by Rust" width="100%" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg" />
+  <img src="docs/assets/logo-light.svg" alt="oxcel" width="220" />
+</picture>
 
-<br />
-
-# oxcel
-
-Fast, constant-memory Excel (XLSX, XLS, XLSB, ODS) reader, writer, validator, and template engine for Ruby, backed by Rust.
+<p>Fast, constant-memory Excel (XLSX, XLS, XLSB, ODS) reader, writer, validator, and template engine for Ruby, backed by Rust.</p>
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ken3ypa/oxcel/ci.yml?branch=main&label=CI)](https://github.com/ken3ypa/oxcel/actions/workflows/ci.yml)
 [![Gem Version](https://img.shields.io/gem/v/oxcel)](https://rubygems.org/gems/oxcel)
