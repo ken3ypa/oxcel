@@ -10,6 +10,7 @@ gem "rexml"
 gem "caxlsx", "~> 4.5"
 gem "fast_excel"
 gem "write_xlsx"
+gem "xlsxtream"
 
 # Read benchmarks
 gem "roo", "~> 4.0"

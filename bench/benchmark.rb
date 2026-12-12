@@ -108,6 +108,17 @@ if ENV["OXCEL_BENCH_CASE"]
       ws.write_row(i + 1, 0, [i + 1, "顧客 #{i + 1}", "user#{i + 1}@example.com", (i + 1) * 120.5, true, "メモ文字列 #{i}"])
     end
     wb.close
+  when "xlsxtream_write"
+    require "xlsxtream"
+    version = gem_version_of("xlsxtream")
+    Xlsxtream::Workbook.open(target_path) do |xlsx|
+      xlsx.write_worksheet("Data") do |sheet|
+        sheet << %w[id name email amount active note]
+        ROWS.times do |i|
+          sheet << [i + 1, "顧客 #{i + 1}", "user#{i + 1}@example.com", (i + 1) * 120.5, true, "メモ文字列 #{i}"]
+        end
+      end
+    end
   when "rubyxl_write"
     require "rubyXL"
     require "rubyXL/convenience_methods"
@@ -189,6 +200,7 @@ WRITE_CASES = [
   ["oxcel_write", "Oxcel.write (constant_memory)", nil],
   ["oxcel_exporter_write", "Oxcel::Exporter (declarative)", nil],
   ["fast_excel_write", "fast_excel (constant_memory)", "fast_excel"],
+  ["xlsxtream_write", "xlsxtream (streaming)", "xlsxtream"],
   ["caxlsx_write", "caxlsx", "caxlsx"],
   ["write_xlsx_write", "write_xlsx", "write_xlsx"],
   ["rubyxl_write", "rubyXL", "rubyXL"]

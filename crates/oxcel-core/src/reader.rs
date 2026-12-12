@@ -19,7 +19,7 @@ pub const MAX_ZIP_ENTRIES: usize = 10_000;
 pub const MAX_ZIP_ENTRY_UNCOMPRESSED: u64 = 256 * 1024 * 1024;
 pub const MAX_ZIP_TOTAL_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
 pub const MAX_ZIP_RATIO_THRESHOLD_BYTES: u64 = 10 * 1024 * 1024;
-pub const MAX_ZIP_COMPRESSION_RATIO: u64 = 200;
+pub const MAX_ZIP_COMPRESSION_RATIO: u64 = 500;
 pub const MAX_OLE2_ENCRYPTED_FILE_BYTES: u64 = 528 * 1024 * 1024;
 
 pub fn preflight_zip_check<R: Read + Seek>(reader: &mut R) -> Result<(), String> {
@@ -75,11 +75,18 @@ pub fn preflight_zip_check_with_limit<R: Read + Seek>(
                     "ZIP entry exceeds safety uncompressed size limit ({effective_uncompressed} bytes > {entry_limit} bytes; pass max_uncompressed_size: to raise the limit)"
                 ));
             }
-            if effective_uncompressed > MAX_ZIP_RATIO_THRESHOLD_BYTES
-                && (compressed == 0
-                    || effective_uncompressed / compressed > MAX_ZIP_COMPRESSION_RATIO)
-            {
-                return Err("ZIP entry exceeds safety compression ratio limit".to_string());
+            if effective_uncompressed > MAX_ZIP_RATIO_THRESHOLD_BYTES {
+                if compressed == 0 {
+                    return Err("ZIP entry exceeds safety compression ratio limit".to_string());
+                }
+                if max_entry_uncompressed.is_none()
+                    && effective_uncompressed / compressed > MAX_ZIP_COMPRESSION_RATIO
+                {
+                    return Err(
+                        "ZIP entry exceeds safety compression ratio limit (pass max_uncompressed_size: to override)"
+                            .to_string(),
+                    );
+                }
             }
             total_uncompressed = total_uncompressed
                 .checked_add(effective_uncompressed)
