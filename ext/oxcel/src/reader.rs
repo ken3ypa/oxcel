@@ -128,21 +128,22 @@ fn time_of_day_to_ruby(
     Ok(ruby.float_from_f64(serial).as_value())
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "guarded by is_finite and strict i64 range bounds"
-)]
 fn excel_duration_to_ruby(ruby: &Ruby, serial: f64) -> Result<Value, Error> {
-    let total_usec_f = (serial * 86_400_000_000.0).round();
-    if total_usec_f.is_finite()
-        && total_usec_f >= (i64::MIN as f64)
-        && total_usec_f < (i64::MAX as f64)
-    {
+    if let Some(total_usec) = oxcel_core::value::serial_to_duration_usec(serial) {
         if let Ok(oxcel_mod) = ruby.class_object().const_get::<_, magnus::RModule>("Oxcel") {
             if let Ok(dur_cls) = oxcel_mod.const_get::<_, RClass>("Duration") {
-                return dur_cls.funcall("from_microseconds", (total_usec_f as i64,));
+                return dur_cls.funcall("from_microseconds", (total_usec,));
             }
         }
+    }
+    Ok(ruby.float_from_f64(serial).as_value())
+}
+
+fn excel_time_of_day_to_ruby(ruby: &Ruby, serial: f64) -> Result<Value, Error> {
+    if let Some((hour, minute, second, usec)) =
+        oxcel_core::value::serial_to_time_of_day_parts(serial)
+    {
+        return time_of_day_to_ruby(ruby, hour, minute, second, usec);
     }
     Ok(ruby.float_from_f64(serial).as_value())
 }
@@ -155,14 +156,13 @@ fn excel_datetime_to_ruby(ruby: &Ruby, dt: &ExcelDateTime) -> Result<Value, Erro
     if dt.is_duration() {
         return excel_duration_to_ruby(ruby, serial);
     }
+    if (0.0..1.0).contains(&serial) {
+        return excel_time_of_day_to_ruby(ruby, serial);
+    }
     if !(0.0..2_958_466.0).contains(&serial) {
         return Ok(ruby.float_from_f64(serial).as_value());
     }
     if let Some(ndt) = dt.as_datetime() {
-        if ndt.year() == 1899 && serial < 1.0 {
-            let usec = (ndt.nanosecond() / 1_000).min(999_999);
-            return time_of_day_to_ruby(ruby, ndt.hour(), ndt.minute(), ndt.second(), usec);
-        }
         if !(1900..=9999).contains(&ndt.year()) {
             return Ok(ruby.float_from_f64(serial).as_value());
         }

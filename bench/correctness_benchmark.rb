@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require "json"
+require "rexml/document"
 require "tempfile"
 require "oxcel"
+require_relative "../test/support/ooxml_oracle"
 
 ROWS = Integer(ENV.fetch("ROWS", "100000"))
 JSON_OUTPUT = ENV["JSON"] == "1"
@@ -23,6 +25,66 @@ end
 
 def read_with_oxcel(path)
   Oxcel.read(path, coerce_integers: true)
+end
+
+def inspect_first_row_xml(path)
+  errors = []
+  entries = OoxmlOracle.extract_zip_entries(File.binread(path), errors)
+  return nil unless errors.empty?
+
+  lower_map = entries.keys.each_with_object({}) { |k, acc| acc[k.downcase] = k }
+
+  shared_strings = []
+  if (sst_key = lower_map["xl/sharedstrings.xml"])
+    sst_doc = REXML::Document.new(entries[sst_key])
+    sst_doc.elements.each("//si") do |si|
+      parts = []
+      si.elements.each(".//t") { |t| parts << (t.text || "") }
+      shared_strings << parts.join
+    end
+  end
+
+  quote_prefix_xfs = {}
+  if (styles_key = lower_map["xl/styles.xml"])
+    styles_doc = REXML::Document.new(entries[styles_key])
+    styles_doc.elements.each("//cellXfs/xf") do |xf|
+      idx = quote_prefix_xfs.size
+      quote_prefix_xfs[idx] = (xf.attributes["quotePrefix"] == "1")
+    end
+  end
+
+  ws_key = lower_map["xl/worksheets/sheet1.xml"] ||
+           entries.keys.find { |k| k.downcase.start_with?("xl/worksheets/sheet") && k.downcase.end_with?(".xml") }
+  return nil unless ws_key
+
+  ws_doc = REXML::Document.new(entries[ws_key])
+  first_row = ws_doc.elements["//sheetData/row"]
+  return [] unless first_row
+
+  cells = []
+  first_row.elements.each("c") do |c|
+    type = c.attributes["t"]
+    style_attr = c.attributes["s"]
+    raw_v = c.elements["v"]&.text
+    resolved_text = case type
+                    when "s"
+                      raw_v ? shared_strings[raw_v.to_i] : nil
+                    when "inlineStr"
+                      parts = []
+                      c.elements.each("is//t") { |t| parts << (t.text || "") }
+                      parts.join
+                    else
+                      raw_v
+                    end
+    cells << {
+      type: type,
+      has_formula: !c.elements["f"].nil?,
+      quote_prefix: style_attr ? !!quote_prefix_xfs[style_attr.to_i] : false,
+      raw_v: raw_v,
+      resolved_text: resolved_text
+    }
+  end
+  cells
 end
 
 def write_rows_with_gem(gem_key, path, rows)
@@ -101,9 +163,18 @@ def check_large_integers(gem_key)
   with_tmp_xlsx do |path|
     write_rows_with_gem(gem_key, path, [LARGE_INTEGERS])
     got = read_with_oxcel(path).first
+    xml_cells = inspect_first_row_xml(path)
     expected_str = LARGE_INTEGERS.map(&:to_s)
     exact_match = got == LARGE_INTEGERS || got == expected_str
-    exact_match ? "PASS" : "FAIL (rounded)"
+    if exact_match
+      all_string_xml = xml_cells && xml_cells.size == expected_str.size &&
+                       xml_cells.all? { |c| %w[s inlineStr str].include?(c[:type]) }
+      all_string_xml ? "PASS (string)" : "PASS"
+    elsif xml_cells && xml_cells.map { |c| c[:raw_v] } == expected_str
+      "WARN (xml exact, f64 rounded)"
+    else
+      "FAIL (rounded)"
+    end
   end
 rescue Oxcel::DataLossError
   "GUARD (raise)"
@@ -134,8 +205,16 @@ def check_formula_escaping(gem_key)
   with_tmp_xlsx do |path|
     write_rows_with_gem(gem_key, path, [FORMULA_PAYLOADS])
     got = read_with_oxcel(path).first
-    expected = FORMULA_PAYLOADS.map { |s| "'#{s}" }
-    got == expected ? "PASS (escaped)" : "NO (unescaped)"
+    xml_cells = inspect_first_row_xml(path)
+    if xml_cells && xml_cells.any? { |c| c[:has_formula] }
+      "FAIL (formula)"
+    elsif got == FORMULA_PAYLOADS.map { |s| "'#{s}" }
+      "PASS (apostrophe)"
+    elsif xml_cells && xml_cells.size == FORMULA_PAYLOADS.size && xml_cells.all? { |c| c[:quote_prefix] }
+      "PASS (quotePrefix)"
+    else
+      "NO (unescaped)"
+    end
   end
 rescue StandardError
   "FAIL"

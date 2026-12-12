@@ -212,6 +212,268 @@ class CrossApiInvariantTest < Minitest::Test
     assert_equal [{ sku: "ITEM-002", note: nil }], tie_result.rows
   end
 
+  def test_exporter_to_bytes_and_write_to_enforce_identical_policies
+    big_int = (1 << 53) + 7
+    long_str = "x" * 32_800
+    formula_str = "=SUM(A1:A2)"
+
+    strict_cls = Class.new do
+      include Oxcel::Exporter
+
+      sheet_name "Strict"
+      strict true
+      escape_formulas true
+      column :val
+    end
+
+    assert_raises(Oxcel::DataLossError) { strict_cls.new([{ val: big_int }]).to_bytes }
+    assert_raises(Oxcel::DataLossError) do
+      Oxcel.to_bytes { |wb| strict_cls.new([{ val: big_int }]).write_to(wb) }
+    end
+
+    assert_raises(Oxcel::DataLossError) { strict_cls.new([{ val: long_str }]).to_bytes }
+    assert_raises(Oxcel::DataLossError) do
+      Oxcel.to_bytes { |wb| strict_cls.new([{ val: long_str }]).write_to(wb) }
+    end
+
+    mixed_cls = Class.new do
+      include Oxcel::Exporter
+
+      sheet_name "Mixed"
+      strict true
+      large_integers :string
+      escape_formulas true
+      column :val
+    end
+
+    rows = [{ val: big_int }, { val: formula_str }]
+    direct_bytes = mixed_cls.new(rows).to_bytes
+    write_to_bytes = Oxcel.to_bytes { |wb| mixed_cls.new(rows).write_to(wb) }
+
+    assert_equal Oxcel.read(StringIO.new(direct_bytes)), Oxcel.read(StringIO.new(write_to_bytes))
+    assert_equal [["val"], [big_int.to_s], ["'=SUM(A1:A2)"]], Oxcel.read(StringIO.new(write_to_bytes))
+
+    assert_raises(Oxcel::DataLossError) { mixed_cls.new([{ val: long_str }]).to_bytes }
+    assert_raises(Oxcel::DataLossError) do
+      Oxcel.to_bytes { |wb| mixed_cls.new([{ val: long_str }]).write_to(wb) }
+    end
+
+    restored_bytes = Oxcel.to_bytes(constant_memory: false) do |wb|
+      strict_cls.new([{ val: "ok" }]).write_to(wb)
+      wb.add_sheet("After") do |s|
+        s.add_row([big_int, long_str, formula_str])
+      end
+    end
+    after_rows = Oxcel.read(StringIO.new(restored_bytes), sheet: "After")
+    assert_equal formula_str, after_rows[0][2]
+    assert_equal 32_767, after_rows[0][1].length
+  end
+
+  def test_time_of_day_microsecond_roundtrip_invariant
+    samples = [
+      Oxcel::TimeOfDay.new(0, 0, 0, 0),
+      Oxcel::TimeOfDay.new(0, 0, 0, 1),
+      Oxcel::TimeOfDay.new(9, 30, 15, 500_000),
+      Oxcel::TimeOfDay.new(12, 0, 0, 123_456),
+      Oxcel::TimeOfDay.new(23, 59, 59, 999_000),
+      Oxcel::TimeOfDay.new(23, 59, 59, 999_999)
+    ]
+
+    [false, true].each do |cm|
+      bytes = Oxcel.to_bytes(constant_memory: cm) do |wb|
+        wb.add_sheet("Times") do |s|
+          samples.each { |tod| s.add_row([tod]) }
+        end
+      end
+      assert_valid_xlsx(bytes, "time_of_day cm=#{cm}")
+
+      read_rows = Oxcel.read(StringIO.new(bytes), sheet: "Times").map(&:first)
+      stream_rows = []
+      Oxcel.open_bytes(bytes) do |r|
+        r.each_row("Times") { |row| stream_rows << row.first }
+      end
+
+      [read_rows, stream_rows].each do |actual_list|
+        assert_equal samples.size, actual_list.size
+        samples.zip(actual_list).each do |expected, actual|
+          assert_instance_of Oxcel::TimeOfDay, actual, "cm=#{cm} expected TimeOfDay for #{expected}"
+          assert_equal expected, actual, "cm=#{cm} microsecond mismatch for #{expected}"
+        end
+      end
+    end
+  end
+
+  def test_error_workbook_never_drops_source_rows_invariant
+    schema_cls = Class.new do
+      include Oxcel::Schema
+
+      column :code, header: "Code", type: :string, required: true
+      column :qty, header: "Qty", type: :integer, required: true
+    end
+
+    missing_header_rows = [
+      ["Code"],
+      ["A-1"],
+      ["A-2"],
+      ["A-3"]
+    ]
+    missing_bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("Orders") { |s| missing_header_rows.each { |r| s.add_row(r) } }
+    end
+    missing_res = schema_cls.import(StringIO.new(missing_bytes))
+    assert missing_res.invalid?
+    assert_equal [:missing_header], missing_res.errors.map(&:code)
+    missing_err_wb = missing_res.error_workbook
+    assert_equal missing_header_rows, Oxcel.read(StringIO.new(missing_err_wb), sheet: "Orders")
+
+    unmatched_rows = [
+      ["Foo", "Bar"],
+      ["x", "y"],
+      ["p", "q"]
+    ]
+    unmatched_bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("Unmatched") { |s| unmatched_rows.each { |r| s.add_row(r) } }
+    end
+    unmatched_res = schema_cls.import(StringIO.new(unmatched_bytes))
+    assert unmatched_res.invalid?
+    unmatched_err_wb = unmatched_res.error_workbook
+    assert_equal unmatched_rows, Oxcel.read(StringIO.new(unmatched_err_wb), sheet: "Unmatched")
+
+    mixed_rows = [
+      ["Code", "Qty"],
+      ["A-1", "bad1"],
+      ["A-2", "bad2"],
+      ["A-3", 10],
+      ["A-4", "bad3"],
+      ["A-5", 20]
+    ]
+    mixed_bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("Batch") { |s| mixed_rows.each { |r| s.add_row(r) } }
+    end
+
+    [0, 1].each do |limit|
+      trunc_res = schema_cls.import(StringIO.new(mixed_bytes), max_errors: limit)
+      assert trunc_res.invalid?
+      assert trunc_res.truncated?
+      assert_equal limit, trunc_res.error_count
+      trunc_err_wb = trunc_res.error_workbook
+      assert_equal mixed_rows, Oxcel.read(StringIO.new(trunc_err_wb), sheet: "Batch")
+    end
+  end
+
+  def test_duplicate_headers_last_consistency_between_each_hash_and_schema_import
+    bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("Dup") do |s|
+        s.add_row(["Name", "Amount", "Name", "Amount"])
+        s.add_row(["first_a", 10, "last_a", 100])
+        s.add_row(["first_b", 20, "last_b", 200])
+      end
+    end
+
+    hash_rows = Oxcel.each_hash(StringIO.new(bytes), sheet: "Dup", duplicate_headers: :last).to_a
+
+    [1, :auto].each do |hrow|
+      schema_cls = Class.new do
+        include Oxcel::Schema
+
+        header_row hrow
+        column :name, header: "Name", type: :string
+        column :amount, header: "Amount", type: :integer
+      end
+
+      res = schema_cls.import(StringIO.new(bytes), sheet: "Dup", duplicate_headers: :last)
+      assert res.valid?, "header_row=#{hrow} errors: #{res.errors.map(&:to_s)}"
+      expected = hash_rows.map { |h| { name: h["Name"], amount: h["Amount"] } }
+      assert_equal expected, res.rows
+      assert_equal [{ name: "last_a", amount: 100 }, { name: "last_b", amount: 200 }], res.rows
+    end
+  end
+
+  def test_strict_schema_accepts_distinct_exact_headers_with_parenthetical_suffixes
+    schema_cls = Class.new do
+      include Oxcel::Schema
+
+      column :net, header: "金額", type: :integer, required: true
+      column :gross, header: "金額（税込）", type: :integer, required: true
+    end
+
+    bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("Prices") do |s|
+        s.add_row(["金額", "金額（税込）"])
+        s.add_row([1000, 1100])
+      end
+    end
+
+    res = schema_cls.import(StringIO.new(bytes), strict: true)
+    assert res.valid?, "Expected distinct exact headers to pass strict mode, got: #{res.errors.map(&:to_s)}"
+    assert_equal [{ net: 1000, gross: 1100 }], res.rows
+
+    ambiguous_schema = Class.new do
+      include Oxcel::Schema
+
+      column :net, header: "金額", type: :integer, required: true
+    end
+
+    ambiguous_bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("Prices") do |s|
+        s.add_row(["金額", "金額（円）"])
+        s.add_row([1000, 2000])
+      end
+    end
+
+    assert_raises(Oxcel::DuplicateHeaderError) do
+      ambiguous_schema.import(StringIO.new(ambiguous_bytes), strict: true)
+    end
+  end
+
+  def test_duration_constructor_sign_equivalence_invariant
+    assert_equal Oxcel::Duration.new(seconds: -1800), Oxcel::Duration.new(min: -30)
+    assert_equal Oxcel::Duration.new(hours: 0, min: -30), Oxcel::Duration.new(min: -30)
+    assert_equal Oxcel::Duration.new(seconds: -45), Oxcel::Duration.new(sec: -45)
+    assert_equal Oxcel::Duration.from_microseconds(-250_000), Oxcel::Duration.new(usec: -250_000)
+    assert_equal(
+      Oxcel::Duration.from_microseconds(-((5415 * 1_000_000) + 500)),
+      Oxcel::Duration.new(hours: -1, min: -30, sec: -15, usec: -500)
+    )
+    assert Oxcel::Duration.new(min: -30).negative?
+    assert_equal "-00:30:00", Oxcel::Duration.new(min: -30).to_s
+
+    assert_raises(ArgumentError) { Oxcel::Duration.new(hours: -1, min: 30) }
+    assert_raises(ArgumentError) { Oxcel::Duration.new(min: -1, sec: 1) }
+    assert_raises(ArgumentError) { Oxcel::Duration.new(hours: 1, usec: -1) }
+  end
+
+  def test_schema_signed_string_in_values_roundtrip_and_formula_safety
+    schema_cls = Class.new do
+      include Oxcel::Schema
+
+      column :code, header: "Code", type: :string, in: %w[-1 +2 -3.5 +0.25]
+    end
+
+    bytes = schema_cls.template_bytes(sample_rows: [
+      { code: "-1" },
+      { code: "+2" },
+      { code: "-3.5" },
+      { code: "+0.25" }
+    ])
+    assert_valid_xlsx(bytes, "schema signed string in values")
+
+    result = schema_cls.import(StringIO.new(bytes))
+    assert result.valid?, "Expected valid roundtrip for signed strings, got: #{result.errors.map(&:to_s)}"
+    assert_equal(
+      [{ code: "-1" }, { code: "+2" }, { code: "-3.5" }, { code: "+0.25" }],
+      result.rows
+    )
+
+    formula_bytes = Oxcel.to_bytes(escape_formulas: true) do |wb|
+      wb.add_sheet("Check") do |s|
+        s.add_row(["-1", "+2", "=SUM(A1:A2)", "+cmd|' /C calc'!A0", "-2+3", "@SUM(1,2)"])
+      end
+    end
+    row = Oxcel.read(StringIO.new(formula_bytes), sheet: "Check").first
+    assert_equal ["-1", "+2", "'=SUM(A1:A2)", "'+cmd|' /C calc'!A0", "'-2+3", "'@SUM(1,2)"], row
+  end
+
   private
 
   def read_single_col(bytes)

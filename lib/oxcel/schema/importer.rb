@@ -165,7 +165,6 @@ module Oxcel
               errors << err
             end
           end
-          break if truncated
         end
 
         Result.new(
@@ -281,6 +280,7 @@ module Oxcel
 
           missing_required = @columns.select { |col| col.required && !col_map.key?(col.name) }
           unless missing_required.empty?
+            collect_source_rows(reader, target_sheet, source_rows)
             err_line = header_line || (@config.header_row.is_a?(Integer) ? @config.header_row : 1)
             missing_errors = missing_required.map do |col|
               params = { header: col.header.inspect }
@@ -299,6 +299,7 @@ module Oxcel
           end
 
           if !@columns.empty? && col_map.empty?
+            collect_source_rows(reader, target_sheet, source_rows)
             err_line = header_line || (@config.header_row.is_a?(Integer) ? @config.header_row : 1)
             yield(
               {},
@@ -319,7 +320,10 @@ module Oxcel
             return
           end
 
-          return if header_line.nil?
+          if header_line.nil?
+            collect_source_rows(reader, target_sheet, source_rows)
+            return
+          end
 
           unstripped_indices = build_unstripped_indices(col_map)
           seen_unique = build_unique_trackers
@@ -345,6 +349,20 @@ module Oxcel
             )
             yield record, row_errors, line_num, false
           end
+        end
+      end
+
+      def collect_source_rows(reader, target_sheet, source_rows)
+        return unless source_rows
+
+        reader.each_row(
+          target_sheet,
+          coerce_integers: true,
+          skip_empty: false,
+          expand_merged: @config.expand_merged,
+          preserve_leading_empty: true
+        ) do |raw_row|
+          source_rows << raw_row
         end
       end
 

@@ -7,6 +7,70 @@ pub const MAX_EXCEL_STRING_UTF16_UNITS: usize = 32_767;
 /// Maximum absolute integer representable without precision loss in IEEE 754 f64 (2^53).
 pub const MAX_SAFE_EXCEL_INTEGER: u64 = 1u64 << 53;
 
+/// Number of microseconds in a 24-hour day.
+pub const USEC_PER_DAY: u64 = 86_400_000_000;
+
+/// Converts an Excel fractional day serial in `[0.0, 1.0)` into `(hour, minute, second, usec)`.
+/// Returns `None` if `serial` is outside `[0.0, 1.0)` or non-finite.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "serial is validated to [0.0, 1.0) so rounded microseconds fit in u64 and components fit in u32"
+)]
+pub fn serial_to_time_of_day_parts(serial: f64) -> Option<(u32, u32, u32, u32)> {
+    if !serial.is_finite() || !(0.0..1.0).contains(&serial) {
+        return None;
+    }
+    let total_usec = ((serial * (USEC_PER_DAY as f64)).round() as u64).min(USEC_PER_DAY - 1);
+    let hour = (total_usec / 3_600_000_000) as u32;
+    let rem = total_usec % 3_600_000_000;
+    let minute = (rem / 60_000_000) as u32;
+    let rem = rem % 60_000_000;
+    let second = (rem / 1_000_000) as u32;
+    let usec = (rem % 1_000_000) as u32;
+    Some((hour, minute, second, usec))
+}
+
+/// Converts `(hour, minute, second, usec)` into an Excel fractional day serial in `[0.0, 1.0)`.
+/// Returns `None` if any component is out of range.
+#[must_use]
+pub fn time_of_day_parts_to_serial(hour: u32, minute: u32, second: u32, usec: u32) -> Option<f64> {
+    if hour > 23 || minute > 59 || second > 59 || usec > 999_999 {
+        return None;
+    }
+    let total_usec = u64::from(hour) * 3_600_000_000
+        + u64::from(minute) * 60_000_000
+        + u64::from(second) * 1_000_000
+        + u64::from(usec);
+    Some((total_usec as f64) / (USEC_PER_DAY as f64))
+}
+
+/// Converts an Excel duration serial (days, signed) into signed total microseconds.
+/// Returns `None` if `serial` is non-finite or overflows `i64`.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "guarded by is_finite and strict i64 range bounds"
+)]
+pub fn serial_to_duration_usec(serial: f64) -> Option<i64> {
+    let total_usec_f = (serial * (USEC_PER_DAY as f64)).round();
+    if total_usec_f.is_finite()
+        && total_usec_f >= (i64::MIN as f64)
+        && total_usec_f < (i64::MAX as f64)
+    {
+        Some(total_usec_f as i64)
+    } else {
+        None
+    }
+}
+
+/// Converts signed total microseconds into an Excel duration serial (days).
+#[must_use]
+pub fn duration_usec_to_serial(total_usec: i64) -> f64 {
+    (total_usec as f64) / (USEC_PER_DAY as f64)
+}
+
 /// Policy for handling cell strings that exceed Excel's UTF-16 code-unit limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TruncatePolicy {
@@ -19,6 +83,18 @@ pub enum TruncatePolicy {
     Raise,
 }
 
+impl TruncatePolicy {
+    /// Returns the canonical lowercase string name for this policy.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Truncate => "truncate",
+            Self::Warn => "warn",
+            Self::Raise => "raise",
+        }
+    }
+}
+
 /// Policy for handling integers whose magnitude exceeds 2^53 (IEEE 754 exact integer limit).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LargeIntegerPolicy {
@@ -29,6 +105,18 @@ pub enum LargeIntegerPolicy {
     String,
     /// Raise an error instead of losing integer precision.
     Raise,
+}
+
+impl LargeIntegerPolicy {
+    /// Returns the canonical lowercase string name for this policy.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Float => "float",
+            Self::String => "string",
+            Self::Raise => "raise",
+        }
+    }
 }
 
 /// Returns true if `value` can be represented exactly in IEEE 754 f64 without rounding.
@@ -81,9 +169,36 @@ pub struct NormalizedExcelString<'a> {
     pub original_utf16_units: usize,
 }
 
+fn is_plain_signed_number(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 2 || !matches!(bytes[0], b'+' | b'-') {
+        return false;
+    }
+    let mut seen_dot = false;
+    let mut digits_before_dot = 0usize;
+    let mut digits_after_dot = 0usize;
+    for &b in &bytes[1..] {
+        if b.is_ascii_digit() {
+            if seen_dot {
+                digits_after_dot += 1;
+            } else {
+                digits_before_dot += 1;
+            }
+        } else if b == b'.' && !seen_dot && digits_before_dot > 0 {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    digits_before_dot > 0 && (!seen_dot || digits_after_dot > 0)
+}
+
 /// Returns true if `s` starts (ignoring leading XML-illegal ASCII control bytes) with a formula trigger.
 #[must_use]
 pub fn needs_formula_escape(s: &str) -> bool {
+    if is_plain_signed_number(s) {
+        return false;
+    }
     let first_significant = s
         .bytes()
         .find(|&b| b >= 0x20 || matches!(b, b'\t' | b'\r' | b'\n'));
@@ -290,5 +405,27 @@ mod tests {
         assert!(!is_safe_excel_i64((1i64 << 53) + 1));
         assert!(!is_safe_excel_i64(-(1i64 << 53) - 1));
         assert!(!is_safe_excel_i64(i64::MIN));
+    }
+
+    #[test]
+    fn needs_formula_escape_allows_plain_signed_numbers_and_escapes_formulas() {
+        assert!(!needs_formula_escape("-1"));
+        assert!(!needs_formula_escape("+2"));
+        assert!(!needs_formula_escape("-100.25"));
+        assert!(!needs_formula_escape("+0.5"));
+
+        assert!(needs_formula_escape("=1"));
+        assert!(needs_formula_escape("=SUM(A1:A2)"));
+        assert!(needs_formula_escape("+cmd|' /C calc'!A0"));
+        assert!(needs_formula_escape("-2+3"));
+        assert!(needs_formula_escape("+1+2"));
+        assert!(needs_formula_escape("@SUM(1,2)"));
+        assert!(needs_formula_escape("-"));
+        assert!(needs_formula_escape("+"));
+        assert!(needs_formula_escape("-1."));
+        assert!(needs_formula_escape("-.5"));
+        assert!(needs_formula_escape("-1e5"));
+        assert!(needs_formula_escape("\x01+123"));
+        assert!(needs_formula_escape("\t-1"));
     }
 }

@@ -25,6 +25,8 @@ class TypesTest < Minitest::Test
     Oxcel::Style,
     Oxcel::ErrorValue,
     Oxcel::RichText,
+    Oxcel::TimeOfDay,
+    Oxcel::Duration,
     Oxcel::Reader,
     Oxcel::Sheet,
     Oxcel::Workbook,
@@ -108,6 +110,54 @@ class TypesTest < Minitest::Test
 
     assert_empty missing, "Methods missing from rbi/oxcel.rbi:\n  #{missing.join("\n  ")}"
     assert_empty kwarg_mismatches, "Keyword argument drift in rbi/oxcel.rbi:\n  #{kwarg_mismatches.join("\n  ")}"
+  end
+
+  def test_policy_kwargs_never_drift_across_write_and_read_apis
+    write_policy_keys = %i[escape_formulas large_integers on_truncate strict]
+    write_targets = {
+      "Oxcel.write" => Oxcel.method(:write),
+      "Oxcel.to_bytes" => Oxcel.method(:to_bytes),
+      "Oxcel::Workbook#initialize" => Oxcel::Workbook.instance_method(:initialize),
+      "Oxcel::Exporter#initialize" => Oxcel::Exporter.instance_method(:initialize),
+      "Oxcel::Template.render_bytes" => Oxcel::Template.method(:render_bytes),
+      "Oxcel::Template.render" => Oxcel::Template.method(:render)
+    }
+    write_targets.each do |label, meth|
+      actual = keyword_names(meth)
+      missing_keys = write_policy_keys - actual
+      assert_empty missing_keys, "#{label} is missing write policy kwargs: #{missing_keys.inspect}"
+    end
+
+    scoped_kw = keyword_names(Oxcel::Workbook.instance_method(:with_write_policies))
+    assert_empty(%i[escape_formulas large_integers on_truncate] - scoped_kw)
+
+    read_targets = {
+      "Oxcel.open" => Oxcel.method(:open),
+      "Oxcel.open_bytes" => Oxcel.method(:open_bytes),
+      "Oxcel.read" => Oxcel.method(:read),
+      "Oxcel.each_row" => Oxcel.method(:each_row),
+      "Oxcel.each_hash" => Oxcel.method(:each_hash),
+      "Oxcel::Reader#initialize" => Oxcel::Reader.instance_method(:initialize),
+      "Oxcel::Reader.from_bytes" => Oxcel::Reader.method(:from_bytes)
+    }
+    read_targets.each do |label, meth|
+      actual = keyword_names(meth)
+      assert_includes actual, :max_uncompressed_size, "#{label} is missing :max_uncompressed_size"
+    end
+
+    dup_header_targets = {
+      "Oxcel.each_hash" => Oxcel.method(:each_hash),
+      "Oxcel::Reader#each_hash" => Oxcel::Reader.instance_method(:each_hash),
+      "Oxcel::Schema::ClassMethods#import" => Oxcel::Schema::ClassMethods.instance_method(:import),
+      "Oxcel::Schema::ClassMethods#import_bytes" => Oxcel::Schema::ClassMethods.instance_method(:import_bytes),
+      "Oxcel::Schema::ClassMethods#each_valid_row" => Oxcel::Schema::ClassMethods.instance_method(:each_valid_row),
+      "Oxcel::Schema::ClassMethods#each_valid_row_bytes" => Oxcel::Schema::ClassMethods.instance_method(:each_valid_row_bytes)
+    }
+    dup_header_targets.each do |label, meth|
+      actual = keyword_names(meth)
+      missing_keys = %i[duplicate_headers strict] - actual
+      assert_empty missing_keys, "#{label} is missing duplicate-header/strict kwargs: #{missing_keys.inspect}"
+    end
   end
 
   def test_rbs_matches_all_public_methods_per_scope

@@ -297,7 +297,12 @@ module Oxcel
       config = exporter_class._oxcel_exporter_config
       columns = active_columns(config.columns)
       constant_memory = @constant_memory_override.nil? ? config.constant_memory : !!@constant_memory_override
-      escape_formulas = @escape_formulas_override.nil? ? config.escape_formulas : !!@escape_formulas_override
+      policy = WritePolicy.resolve_overrides(
+        escape_formulas: resolved_escape_formulas,
+        large_integers: resolved_large_integers,
+        on_truncate: resolved_on_truncate,
+        strict: resolved_strict
+      )
       sheet_name = (@sheet_name_override || exporter_class.sheet_name).to_s
 
       column_styles = columns.map do |col|
@@ -307,7 +312,11 @@ module Oxcel
       extractors = columns.map { |col| compile_extractor(col) }
       column_count = columns.size
 
-      workbook.with_escape_formulas(escape_formulas) do
+      workbook.with_write_policies(
+        escape_formulas: policy.escape_formulas,
+        large_integers: policy.large_integers,
+        on_truncate: policy.on_truncate
+      ) do
         workbook.add_sheet(sheet_name, constant_memory: constant_memory) do |sheet|
           sheet.tab_color(config.tab_color) if config.tab_color
           sheet.page_setup(**config.page_setup) if config.page_setup

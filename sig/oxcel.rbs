@@ -273,6 +273,7 @@ module Oxcel
     def closed?: () -> bool
     def add_style: (**untyped options) -> Style
     def with_escape_formulas: [U] (bool? enabled) { () -> U } -> U
+    def with_write_policies: [U] (?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil) { () -> U } -> U
     def add_sheet: (?String | Symbol | nil name, ?constant_memory: bool, ?hidden: bool) ?{ (Sheet) -> void } -> Sheet
     def save: (String | _ToPath path) -> void
     def to_bytes: () -> String

@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-12
+
+### Added
+
+- Add `Oxcel::Workbook#with_write_policies(escape_formulas:, large_integers:, on_truncate:)` for exception-safe scoped policy overrides, backed by an internal `WritePolicy` single-source-of-truth resolver shared across `Workbook`, `Template`, and `Exporter`.
+- Add pure-Rust `TimeOfDay` and `Duration` serial conversion helpers in `oxcel-core` (`serial_to_time_of_day_parts`, `time_of_day_parts_to_serial`, `serial_to_duration_usec`, `duration_usec_to_serial`) with `proptest` bijection proofs (`crates/oxcel-core/tests/value_proptest.rs`) and expand `mutants.yml` to cover `value.rs` on a weekly schedule.
+- Add structural cross-API invariant suites (`test/structural_invariants_test.rb`, expanded `test/cross_api_invariant_test.rb`, and `Method#parameters` policy-kwarg drift guards in `test/types_test.rb`), plus independent ZIP/XML verification in `bench/correctness_benchmark.rb`.
+
+### Fixed
+
+- Fix `Oxcel::Exporter#write_to(workbook)` ignoring `strict:`, `large_integers:`, and `on_truncate:` policies when writing into an existing workbook.
+- Fix `Oxcel::TimeOfDay` losing microsecond precision and rolling `23:59:59.999999` up to `1900-01-01 00:00:00 UTC` on read.
+- Fix `Oxcel::Schema::Result#error_workbook` dropping original source rows when required headers are missing, no headers match, or `max_errors` truncates error collection.
+- Fix `Oxcel::Schema.import(..., duplicate_headers: :last)` selecting the first matching column instead of the rightmost column (now matching `Oxcel.each_hash`).
+- Fix `Oxcel::Schema.import(..., strict: true)` falsely rejecting distinct exact Japanese headers with parenthetical suffixes (e.g. `金額` alongside `金額（税込）`).
+- Fix `Oxcel::Duration.new` ignoring negative `min:`/`sec:`/`usec:` components (now preserving negative sign consistently and raising `ArgumentError` on mixed positive/negative signs).
+- Fix `Oxcel::Schema` signed numeric string roundtrip (e.g. `column :code, in: %w[-1 +2]`) by allowing plain signed numbers (`[+-]\d+(\.\d+)?`) through `needs_formula_escape` while keeping all formula injection triggers neutralized.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

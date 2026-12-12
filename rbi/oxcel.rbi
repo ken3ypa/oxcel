@@ -882,6 +882,17 @@ module Oxcel
     def with_escape_formulas(enabled, &block); end
 
     sig do
+      type_parameters(:U)
+        .params(
+          escape_formulas: T.nilable(T::Boolean),
+          large_integers: T.nilable(T.any(::Symbol, ::String)),
+          on_truncate: T.nilable(T.any(::Symbol, ::String)),
+          block: T.proc.returns(T.type_parameter(:U))
+        ).returns(T.type_parameter(:U))
+    end
+    def with_write_policies(escape_formulas: T.unsafe(nil), large_integers: T.unsafe(nil), on_truncate: T.unsafe(nil), &block); end
+
+    sig do
       params(
         name: T.nilable(T.any(::String, ::Symbol)),
         constant_memory: T::Boolean,

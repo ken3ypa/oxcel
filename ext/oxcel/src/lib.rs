@@ -43,6 +43,11 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
         "set_escape_formulas",
         method!(NativeWriter::set_escape_formulas, 1),
     )?;
+    writer_cls.define_method(
+        "set_large_integers",
+        method!(NativeWriter::set_large_integers, 1),
+    )?;
+    writer_cls.define_method("set_on_truncate", method!(NativeWriter::set_on_truncate, 1))?;
     writer_cls.define_method("closed?", method!(NativeWriter::is_closed, 0))?;
     writer_cls.define_method("add_format", method!(NativeWriter::add_format, 1))?;
     writer_cls.define_method("add_sheet", method!(NativeWriter::add_sheet, 2))?;

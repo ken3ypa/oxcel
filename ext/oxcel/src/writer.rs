@@ -930,6 +930,26 @@ impl NativeWriter {
         Ok(prev)
     }
 
+    pub fn set_large_integers(
+        ruby: &Ruby,
+        rb_self: &Self,
+        policy: String,
+    ) -> Result<String, Error> {
+        let next = parse_large_integer_policy(ruby, &policy)?;
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        let prev = st.large_integers.as_str().to_string();
+        st.large_integers = next;
+        Ok(prev)
+    }
+
+    pub fn set_on_truncate(ruby: &Ruby, rb_self: &Self, policy: String) -> Result<String, Error> {
+        let next = parse_truncate_policy(ruby, &policy)?;
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        let prev = st.on_truncate.as_str().to_string();
+        st.on_truncate = next;
+        Ok(prev)
+    }
+
     pub fn is_closed(&self) -> bool {
         self.state
             .try_borrow()

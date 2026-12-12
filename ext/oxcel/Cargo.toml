@@ -1,6 +1,6 @@
 [package]
 name = "oxcel"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 calamine = { version = "0.39", features = ["dates"] }
 chrono = { version = "0.4", default-features = false }
 magnus = { version = "0.9", features = ["rb-sys"] }
-oxcel-core = { version = "0.6.0", path = "../../crates/oxcel-core" }
+oxcel-core = { version = "0.6.1", path = "../../crates/oxcel-core" }
 rb-sys = "0.9"
 rust_xlsxwriter = { version = "0.105", features = ["constant_memory"] }
 zeroize = "1"

@@ -129,4 +129,37 @@ module Oxcel
         "default_datetime_format=#{@default_datetime_format.inspect}>"
     end
   end
+
+  WritePolicy = Struct.new(:escape_formulas, :large_integers, :on_truncate, keyword_init: true) do
+    def self.resolve(escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false, config: Oxcel.config)
+      escape = escape_formulas.nil? ? !!config.escape_formulas : !!escape_formulas
+      large_int = if large_integers.nil?
+                    strict ? :raise : config.large_integers
+                  else
+                    Configuration.normalize_large_integers(large_integers)
+                  end
+      truncate_mode = if on_truncate.nil?
+                        strict ? :raise : config.on_truncate
+                      else
+                        Configuration.normalize_on_truncate(on_truncate)
+                      end
+      new(escape_formulas: escape, large_integers: large_int, on_truncate: truncate_mode).freeze
+    end
+
+    def self.resolve_overrides(escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false)
+      escape = escape_formulas.nil? ? nil : !!escape_formulas
+      large_int = if large_integers.nil?
+                    strict ? :raise : nil
+                  else
+                    Configuration.normalize_large_integers(large_integers)
+                  end
+      truncate_mode = if on_truncate.nil?
+                        strict ? :raise : nil
+                      else
+                        Configuration.normalize_on_truncate(on_truncate)
+                      end
+      new(escape_formulas: escape, large_integers: large_int, on_truncate: truncate_mode).freeze
+    end
+  end
+  private_constant :WritePolicy
 end

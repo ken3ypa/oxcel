@@ -18,19 +18,21 @@ module Oxcel
       raise ArgumentError, "default_date_format cannot be empty" if date_fmt.strip.empty?
       raise ArgumentError, "default_datetime_format cannot be empty" if datetime_fmt.strip.empty?
 
-      escape = escape_formulas.nil? ? !!cfg.escape_formulas : !!escape_formulas
-      large_int = if large_integers.nil?
-                    strict ? :raise : cfg.large_integers
-                  else
-                    Configuration.normalize_large_integers(large_integers)
-                  end
-      truncate_mode = if on_truncate.nil?
-                        strict ? :raise : cfg.on_truncate
-                      else
-                        Configuration.normalize_on_truncate(on_truncate)
-                      end
+      policy = WritePolicy.resolve(
+        escape_formulas: escape_formulas,
+        large_integers: large_integers,
+        on_truncate: on_truncate,
+        strict: strict,
+        config: cfg
+      )
 
-      @native = NativeWriter.new(date_fmt, datetime_fmt, escape, large_int.to_s, truncate_mode.to_s)
+      @native = NativeWriter.new(
+        date_fmt,
+        datetime_fmt,
+        policy.escape_formulas,
+        policy.large_integers.to_s,
+        policy.on_truncate.to_s
+      )
       @native.set_workbook_id(object_id)
       @constant_memory = constant_memory.nil? ? !!cfg.constant_memory : !!constant_memory
       @styles = {}
@@ -82,6 +84,24 @@ module Oxcel
         block.call
       ensure
         @native.set_escape_formulas(previous)
+      end
+    end
+
+    def with_write_policies(escape_formulas: nil, large_integers: nil, on_truncate: nil, &block)
+      norm_large_int = large_integers.nil? ? nil : Configuration.normalize_large_integers(large_integers).to_s
+      norm_truncate = on_truncate.nil? ? nil : Configuration.normalize_on_truncate(on_truncate).to_s
+
+      prev_escape = escape_formulas.nil? ? nil : @native.set_escape_formulas(!!escape_formulas)
+      prev_large_int = nil
+      prev_truncate = nil
+      begin
+        prev_large_int = @native.set_large_integers(norm_large_int) unless norm_large_int.nil?
+        prev_truncate = @native.set_on_truncate(norm_truncate) unless norm_truncate.nil?
+        block.call
+      ensure
+        @native.set_on_truncate(prev_truncate) unless prev_truncate.nil?
+        @native.set_large_integers(prev_large_int) unless prev_large_int.nil?
+        @native.set_escape_formulas(prev_escape) unless prev_escape.nil?
       end
     end
 

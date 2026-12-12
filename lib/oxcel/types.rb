@@ -330,7 +330,14 @@ module Oxcel
           raise ArgumentError, "hours, min, sec, and usec must be Integers"
         end
 
-        sign = hours < 0 ? -1 : 1
+        components = [hours, min, sec, usec]
+        has_neg = components.any?(&:negative?)
+        has_pos = components.any?(&:positive?)
+        if has_neg && has_pos
+          raise ArgumentError, "hours, min, sec, and usec cannot mix positive and negative signs"
+        end
+
+        sign = has_neg ? -1 : 1
         @total_usec = sign * (((hours.abs * 3600) + (min.abs * 60) + sec.abs) * 1_000_000 + usec.abs)
       end
     end
