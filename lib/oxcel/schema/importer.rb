@@ -16,6 +16,7 @@ module Oxcel
         sheet: nil,
         format: nil,
         password: nil,
+        max_uncompressed_size: nil,
         max_errors: 100,
         strict_sheet: nil,
         duplicate_headers: nil,
@@ -28,6 +29,7 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           max_errors: max_errors,
           strict_sheet: strict_sheet,
           duplicate_headers: duplicate_headers,
@@ -41,6 +43,7 @@ module Oxcel
         sheet: nil,
         format: nil,
         password: nil,
+        max_uncompressed_size: nil,
         max_errors: 100,
         strict_sheet: nil,
         duplicate_headers: nil,
@@ -53,6 +56,7 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           max_errors: max_errors,
           strict_sheet: strict_sheet,
           duplicate_headers: duplicate_headers,
@@ -66,6 +70,7 @@ module Oxcel
         sheet: nil,
         format: nil,
         password: nil,
+        max_uncompressed_size: nil,
         on_error: nil,
         strict_sheet: nil,
         duplicate_headers: nil,
@@ -79,6 +84,7 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           on_error: on_error,
           strict_sheet: strict_sheet,
           duplicate_headers: duplicate_headers,
@@ -93,6 +99,7 @@ module Oxcel
         sheet: nil,
         format: nil,
         password: nil,
+        max_uncompressed_size: nil,
         on_error: nil,
         strict_sheet: nil,
         duplicate_headers: nil,
@@ -106,6 +113,7 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           on_error: on_error,
           strict_sheet: strict_sheet,
           duplicate_headers: duplicate_headers,
@@ -123,6 +131,7 @@ module Oxcel
         sheet:,
         format:,
         password:,
+        max_uncompressed_size:,
         max_errors:,
         strict_sheet:,
         duplicate_headers:,
@@ -147,6 +156,7 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           strict_sheet: strict_sheet,
           duplicate_headers: duplicate_headers,
           strict: strict,
@@ -185,6 +195,7 @@ module Oxcel
         sheet:,
         format:,
         password:,
+        max_uncompressed_size:,
         on_error:,
         strict_sheet:,
         duplicate_headers:,
@@ -198,6 +209,7 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           strict_sheet: strict_sheet,
           duplicate_headers: duplicate_headers,
           strict: strict,
@@ -222,11 +234,11 @@ module Oxcel
         end
       end
 
-      def open_reader(source, bytes_mode:, format:, password:, &block)
+      def open_reader(source, bytes_mode:, format:, password:, max_uncompressed_size:, &block)
         if bytes_mode
-          Oxcel.open_bytes(source, format: format, password: password, &block)
+          Oxcel.open_bytes(source, format: format, password: password, max_uncompressed_size: max_uncompressed_size, &block)
         else
-          Oxcel.open(source, format: format, password: password, &block)
+          Oxcel.open(source, format: format, password: password, max_uncompressed_size: max_uncompressed_size, &block)
         end
       end
 
@@ -259,6 +271,7 @@ module Oxcel
         sheet:,
         format:,
         password: nil,
+        max_uncompressed_size: nil,
         strict_sheet: nil,
         duplicate_headers: nil,
         strict: nil,
@@ -266,7 +279,7 @@ module Oxcel
         source_rows: nil
       )
         effective_strict_sheet, effective_dup = resolve_strict_options(strict_sheet, duplicate_headers, strict)
-        open_reader(source, bytes_mode: bytes_mode, format: format, password: password) do |reader|
+        open_reader(source, bytes_mode: bytes_mode, format: format, password: password, max_uncompressed_size: max_uncompressed_size) do |reader|
           target_sheet = resolve_target_sheet(reader, sheet, strict_sheet: effective_strict_sheet)
           @resolved_sheet_name = resolve_sheet_display_name(reader, target_sheet)
           header_line, col_map = HeaderMatcher.locate(

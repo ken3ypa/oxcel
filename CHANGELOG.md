@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Add `stream: true` option to Rails `render xlsx:` (`Oxcel::Rails`) to write workbooks to a temporary file and stream 64 KB chunks via a Rack body (with RFC 5987 UTF-8 `Content-Disposition`, `Content-Length`, and automatic temp-file cleanup on `close` or error), and forward write policy options (`large_integers:`, `on_truncate:`, `strict:`) to `builder:` / callable targets.
+- Add `max_uncompressed_size:` keyword parity across `Oxcel::Schema` (`import`, `import_bytes`, `each_valid_row`, `each_valid_row_bytes`), matching all other read APIs.
+- Add `docs/MIGRATING_FROM_RUBYXL.md` migration guide and add `xlsxtream` to `bench/Gemfile`, `bench/benchmark.rb`, and `README.md` comparison tables.
+
 ## [0.6.1] - 2026-12-12
 
 ### Added

@@ -138,7 +138,11 @@ class TypesTest < Minitest::Test
       "Oxcel.each_row" => Oxcel.method(:each_row),
       "Oxcel.each_hash" => Oxcel.method(:each_hash),
       "Oxcel::Reader#initialize" => Oxcel::Reader.instance_method(:initialize),
-      "Oxcel::Reader.from_bytes" => Oxcel::Reader.method(:from_bytes)
+      "Oxcel::Reader.from_bytes" => Oxcel::Reader.method(:from_bytes),
+      "Oxcel::Schema::ClassMethods#import" => Oxcel::Schema::ClassMethods.instance_method(:import),
+      "Oxcel::Schema::ClassMethods#import_bytes" => Oxcel::Schema::ClassMethods.instance_method(:import_bytes),
+      "Oxcel::Schema::ClassMethods#each_valid_row" => Oxcel::Schema::ClassMethods.instance_method(:each_valid_row),
+      "Oxcel::Schema::ClassMethods#each_valid_row_bytes" => Oxcel::Schema::ClassMethods.instance_method(:each_valid_row_bytes)
     }
     read_targets.each do |label, meth|
       actual = keyword_names(meth)

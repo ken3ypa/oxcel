@@ -91,6 +91,13 @@ class ProductionFeedbackTest < Minitest::Test
     diff_res = Oxcel.diff(StringIO.new(bytes), StringIO.new(bytes), max_uncompressed_size: 10 * 1024 * 1024)
     assert_predicate diff_res, :identical?
 
+    schema = Class.new do
+      include Oxcel::Schema
+      column :id, header: "0", type: :integer
+    end
+    schema_res = schema.import_bytes(bytes, max_uncompressed_size: 10 * 1024 * 1024)
+    assert_equal 199, schema_res.total_rows
+
     assert_raises(ArgumentError) { Oxcel.config.max_uncompressed_size = 0 }
     assert_raises(ArgumentError) { Oxcel.config.max_uncompressed_size = -10 }
     assert_raises(ArgumentError) { Oxcel.config.max_uncompressed_size = "100" }

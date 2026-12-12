@@ -57,6 +57,7 @@ Ruby applications often stack three or four spreadsheet gems (`caxlsx` or `fast_
 |---|---|---|---|---|---|---|
 | `oxcel` | Rust native (GVL-free) | `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods` | Yes (~29 MB / 100k rows) | Yes (`Oxcel::Template`) | Yes (Agile & Standard) | Yes (`Oxcel::Schema`) |
 | `fast_excel` | C (`libxlsxwriter` via FFI) | No | Yes (~32 MB / 100k rows) | No | No | No |
+| `xlsxtream` | Pure Ruby | No | Yes (~31 MB / 100k rows, unstyled) | No | No | No |
 | `caxlsx` | Pure Ruby | No | No (~162 MB / 100k rows) | No | No | No |
 | `write_xlsx` | Pure Ruby | No | No (~253 MB / 100k rows) | No | No | No |
 | `simple_xlsx_reader` | Ruby + Nokogiri | `.xlsx` | No | No | No | No |
@@ -346,7 +347,13 @@ class OrdersController < ApplicationController
 end
 ```
 
-`render xlsx:` buffers the compressed workbook via `to_bytes` and sends it with `send_data`. For very large exports, write the file in a background job with `save(path)` and upload it to object storage instead of buffering the download in a web worker.
+`render xlsx:` buffers the compressed workbook via `to_bytes` and sends it with `send_data` by default. Pass `stream: true` to write to a temporary file and stream it in 64 KB chunks via a Rack body (automatically unlinking the temp file on close) so large exports stay flat in memory:
+
+```ruby
+render xlsx: OrderExporter.new(orders), filename: "orders_2026.xlsx", stream: true
+```
+
+For multi-minute exports, write the file in a background job with `save(path)` and upload it to object storage.
 
 Global defaults can be configured in `config/initializers/oxcel.rb`:
 
@@ -412,9 +419,12 @@ ROWS=100000 BUNDLE_GEMFILE=bench/Gemfile bundle exec ruby -Ilib bench/benchmark.
 | `Oxcel.write` (`constant_memory`) 0.3.1 | 0.341s | 29.0 MB | 900k | baseline |
 | `Oxcel::Exporter` 0.3.1 | 0.406s | 29.1 MB | 1.00M | 1.2x slower |
 | `fast_excel` (`constant_memory`) 0.6.1 | 0.716s | 32.4 MB | 830k | 2.1x slower, 1.1x RAM |
+| `xlsxtream` (streaming, unstyled) 2.4.0 | 1.043s | 31.3 MB | 4.11M | 2.2x slower*, 1.3x RAM* |
 | `write_xlsx` 1.15.5 | 2.596s | 252.5 MB | 9.84M | 7.6x slower, 8.7x RAM |
 | `caxlsx` 4.5.0 | 4.602s | 162.4 MB | 5.19M | 13.5x slower, 5.6x RAM |
 | `rubyXL` 3.4.43 | 13.326s | 1,633.4 MB | 39.42M | 39.1x slower, 56.3x RAM |
+
+*\*`xlsxtream` ratio measured against `Oxcel.write` 0.6.1 (`0.474s`, `23.9 MB` RSS) on the same machine.*
 
 ### Read
 
@@ -441,10 +451,11 @@ ROWS=100000 BUNDLE_GEMFILE=bench/Gemfile bundle exec ruby -Ilib bench/benchmark.
 | Apple Numbers | Full support | Full support | `sharedStrings` produces smaller files on repetitive text |
 | Third-party parsers (`oxcel`, `calamine`, `openpyxl`, `roo`) | Full support | Full support | `inlineStr` avoids Shared String Table RAM overhead on read, at the cost of larger uncompressed `sheet*.xml` |
 
-## Migrating from caxlsx or roo
+## Migrating from rubyXL, caxlsx, or roo
 
-Opt-in compatibility adapters (`oxcel/compat/caxlsx` and `oxcel/compat/roo`) and a streaming workbook diff (`Oxcel.diff`, with optional `check_formulas: true`, `check_merged: true`, and visual diff export via `diff.to_xlsx("diff.xlsx")`) support incremental migration:
+Opt-in compatibility adapters (`oxcel/compat/caxlsx` and `oxcel/compat/roo`), migration guides, and a streaming workbook diff (`Oxcel.diff`, with optional `check_formulas: true`, `check_merged: true`, and visual diff export via `diff.to_xlsx("diff.xlsx")`) support incremental migration:
 
+- [Migrating from rubyXL](docs/MIGRATING_FROM_RUBYXL.md)
 - [Migrating from caxlsx](docs/MIGRATING_FROM_CAXLSX.md)
 - [Migrating from roo](docs/MIGRATING_FROM_ROO.md)
 
