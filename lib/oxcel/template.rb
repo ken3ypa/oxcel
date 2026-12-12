@@ -9,15 +9,33 @@ module Oxcel
   module Template
     module_function
 
-    def render_bytes(template, data = {}, escape_formulas: nil)
+    def render_bytes(template, data = {}, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false)
       bytes = read_template_bytes(template)
       scalars, tables = partition_data(data)
-      escape = escape_formulas.nil? ? !!Oxcel.config.escape_formulas : !!escape_formulas
-      NativeTemplate.render_bytes(bytes, scalars, tables, escape)
+      cfg = Oxcel.config
+      escape = escape_formulas.nil? ? !!cfg.escape_formulas : !!escape_formulas
+      large_int = if large_integers.nil?
+                    strict ? :raise : cfg.large_integers
+                  else
+                    Configuration.normalize_large_integers(large_integers)
+                  end
+      truncate_mode = if on_truncate.nil?
+                        strict ? :raise : cfg.on_truncate
+                      else
+                        Configuration.normalize_on_truncate(on_truncate)
+                      end
+      NativeTemplate.render_bytes(bytes, scalars, tables, escape, large_int.to_s, truncate_mode.to_s)
     end
 
-    def render(template, data = {}, to:, escape_formulas: nil)
-      bytes = render_bytes(template, data, escape_formulas: escape_formulas)
+    def render(template, data = {}, to:, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false)
+      bytes = render_bytes(
+        template,
+        data,
+        escape_formulas: escape_formulas,
+        large_integers: large_integers,
+        on_truncate: on_truncate,
+        strict: strict
+      )
       target = Input.coerce_path(to)
       begin
         File.binwrite(target, bytes)

@@ -15,8 +15,26 @@ module Oxcel
   class Error < ::StandardError; end
   class FileError < ::Oxcel::Error; end
   class ClosedWorkbookError < ::Oxcel::Error; end
+  class DataLossError < ::Oxcel::Error; end
+  class DuplicateHeaderError < ::Oxcel::Error; end
 
   class Configuration
+    LARGE_INTEGER_POLICIES = T.let(T.unsafe(nil), T::Array[::Symbol])
+    TRUNCATE_POLICIES = T.let(T.unsafe(nil), T::Array[::Symbol])
+    DUPLICATE_HEADER_POLICIES = T.let(T.unsafe(nil), T::Array[::Symbol])
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def self.normalize_large_integers(val); end
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def self.normalize_on_truncate(val); end
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def self.normalize_duplicate_headers(val); end
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def self.normalize_locale(val); end
+
     sig { void }
     def initialize; end
 
@@ -37,6 +55,36 @@ module Oxcel
 
     sig { params(val: T::Boolean).returns(T::Boolean) }
     def escape_formulas=(val); end
+
+    sig { returns(T::Boolean) }
+    def strict_sheet; end
+
+    sig { params(val: T::Boolean).returns(T::Boolean) }
+    def strict_sheet=(val); end
+
+    sig { returns(::Symbol) }
+    def large_integers; end
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def large_integers=(val); end
+
+    sig { returns(::Symbol) }
+    def on_truncate; end
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def on_truncate=(val); end
+
+    sig { returns(::Symbol) }
+    def duplicate_headers; end
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def duplicate_headers=(val); end
+
+    sig { returns(::Symbol) }
+    def locale; end
+
+    sig { params(val: T.any(::Symbol, ::String)).returns(::Symbol) }
+    def locale=(val); end
 
     sig { returns(::String) }
     def default_date_format; end
@@ -327,6 +375,8 @@ module Oxcel
         symbolize_keys: T::Boolean,
         skip_empty: T::Boolean,
         expand_merged: T::Boolean,
+        duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
+        strict: T::Boolean,
         block: T.nilable(T.proc.params(row: T::Hash[T.any(::String, ::Symbol), CellValue]).void)
       ).returns(T.nilable(T::Enumerator[T::Hash[T.any(::String, ::Symbol), CellValue]]))
     end
@@ -337,6 +387,8 @@ module Oxcel
       symbolize_keys: T.unsafe(nil),
       skip_empty: T.unsafe(nil),
       expand_merged: T.unsafe(nil),
+      duplicate_headers: T.unsafe(nil),
+      strict: T.unsafe(nil),
       &block
     ); end
 
@@ -602,14 +654,20 @@ module Oxcel
         constant_memory: T.nilable(T::Boolean),
         default_date_format: T.nilable(::String),
         default_datetime_format: T.nilable(::String),
-        escape_formulas: T.nilable(T::Boolean)
+        escape_formulas: T.nilable(T::Boolean),
+        large_integers: T.nilable(T.any(::Symbol, ::String)),
+        on_truncate: T.nilable(T.any(::Symbol, ::String)),
+        strict: T::Boolean
       ).void
     end
     def initialize(
       constant_memory: T.unsafe(nil),
       default_date_format: T.unsafe(nil),
       default_datetime_format: T.unsafe(nil),
-      escape_formulas: T.unsafe(nil)
+      escape_formulas: T.unsafe(nil),
+      large_integers: T.unsafe(nil),
+      on_truncate: T.unsafe(nil),
+      strict: T.unsafe(nil)
     ); end
 
     sig { returns(T::Boolean) }
@@ -775,6 +833,30 @@ module Oxcel
       sig { params(val: T::Array[::Proc]).returns(T::Array[::Proc]) }
       def after_write_hooks=(val); end
 
+      sig { returns(T.nilable(::Symbol)) }
+      def large_integers; end
+
+      sig { params(val: T.nilable(::Symbol)).returns(T.nilable(::Symbol)) }
+      def large_integers=(val); end
+
+      sig { returns(T.nilable(::Symbol)) }
+      def on_truncate; end
+
+      sig { params(val: T.nilable(::Symbol)).returns(T.nilable(::Symbol)) }
+      def on_truncate=(val); end
+
+      sig { returns(T::Boolean) }
+      def strict; end
+
+      sig { params(val: T::Boolean).returns(T::Boolean) }
+      def strict=(val); end
+
+      sig { returns(T.nilable(::Symbol)) }
+      def locale; end
+
+      sig { params(val: T.nilable(::Symbol)).returns(T.nilable(::Symbol)) }
+      def locale=(val); end
+
       sig { returns(::Oxcel::Exporter::Config) }
       def deep_copy; end
     end
@@ -794,6 +876,15 @@ module Oxcel
 
       sig { params(enabled: T.nilable(T::Boolean)).returns(T.nilable(T::Boolean)) }
       def escape_formulas(enabled = T.unsafe(nil)); end
+
+      sig { params(policy: T.nilable(T.any(::Symbol, ::String))).returns(T.nilable(::Symbol)) }
+      def large_integers(policy = T.unsafe(nil)); end
+
+      sig { params(policy: T.nilable(T.any(::Symbol, ::String))).returns(T.nilable(::Symbol)) }
+      def on_truncate(policy = T.unsafe(nil)); end
+
+      sig { params(enabled: T.nilable(T::Boolean)).returns(T::Boolean) }
+      def strict(enabled = T.unsafe(nil)); end
 
       sig { params(enabled: T.nilable(T::Boolean)).returns(T::Boolean) }
       def fast_pluck(enabled = T.unsafe(nil)); end
@@ -860,7 +951,10 @@ module Oxcel
         sheet_name: T.nilable(T.any(::String, ::Symbol)),
         constant_memory: T.nilable(T::Boolean),
         escape_formulas: T.nilable(T::Boolean),
-        fast_pluck: T.nilable(T::Boolean)
+        fast_pluck: T.nilable(T::Boolean),
+        large_integers: T.nilable(T.any(::Symbol, ::String)),
+        on_truncate: T.nilable(T.any(::Symbol, ::String)),
+        strict: T.nilable(T::Boolean)
       ).void
     end
     def initialize(
@@ -869,7 +963,10 @@ module Oxcel
       sheet_name: T.unsafe(nil),
       constant_memory: T.unsafe(nil),
       escape_formulas: T.unsafe(nil),
-      fast_pluck: T.unsafe(nil)
+      fast_pluck: T.unsafe(nil),
+      large_integers: T.unsafe(nil),
+      on_truncate: T.unsafe(nil),
+      strict: T.unsafe(nil)
     ); end
 
     sig { params(workbook: ::Oxcel::Workbook).returns(::Oxcel::Sheet) }
@@ -928,6 +1025,18 @@ module Oxcel
 
       sig { returns(::String) }
       def inspect; end
+
+      sig do
+        params(
+          path: T.nilable(PathLike),
+          summary_sheet: ::String,
+          escape_formulas: T::Boolean
+        ).returns(T.any(::String, PathLike))
+      end
+      def to_xlsx(path = T.unsafe(nil), summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+
+      sig { params(summary_sheet: ::String, escape_formulas: T::Boolean).returns(::String) }
+      def to_xlsx_bytes(summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
     end
 
     class Result
@@ -1009,6 +1118,18 @@ module Oxcel
 
       sig { returns(::String) }
       def inspect; end
+
+      sig do
+        params(
+          path: T.nilable(PathLike),
+          summary_sheet: ::String,
+          escape_formulas: T::Boolean
+        ).returns(T.any(::String, PathLike))
+      end
+      def to_xlsx(path = T.unsafe(nil), summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+
+      sig { params(summary_sheet: ::String, escape_formulas: T::Boolean).returns(::String) }
+      def to_xlsx_bytes(summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
     end
 
     sig do
@@ -1057,9 +1178,43 @@ module Oxcel
     TRUE_STRINGS = T.let(T.unsafe(nil), T::Array[::String])
     FALSE_STRINGS = T.let(T.unsafe(nil), T::Array[::String])
 
+    module Messages
+      DEFAULT_LOCALE = T.let(T.unsafe(nil), ::Symbol)
+      CATALOG = T.let(T.unsafe(nil), T::Hash[::Symbol, T::Hash[::Symbol, ::String]])
+      ERROR_SHEET_HEADERS = T.let(T.unsafe(nil), T::Hash[::Symbol, T::Array[::String]])
+
+      sig { params(locale: T.any(::Symbol, ::String), translations: T::Hash[T.any(::Symbol, ::String), ::String]).returns(T::Hash[::Symbol, ::String]) }
+      def self.register(locale, translations); end
+
+      sig { returns(T::Hash[::Symbol, T::Hash[::Symbol, ::String]]) }
+      def self.reset_custom_catalogs!; end
+
+      sig { returns(T::Array[::Symbol]) }
+      def self.available_locales; end
+
+      sig { params(locale: T.nilable(T.any(::Symbol, ::String))).returns(::Symbol) }
+      def self.normalize_locale(locale); end
+
+      sig { params(code: T.any(::Symbol, ::String), locale: T.nilable(T.any(::Symbol, ::String)), params: T.untyped).returns(::String) }
+      def self.format(code, locale: T.unsafe(nil), **params); end
+
+      sig { params(locale: T.nilable(T.any(::Symbol, ::String))).returns(T::Array[::String]) }
+      def self.error_sheet_headers(locale: T.unsafe(nil)); end
+    end
+
     class Issue
-      sig { params(row: ::Integer, col: ::Integer, column: ::Symbol, value: T.untyped, message: ::String).void }
-      def initialize(row:, col:, column:, value:, message:); end
+      sig do
+        params(
+          row: ::Integer,
+          col: ::Integer,
+          column: ::Symbol,
+          value: T.untyped,
+          message: ::String,
+          code: T.nilable(T.any(::Symbol, ::String)),
+          params: T.nilable(T::Hash[::Symbol, T.untyped])
+        ).void
+      end
+      def initialize(row:, col:, column:, value:, message:, code: T.unsafe(nil), params: T.unsafe(nil)); end
 
       sig { returns(::Integer) }
       def row; end
@@ -1075,6 +1230,15 @@ module Oxcel
 
       sig { returns(::String) }
       def message; end
+
+      sig { returns(T.nilable(::Symbol)) }
+      def code; end
+
+      sig { returns(T::Hash[::Symbol, T.untyped]) }
+      def params; end
+
+      sig { params(locale: T.nilable(T.any(::Symbol, ::String))).returns(::String) }
+      def format_message(locale: T.unsafe(nil)); end
 
       sig { returns(::Integer) }
       def row_number; end
@@ -1099,6 +1263,18 @@ module Oxcel
 
       sig { returns(::String) }
       def inspect; end
+
+      sig do
+        params(
+          path: T.nilable(PathLike),
+          summary_sheet: ::String,
+          escape_formulas: T::Boolean
+        ).returns(T.any(::String, PathLike))
+      end
+      def to_xlsx(path = T.unsafe(nil), summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+
+      sig { params(summary_sheet: ::String, escape_formulas: T::Boolean).returns(::String) }
+      def to_xlsx_bytes(summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
     end
 
     class Result
@@ -1108,10 +1284,22 @@ module Oxcel
           errors: T::Array[::Oxcel::Schema::Issue],
           total_rows: ::Integer,
           header_row_number: T.nilable(::Integer),
-          truncated: T::Boolean
+          truncated: T::Boolean,
+          sheet_name: T.nilable(::String),
+          source_rows: T.nilable(T::Array[T::Array[T.untyped]]),
+          locale: T.nilable(T.any(::Symbol, ::String))
         ).void
       end
-      def initialize(rows:, errors:, total_rows:, header_row_number: T.unsafe(nil), truncated: T.unsafe(nil)); end
+      def initialize(
+        rows:,
+        errors:,
+        total_rows:,
+        header_row_number: T.unsafe(nil),
+        truncated: T.unsafe(nil),
+        sheet_name: T.unsafe(nil),
+        source_rows: T.unsafe(nil),
+        locale: T.unsafe(nil)
+      ); end
 
       sig { returns(T::Array[T::Hash[::Symbol, T.untyped]]) }
       def rows; end
@@ -1128,6 +1316,15 @@ module Oxcel
       sig { returns(T::Boolean) }
       def truncated; end
 
+      sig { returns(T.nilable(::String)) }
+      def sheet_name; end
+
+      sig { returns(T.nilable(T::Array[T::Array[T.untyped]])) }
+      def source_rows; end
+
+      sig { returns(::Symbol) }
+      def locale; end
+
       sig { returns(T::Boolean) }
       def valid?; end
 
@@ -1143,6 +1340,26 @@ module Oxcel
       sig { returns(::Integer) }
       def error_count; end
 
+      sig do
+        params(
+          path: T.nilable(PathLike),
+          summary_sheet: ::String,
+          locale: T.nilable(T.any(::Symbol, ::String)),
+          escape_formulas: T::Boolean
+        ).returns(T.any(::String, PathLike))
+      end
+      def error_workbook(path = T.unsafe(nil), summary_sheet: T.unsafe(nil), locale: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+
+      sig do
+        params(
+          path: PathLike,
+          summary_sheet: ::String,
+          locale: T.nilable(T.any(::Symbol, ::String)),
+          escape_formulas: T::Boolean
+        ).returns(PathLike)
+      end
+      def write_error_workbook(path, summary_sheet: T.unsafe(nil), locale: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+
       sig { returns(::String) }
       def summary; end
 
@@ -1151,6 +1368,18 @@ module Oxcel
 
       sig { returns(::String) }
       def inspect; end
+
+      sig do
+        params(
+          path: T.nilable(PathLike),
+          summary_sheet: ::String,
+          escape_formulas: T::Boolean
+        ).returns(T.any(::String, PathLike))
+      end
+      def to_xlsx(path = T.unsafe(nil), summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+
+      sig { params(summary_sheet: ::String, escape_formulas: T::Boolean).returns(::String) }
+      def to_xlsx_bytes(summary_sheet: T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
     end
 
     class Column < ::Struct
@@ -1188,11 +1417,23 @@ module Oxcel
       sig { params(val: T::Boolean).returns(T::Boolean) }
       def required=(val); end
 
-      sig { returns(T.nilable(T::Array[::String])) }
+      sig { returns(T.any(T::Boolean, ::Symbol)) }
+      def unique; end
+
+      sig { params(val: T.any(T::Boolean, ::Symbol)).returns(T.any(T::Boolean, ::Symbol)) }
+      def unique=(val); end
+
+      sig { returns(T.nilable(T::Array[T.untyped])) }
       def allowed_values; end
 
-      sig { params(val: T.nilable(T::Array[::String])).returns(T.nilable(T::Array[::String])) }
+      sig { params(val: T.nilable(T::Array[T.untyped])).returns(T.nilable(T::Array[T.untyped])) }
       def allowed_values=(val); end
+
+      sig { returns(T.nilable(T::Array[::String])) }
+      def display_values; end
+
+      sig { params(val: T.nilable(T::Array[::String])).returns(T.nilable(T::Array[::String])) }
+      def display_values=(val); end
 
       sig { returns(T.nilable(::Regexp)) }
       def pattern; end
@@ -1310,6 +1551,30 @@ module Oxcel
       sig { params(val: T::Boolean).returns(T::Boolean) }
       def autofilter=(val); end
 
+      sig { returns(T.nilable(T::Boolean)) }
+      def strict_sheet; end
+
+      sig { params(val: T.nilable(T::Boolean)).returns(T.nilable(T::Boolean)) }
+      def strict_sheet=(val); end
+
+      sig { returns(T.nilable(::Symbol)) }
+      def duplicate_headers; end
+
+      sig { params(val: T.nilable(::Symbol)).returns(T.nilable(::Symbol)) }
+      def duplicate_headers=(val); end
+
+      sig { returns(T::Boolean) }
+      def strict; end
+
+      sig { params(val: T::Boolean).returns(T::Boolean) }
+      def strict=(val); end
+
+      sig { returns(T.nilable(::Symbol)) }
+      def locale; end
+
+      sig { params(val: T.nilable(::Symbol)).returns(T.nilable(::Symbol)) }
+      def locale=(val); end
+
       sig { returns(::Oxcel::Schema::Config) }
       def deep_copy; end
     end
@@ -1339,6 +1604,18 @@ module Oxcel
       sig { params(enabled: T.nilable(T::Boolean)).returns(T::Boolean) }
       def autofilter(enabled = T.unsafe(nil)); end
 
+      sig { params(enabled: T.nilable(T::Boolean)).returns(T.nilable(T::Boolean)) }
+      def strict_sheet(enabled = T.unsafe(nil)); end
+
+      sig { params(policy: T.nilable(T.any(::Symbol, ::String))).returns(T.nilable(::Symbol)) }
+      def duplicate_headers(policy = T.unsafe(nil)); end
+
+      sig { params(enabled: T.nilable(T::Boolean)).returns(T::Boolean) }
+      def strict(enabled = T.unsafe(nil)); end
+
+      sig { params(loc: T.nilable(T.any(::Symbol, ::String))).returns(T.nilable(::Symbol)) }
+      def locale(loc = T.unsafe(nil)); end
+
       sig do
         params(
           name: T.any(::Symbol, ::String),
@@ -1346,6 +1623,7 @@ module Oxcel
           aliases: T.untyped,
           type: T.any(::Symbol, ::String),
           required: T::Boolean,
+          unique: T.nilable(T.any(T::Boolean, ::Symbol, ::String)),
           in: T.nilable(T::Enumerable[T.untyped]),
           pattern: T.nilable(::Regexp),
           min: T.untyped,
@@ -1367,6 +1645,7 @@ module Oxcel
         aliases: T.unsafe(nil),
         type: T.unsafe(nil),
         required: T.unsafe(nil),
+        unique: T.unsafe(nil),
         in: T.unsafe(nil),
         pattern: T.unsafe(nil),
         min: T.unsafe(nil),
@@ -1400,10 +1679,49 @@ module Oxcel
           sheet: SheetSelector,
           format: FormatOption,
           password: T.nilable(::String),
-          max_errors: T.nilable(::Integer)
+          max_errors: T.nilable(::Integer),
+          strict_sheet: T.nilable(T::Boolean),
+          duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
+          strict: T.nilable(T::Boolean),
+          locale: T.nilable(T.any(::Symbol, ::String))
         ).returns(::Oxcel::Schema::Result)
       end
-      def import(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), password: T.unsafe(nil), max_errors: T.unsafe(nil)); end
+      def import(
+        path_or_io,
+        sheet: T.unsafe(nil),
+        format: T.unsafe(nil),
+        password: T.unsafe(nil),
+        max_errors: T.unsafe(nil),
+        strict_sheet: T.unsafe(nil),
+        duplicate_headers: T.unsafe(nil),
+        strict: T.unsafe(nil),
+        locale: T.unsafe(nil)
+      ); end
+
+      sig do
+        params(
+          bytes: ::String,
+          sheet: SheetSelector,
+          format: FormatOption,
+          password: T.nilable(::String),
+          max_errors: T.nilable(::Integer),
+          strict_sheet: T.nilable(T::Boolean),
+          duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
+          strict: T.nilable(T::Boolean),
+          locale: T.nilable(T.any(::Symbol, ::String))
+        ).returns(::Oxcel::Schema::Result)
+      end
+      def import_bytes(
+        bytes,
+        sheet: T.unsafe(nil),
+        format: T.unsafe(nil),
+        password: T.unsafe(nil),
+        max_errors: T.unsafe(nil),
+        strict_sheet: T.unsafe(nil),
+        duplicate_headers: T.unsafe(nil),
+        strict: T.unsafe(nil),
+        locale: T.unsafe(nil)
+      ); end
 
       sig do
         params(
@@ -1412,26 +1730,95 @@ module Oxcel
           format: FormatOption,
           password: T.nilable(::String),
           on_error: T.untyped,
+          strict_sheet: T.nilable(T::Boolean),
+          duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
+          strict: T.nilable(T::Boolean),
+          locale: T.nilable(T.any(::Symbol, ::String)),
           block: T.nilable(T.proc.params(row: T::Hash[::Symbol, T.untyped], line_number: ::Integer).void)
         ).returns(T.nilable(T::Enumerator[[T::Hash[::Symbol, T.untyped], ::Integer]]))
       end
-      def each_valid_row(path_or_io, sheet: T.unsafe(nil), format: T.unsafe(nil), password: T.unsafe(nil), on_error: T.unsafe(nil), &block); end
+      def each_valid_row(
+        path_or_io,
+        sheet: T.unsafe(nil),
+        format: T.unsafe(nil),
+        password: T.unsafe(nil),
+        on_error: T.unsafe(nil),
+        strict_sheet: T.unsafe(nil),
+        duplicate_headers: T.unsafe(nil),
+        strict: T.unsafe(nil),
+        locale: T.unsafe(nil),
+        &block
+      ); end
+
+      sig do
+        params(
+          bytes: ::String,
+          sheet: SheetSelector,
+          format: FormatOption,
+          password: T.nilable(::String),
+          on_error: T.untyped,
+          strict_sheet: T.nilable(T::Boolean),
+          duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
+          strict: T.nilable(T::Boolean),
+          locale: T.nilable(T.any(::Symbol, ::String)),
+          block: T.nilable(T.proc.params(row: T::Hash[::Symbol, T.untyped], line_number: ::Integer).void)
+        ).returns(T.nilable(T::Enumerator[[T::Hash[::Symbol, T.untyped], ::Integer]]))
+      end
+      def each_valid_row_bytes(
+        bytes,
+        sheet: T.unsafe(nil),
+        format: T.unsafe(nil),
+        password: T.unsafe(nil),
+        on_error: T.unsafe(nil),
+        strict_sheet: T.unsafe(nil),
+        duplicate_headers: T.unsafe(nil),
+        strict: T.unsafe(nil),
+        locale: T.unsafe(nil),
+        &block
+      ); end
     end
   end
 
   module Template
-    sig { params(template: T.untyped, data: T.nilable(T::Hash[T.untyped, T.untyped]), escape_formulas: T.nilable(T::Boolean)).returns(::String) }
-    def self.render_bytes(template, data = T.unsafe(nil), escape_formulas: T.unsafe(nil)); end
+    sig do
+      params(
+        template: T.untyped,
+        data: T.nilable(T::Hash[T.untyped, T.untyped]),
+        escape_formulas: T.nilable(T::Boolean),
+        large_integers: T.nilable(T.any(::Symbol, ::String)),
+        on_truncate: T.nilable(T.any(::Symbol, ::String)),
+        strict: T::Boolean
+      ).returns(::String)
+    end
+    def self.render_bytes(
+      template,
+      data = T.unsafe(nil),
+      escape_formulas: T.unsafe(nil),
+      large_integers: T.unsafe(nil),
+      on_truncate: T.unsafe(nil),
+      strict: T.unsafe(nil)
+    ); end
 
     sig do
       params(
         template: T.untyped,
         data: T.nilable(T::Hash[T.untyped, T.untyped]),
         to: PathLike,
-        escape_formulas: T.nilable(T::Boolean)
+        escape_formulas: T.nilable(T::Boolean),
+        large_integers: T.nilable(T.any(::Symbol, ::String)),
+        on_truncate: T.nilable(T.any(::Symbol, ::String)),
+        strict: T::Boolean
       ).returns(PathLike)
     end
-    def self.render(template, data = T.unsafe(nil), to:, escape_formulas: T.unsafe(nil)); end
+    def self.render(
+      template,
+      data = T.unsafe(nil),
+      to:,
+      escape_formulas: T.unsafe(nil),
+      large_integers: T.unsafe(nil),
+      on_truncate: T.unsafe(nil),
+      strict: T.unsafe(nil)
+    ); end
   end
 
   class CLI
@@ -1947,6 +2334,8 @@ module Oxcel
         symbolize_keys: T::Boolean,
         skip_empty: T::Boolean,
         expand_merged: T::Boolean,
+        duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
+        strict: T::Boolean,
         block: T.nilable(T.proc.params(row: T::Hash[T.any(::String, ::Symbol), CellValue]).void)
       ).returns(T.nilable(T::Enumerator[T::Hash[T.any(::String, ::Symbol), CellValue]]))
     end
@@ -1960,6 +2349,8 @@ module Oxcel
       symbolize_keys: T.unsafe(nil),
       skip_empty: T.unsafe(nil),
       expand_merged: T.unsafe(nil),
+      duplicate_headers: T.unsafe(nil),
+      strict: T.unsafe(nil),
       &block
     ); end
 
@@ -1968,19 +2359,40 @@ module Oxcel
         path: PathLike,
         constant_memory: T.nilable(T::Boolean),
         escape_formulas: T.nilable(T::Boolean),
+        large_integers: T.nilable(T.any(::Symbol, ::String)),
+        on_truncate: T.nilable(T.any(::Symbol, ::String)),
+        strict: T::Boolean,
         block: T.nilable(T.proc.params(workbook: ::Oxcel::Workbook).void)
       ).returns(PathLike)
     end
-    def write(path, constant_memory: T.unsafe(nil), escape_formulas: T.unsafe(nil), &block); end
+    def write(
+      path,
+      constant_memory: T.unsafe(nil),
+      escape_formulas: T.unsafe(nil),
+      large_integers: T.unsafe(nil),
+      on_truncate: T.unsafe(nil),
+      strict: T.unsafe(nil),
+      &block
+    ); end
 
     sig do
       params(
         constant_memory: T.nilable(T::Boolean),
         escape_formulas: T.nilable(T::Boolean),
+        large_integers: T.nilable(T.any(::Symbol, ::String)),
+        on_truncate: T.nilable(T.any(::Symbol, ::String)),
+        strict: T::Boolean,
         block: T.nilable(T.proc.params(workbook: ::Oxcel::Workbook).void)
       ).returns(::String)
     end
-    def to_bytes(constant_memory: T.unsafe(nil), escape_formulas: T.unsafe(nil), &block); end
+    def to_bytes(
+      constant_memory: T.unsafe(nil),
+      escape_formulas: T.unsafe(nil),
+      large_integers: T.unsafe(nil),
+      on_truncate: T.unsafe(nil),
+      strict: T.unsafe(nil),
+      &block
+    ); end
 
     sig { params(expression: T.untyped).returns(::Oxcel::Formula) }
     def formula(expression); end

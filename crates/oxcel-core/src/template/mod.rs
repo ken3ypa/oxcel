@@ -37,6 +37,21 @@ pub fn render_template_pure(
     tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
     escape_formulas: bool,
 ) -> Result<Vec<u8>, TemplateError> {
+    let (bytes, _) = render_template_with_policy(
+        template_bytes,
+        scalars,
+        tables,
+        crate::value::ExcelStringPolicy::new(escape_formulas),
+    )?;
+    Ok(bytes)
+}
+
+pub fn render_template_with_policy(
+    template_bytes: Vec<u8>,
+    scalars: &HashMap<String, TemplateVal>,
+    tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
+    string_policy: crate::value::ExcelStringPolicy,
+) -> Result<(Vec<u8>, Vec<String>), TemplateError> {
     let mut preflight_cursor = Cursor::new(&template_bytes);
     crate::reader::preflight_zip_check(&mut preflight_cursor)?;
     let mut archive = ZipArchive::new(Cursor::new(template_bytes))
@@ -178,6 +193,7 @@ pub fn render_template_pure(
 
     let mut transformed_parts: HashMap<String, String> = HashMap::new();
     let mut removed_parts: HashSet<String> = HashSet::new();
+    let mut warnings: Vec<String> = Vec::new();
     for (norm, planned_opt) in &planned_sheets {
         if let Some(planned) = planned_opt {
             let cur_name_lower = sheet_name_by_norm.get(*norm).map(String::as_str);
@@ -188,8 +204,9 @@ pub fn render_template_pure(
                 tables,
                 cur_name_lower,
                 &sheet_row_maps_by_name,
-                escape_formulas,
-            );
+                string_policy,
+                &mut warnings,
+            )?;
             transformed_parts.insert((*norm).to_string(), transformed);
         }
     }
@@ -436,5 +453,5 @@ pub fn render_template_pure(
             .map_err(|e| format!("Failed finalizing template zip: {e}"))?;
     }
 
-    Ok(out_cursor.into_inner())
+    Ok((out_cursor.into_inner(), warnings))
 }

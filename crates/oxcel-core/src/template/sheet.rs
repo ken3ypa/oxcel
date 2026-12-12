@@ -53,8 +53,9 @@ struct CellRenderCtx<'a> {
     current_sheet_lower: Option<&'a str>,
     all_sheet_maps: &'a HashMap<String, &'a RowTransformMap>,
     shared_masters: &'a HashMap<String, (u32, usize, String)>,
-    escape_formulas: bool,
+    string_policy: crate::value::ExcelStringPolicy,
     prefix: &'a str,
+    warnings: &'a mut Vec<String>,
 }
 
 fn render_cell_xml(
@@ -64,10 +65,10 @@ fn render_cell_xml(
     new_row: u32,
     next_col_idx: &mut usize,
     row_scope: Option<(&str, &HashMap<String, TemplateVal>)>,
-    ctx: &CellRenderCtx<'_>,
-) -> String {
+    ctx: &mut CellRenderCtx<'_>,
+) -> Result<String, crate::error::TemplateError> {
     let Some(open_end) = find_tag_end(cell_xml, 0) else {
-        return cell_xml.to_string();
+        return Ok(cell_xml.to_string());
     };
     let open_tag = &cell_xml[..=open_end];
     let col_owned: String;
@@ -105,8 +106,9 @@ fn render_cell_xml(
                             new_row,
                             style_attr,
                             resolved,
-                            ctx.escape_formulas,
+                            ctx.string_policy,
                             ctx.prefix,
+                            ctx.warnings,
                         );
                     }
                 }
@@ -118,8 +120,9 @@ fn render_cell_xml(
                         new_row,
                         style_attr,
                         &val,
-                        ctx.escape_formulas,
+                        ctx.string_policy,
                         ctx.prefix,
+                        ctx.warnings,
                     );
                 }
             }
@@ -179,7 +182,7 @@ fn render_cell_xml(
     let mut out = String::with_capacity(updated_open.len() + body.len());
     out.push_str(&updated_open);
     out.push_str(&body);
-    out
+    Ok(out)
 }
 
 pub(super) fn plan_worksheet<'a>(
@@ -355,6 +358,10 @@ pub(super) fn plan_worksheet<'a>(
     }))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Internal worksheet renderer threads borrowed plan, data maps, policy, and warning collector"
+)]
 pub(super) fn render_planned_worksheet(
     sheet: &PlannedSheet<'_>,
     shared_strings: &[String],
@@ -362,9 +369,10 @@ pub(super) fn render_planned_worksheet(
     tables: &HashMap<String, Vec<HashMap<String, TemplateVal>>>,
     current_sheet_lower: Option<&str>,
     all_sheet_maps: &HashMap<String, &RowTransformMap>,
-    escape_formulas: bool,
-) -> String {
-    let ctx = CellRenderCtx {
+    string_policy: crate::value::ExcelStringPolicy,
+    warnings: &mut Vec<String>,
+) -> Result<String, crate::error::TemplateError> {
+    let mut ctx = CellRenderCtx {
         shared_strings,
         scalars,
         row_map: &sheet.row_map,
@@ -372,14 +380,16 @@ pub(super) fn render_planned_worksheet(
         current_sheet_lower,
         all_sheet_maps,
         shared_masters: &sheet.shared_masters,
-        escape_formulas,
+        string_policy,
         prefix: sheet.prefix,
+        warnings,
     };
 
-    let emit_row = |out: &mut String,
-                    plan: &PlannedRow<'_>,
-                    cur_row: u32,
-                    row_scope: Option<(&str, &HashMap<String, TemplateVal>)>| {
+    let mut emit_row = |out: &mut String,
+                        plan: &PlannedRow<'_>,
+                        cur_row: u32,
+                        row_scope: Option<(&str, &HashMap<String, TemplateVal>)>|
+     -> Result<(), crate::error::TemplateError> {
         let mut next_col_idx = 0usize;
         out.push_str(&upsert_attr(plan.open_tag, "r", &cur_row.to_string()));
         for cell in &plan.cells {
@@ -390,10 +400,11 @@ pub(super) fn render_planned_worksheet(
                 cur_row,
                 &mut next_col_idx,
                 row_scope,
-                &ctx,
-            ));
+                &mut ctx,
+            )?);
         }
         out.push_str(&sheet.row_close_tag);
+        Ok(())
     };
 
     let mut new_body = String::with_capacity(sheet.body_len + 256);
@@ -415,10 +426,10 @@ pub(super) fn render_planned_worksheet(
             for (idx, item_map) in items.iter().enumerate() {
                 let offset = u32::try_from(idx).unwrap_or(0);
                 let cur_row = plan.first_new.saturating_add(offset);
-                emit_row(&mut new_body, plan, cur_row, Some((table_name, item_map)));
+                emit_row(&mut new_body, plan, cur_row, Some((table_name, item_map)))?;
             }
         } else {
-            emit_row(&mut new_body, plan, plan.first_new, None);
+            emit_row(&mut new_body, plan, plan.first_new, None)?;
         }
     }
 
@@ -465,5 +476,5 @@ pub(super) fn render_planned_worksheet(
     out.push_str(&new_body);
     out.push_str(&sheet.sd_close_tag);
     out.push_str(&new_tail);
-    out
+    Ok(out)
 }

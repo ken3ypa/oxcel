@@ -35,7 +35,7 @@
 
 Ruby applications often end up stacking three or four spreadsheet gems (`caxlsx` or `fast_excel` to write, `roo` or `creek` to read, `rubyXL` to fill templates, and Python's `msoffcrypto-tool` to decrypt password-protected uploads). `oxcel` replaces that stack with one native gem powered by Rust (`calamine`, `rust_xlsxwriter`, RustCrypto, and `oxcel-core`).
 
-- Flat ~30 MB memory and 2x to 68x faster than major Ruby Excel gems: on 100,000 rows x 6 columns, `Oxcel.write` finishes in 0.341s at 29.0 MB peak RSS (2.1x faster than C-backed `fast_excel`, 13.5x faster than `caxlsx`, 39.1x faster than `rubyXL`) and `Oxcel.each_row` finishes in 0.153s at 29.4 MB peak RSS (10.6x faster than `simple_xlsx_reader`, 18.4x faster than `creek`, 34.2x faster than `roo`, 67.7x faster than `rubyXL`).
+- Low memory and high throughput across read and write paths: on 100,000 rows x 6 columns, `Oxcel.write(constant_memory: true)` finishes in ~0.34–0.40s at ~29–32 MB peak RSS (faster than C-backed `fast_excel` and 13x–39x faster than `caxlsx`/`rubyXL`) and `Oxcel.each_row` finishes in ~0.15–0.17s at ~29–31 MB peak RSS with ~400k Ruby allocations (10x faster than `simple_xlsx_reader`, 18x faster than `creek`, 34x–40x faster than `roo`, and 68x+ faster than `rubyXL`).
 - No GVL stalls in Puma or Sidekiq: file I/O, AES decryption, XML serialization, and template rendering release Ruby's GVL via `rb_thread_call_without_gvl2`, keeping web and background threads responsive.
 - Built for production business and Japanese spreadsheets: `Oxcel::Template` fills designer-made `.xlsx` workbooks while shifting formulas and ignoring Japanese Excel `<rPh>` furigana runs; `Oxcel::Schema` generates formatted upload templates and stream-validates uploads with full-width (`zenkaku`) normalization and A1 error coordinates; `autofit(cjk: true)` works in constant memory; `escape_formulas: true` blocks spreadsheet formula injection; and `password:` decrypts MS-OFFCRYPTO workbooks in pure Rust.
 - Zero-compile installation and incremental migration: precompiled native gems ship for 7 platforms across Ruby 3.3, 3.4, and 4.0 (no Rust toolchain required on servers or in Docker), with automatic Rails `render xlsx:` integration, lazy-loaded `caxlsx` and `roo` compatibility adapters, and streaming `Oxcel.diff`.
@@ -67,7 +67,7 @@ Ruby applications often end up stacking three or four spreadsheet gems (`caxlsx`
 | Export large datasets | `Oxcel::Exporter` | Declarative DSL, `constant_memory: true` (~29 MB RSS at 100k rows), ActiveRecord `fast_pluck true`, `escape_formulas: true`, Rails `render xlsx:` |
 | Upload templates and validation | `Oxcel::Schema` | Generates formatted `.xlsx` templates (dropdowns with automatic hidden-sheet spill past 255 bytes, header notes) and stream-validates uploads with A1 error coordinates (`C14`) |
 | Fill designer `.xlsx` templates | `Oxcel::Template` | Replaces `{{key}}` / `{{nested.key}}` and expands repeating `{{items.col}}` rows while shifting per-row formulas, `mergeCells`, `autoFilter`, `conditionalFormatting`, `dataValidations`, and `_xlnm.Print_Area` |
-| Stream-read spreadsheets | `Oxcel.each_row`, `each_hash`, `open` | Reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` with O(1) streaming for `.xlsx`/`.xlsb`, O(1) `dimensions`, and sweep-line `expand_merged: true` |
+| Stream-read spreadsheets | `Oxcel.each_row`, `each_hash`, `open` | Reads `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, and `.ods` with row-streaming for `.xlsx`/`.xlsb` (O(1) per row + shared string table size), O(1) `dimensions`, and sweep-line `expand_merged: true` |
 | Decrypt password-protected files | `password:` option | Pure-Rust MS-OFFCRYPTO decryption (ECMA-376 Agile AES-128/192/256-CBC with SHA-1/256/384/512 and Standard AES-ECB with SHA-1), GVL-free |
 | Build styled reports | `Oxcel.write`, `Oxcel.to_bytes` | Images, native Excel tables, charts, conditional formats, rich text, dropdowns, notes, page setup, and CJK-aware `autofit(cjk: true)` |
 | Inspect, diff, and test | `oxcel` CLI, `Oxcel.diff`, `oxcel/testing` | Terminal `inspect` / `head` / `diff` / `to-csv` (`--password-env`), structural diff (`check_formulas:`, `check_merged:`), Minitest assertions, and RSpec matchers |
@@ -190,7 +190,7 @@ class OrderImportSchema
   header_row :auto
   expand_merged true
 
-  column :order_code, header: "Order Code", aliases: ["注文番号"], required: true, pattern: /\AORD-\d+\z/, width: 18
+  column :order_code, header: "Order Code", aliases: ["注文番号"], required: true, unique: true, pattern: /\AORD-\d+\z/, width: 18
   column :status, header: "Status", required: true, in: %w[Open Paid Hold], width: 14
   column :amount, header: "Amount", type: :integer, required: true, min: 0, strip_commas: true, strip_currency: true, normalize_zenkaku: true, num_format: "#,##0", width: 14
   column :ordered_on, header: "Order Date", type: :date, num_format: "yyyy/mm/dd", width: 14
@@ -201,19 +201,23 @@ template_bytes = OrderImportSchema.template_bytes
 result = OrderImportSchema.import(
   uploaded_file,
   password: params[:password],
-  max_errors: 100
+  max_errors: 100,
+  locale: :ja # built-in :en and :ja catalogs; also exposes issue.code and issue.params
 )
 
 if result.valid?
   Order.insert_all(result.rows)
 else
   result.errors.each do |error|
-    puts "#{error.cell_ref} (#{error.column}): #{error.message}"
+    puts "#{error.cell_ref} [#{error.code}] (#{error.column}): #{error.message}"
   end
+
+  # Return a red-highlighted workbook with cell notes and an `_Errors` sheet with =HYPERLINK(...) jumps
+  error_xlsx_bytes = result.error_workbook(locale: :ja)
 end
 ```
 
-To process large uploads in constant memory without buffering all valid rows, stream with `each_valid_row`:
+`unique: true` (or `unique: :case_insensitive`) also works in streaming mode with `each_valid_row` / `each_valid_row_bytes`, and `strict: true` enables strict sheet matching (`strict_sheet: true`) and duplicate header detection (`duplicate_headers: :raise`):
 
 ```ruby
 OrderImportSchema.each_valid_row(
@@ -251,7 +255,7 @@ To write directly to disk, use `Oxcel::Template.render("templates/invoice.xlsx",
 ## Reading spreadsheets and encrypted workbooks
 
 ```ruby
-# Lazy O(1) streaming read (stops after 10 rows and closes the file handle)
+# Lazy row-streaming read (stops after 10 rows and closes the file handle)
 preview_rows = Oxcel.each_row("orders.xlsx", coerce_integers: true).first(10)
 
 # Stream rows as hashes using the first row as headers
@@ -347,10 +351,17 @@ Oxcel.configure do |config|
   config.coerce_integers = true
   config.constant_memory = true
   config.escape_formulas = true
+  config.large_integers = :raise      # :float (default), :string, or :raise (Oxcel::DataLossError on |n| > 2^53)
+  config.on_truncate = :raise         # :truncate (default), :warn, or :raise (Oxcel::DataLossError on > 32,767 UTF-16 units)
+  config.duplicate_headers = :raise   # :last (default) or :raise (Oxcel::DuplicateHeaderError)
+  config.strict_sheet = true          # raise when Schema sheet_name is missing
+  config.locale = :en                 # :en (default) or :ja (or custom registered via Oxcel::Schema::Messages.register)
   config.default_date_format = "yyyy/mm/dd"
   config.default_datetime_format = "yyyy/mm/dd hh:mm:ss"
 end
 ```
+
+You can also pass `strict: true` per call on `Oxcel.write`, `Oxcel.to_bytes`, `Oxcel::Template.render`, `Oxcel::Exporter`, `Oxcel.each_hash`, and `Oxcel::Schema.import` to turn on zero-silent-data-loss checks (`large_integers: :raise`, `on_truncate: :raise`, `duplicate_headers: :raise`, `strict_sheet: true`).
 
 ## CLI and test helpers
 
@@ -411,9 +422,14 @@ ROWS=100000 BUNDLE_GEMFILE=bench/Gemfile bundle exec ruby -Ilib bench/benchmark.
 | `roo` (`each_row_streaming`) 4.0.0 | 5.240s | 148.6 MB | 19.96M | 34.2x slower, 5.1x RAM |
 | `rubyXL` (`Parser.parse`) 3.4.43 | 10.356s | 1,595.1 MB | 41.24M | 67.7x slower, 54.3x RAM |
 
+### Memory characteristics
+
+- **Writing (`constant_memory: false` vs `true`)**: `Oxcel.write` defaults to `constant_memory: false` so features like merged cells, charts, autofilters, and random-access cell writes work out of the box. In default mode, cells are buffered in memory (~190 MB RSS for 100k rows). For large tabular exports, pass `constant_memory: true` (or set `Oxcel.configure { |c| c.constant_memory = true }`) to keep peak RSS flat at ~30 MB.
+- **Reading (`Oxcel.each_row`)**: `.xlsx` and `.xlsb` streaming reads process rows one at a time without buffering the worksheet grid, staying O(1) in row count for inline-string and numeric sheets. When a workbook uses a Shared String Table (`xl/sharedStrings.xml`), `calamine` retains unique shared strings in memory, so peak RSS scales with unique shared string count (O(|unique shared strings|)) rather than total rows.
+
 ## Migrating from caxlsx or roo
 
-Opt-in compatibility adapters (`oxcel/compat/caxlsx` and `oxcel/compat/roo`) and a streaming workbook diff (`Oxcel.diff`, with optional `check_formulas: true` and `check_merged: true`) support incremental migration:
+Opt-in compatibility adapters (`oxcel/compat/caxlsx` and `oxcel/compat/roo`) and a streaming workbook diff (`Oxcel.diff`, with optional `check_formulas: true`, `check_merged: true`, and visual diff export via `diff.to_xlsx("diff.xlsx")`) support incremental migration:
 
 - [Migrating from caxlsx](docs/MIGRATING_FROM_CAXLSX.md)
 - [Migrating from roo](docs/MIGRATING_FROM_ROO.md)

@@ -17,6 +17,11 @@ module Oxcel
       module_function
 
       def coerce_value(raw_val, col)
+        val, code = coerce_value_with_code(raw_val, col)
+        [val, code ? Messages.format(code, locale: :en) : nil]
+      end
+
+      def coerce_value_with_code(raw_val, col)
         return [nil, nil] if raw_val.nil?
 
         val = raw_val
@@ -63,30 +68,31 @@ module Oxcel
       end
 
       def validate_constraints(val, col, record)
-        messages = []
+        violations = []
         if col.allowed_values && !value_in_allowed?(val, col)
-          messages << "must be one of: #{col.allowed_values.join(', ')}"
+          labels = col.display_values || col.allowed_values.map { |v| stringify_value(v) }
+          violations << [:inclusion, { allowed: labels.join(", ") }, nil]
         end
         if col.pattern && !col.pattern.match?(stringify_value(val))
-          messages << "does not match expected pattern #{col.pattern.inspect}"
+          violations << [:pattern, { pattern: col.pattern.inspect }, nil]
         end
         if col.min
           min_bound = normalize_bound(col.min, val)
-          messages << "must be >= #{stringify_value(col.min)}" if val < min_bound
+          violations << [:min, { min: stringify_value(col.min) }, nil] if val < min_bound
         end
         if col.max
           max_bound = normalize_bound(col.max, val)
-          messages << "must be <= #{stringify_value(col.max)}" if val > max_bound
+          violations << [:max, { max: stringify_value(col.max) }, nil] if val > max_bound
         end
         if col.validator.respond_to?(:call)
           custom = invoke_validator(col.validator, val, record)
           if custom.is_a?(String) && !custom.empty?
-            messages << custom
+            violations << [:custom, {}, custom]
           elsif custom == false
-            messages << "is invalid"
+            violations << [:invalid, {}, nil]
           end
         end
-        messages
+        violations
       end
 
       def normalize_bound(bound, val)
@@ -135,34 +141,34 @@ module Oxcel
         return [val.to_i, nil] if val.is_a?(Float) && val.finite? && val.modulo(1).zero?
 
         cleaned = clean_numeric_string(val.to_s, col)
-        return [nil, "must be an integer"] if cleaned.include?("_")
+        return [nil, :invalid_integer] if cleaned.include?("_")
 
         [Integer(cleaned, 10), nil]
       rescue ArgumentError
-        [nil, "must be an integer"]
+        [nil, :invalid_integer]
       end
       private_class_method :coerce_integer
 
       def coerce_float(val, col)
         if val.is_a?(Numeric)
           num = val.to_f
-          return num.finite? ? [num, nil] : [nil, "must be a number"]
+          return num.finite? ? [num, nil] : [nil, :invalid_float]
         end
 
         cleaned = clean_numeric_string(val.to_s, col)
-        return [nil, "must be a number"] if cleaned.include?("_") || /\A[+-]?0[xX]/.match?(cleaned)
+        return [nil, :invalid_float] if cleaned.include?("_") || /\A[+-]?0[xX]/.match?(cleaned)
 
         num = Float(cleaned)
-        num.finite? ? [num, nil] : [nil, "must be a number"]
+        num.finite? ? [num, nil] : [nil, :invalid_float]
       rescue ArgumentError
-        [nil, "must be a number"]
+        [nil, :invalid_float]
       end
       private_class_method :coerce_float
 
       def coerce_decimal(val, col)
         if val.is_a?(Numeric)
-          return [nil, "must be a decimal number"] if val.is_a?(Complex)
-          return [nil, "must be a decimal number"] if (val.is_a?(Float) || val.is_a?(BigDecimal)) && !val.finite?
+          return [nil, :invalid_decimal] if val.is_a?(Complex)
+          return [nil, :invalid_decimal] if (val.is_a?(Float) || val.is_a?(BigDecimal)) && !val.finite?
 
           dec = if val.is_a?(BigDecimal)
                   val
@@ -171,32 +177,32 @@ module Oxcel
                 else
                   BigDecimal(val.to_s)
                 end
-          return dec.finite? ? [dec, nil] : [nil, "must be a decimal number"]
+          return dec.finite? ? [dec, nil] : [nil, :invalid_decimal]
         end
 
         cleaned = clean_numeric_string(val.to_s, col)
         unless cleaned.match?(/\A[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\z/)
-          return [nil, "must be a decimal number"]
+          return [nil, :invalid_decimal]
         end
 
         dec = BigDecimal(cleaned)
-        dec.finite? ? [dec, nil] : [nil, "must be a decimal number"]
+        dec.finite? ? [dec, nil] : [nil, :invalid_decimal]
       rescue ArgumentError
-        [nil, "must be a decimal number"]
+        [nil, :invalid_decimal]
       end
       private_class_method :coerce_decimal
 
       def coerce_date(val)
         return [val, nil] if val.is_a?(Date) && !val.is_a?(DateTime)
         return [val.to_date, nil] if !val.is_a?(String) && val.respond_to?(:to_date)
-        return [nil, "must be a valid date"] if val.is_a?(Numeric)
+        return [nil, :invalid_date] if val.is_a?(Numeric)
 
         parts = parse_date_components(strip_whitespace(val.to_s))
-        return [nil, "must be a valid date"] unless parts
+        return [nil, :invalid_date] unless parts
 
         [Date.new(parts[:year], parts[:mon], parts[:mday]), nil]
       rescue Date::Error, ArgumentError
-        [nil, "must be a valid date"]
+        [nil, :invalid_date]
       end
       private_class_method :coerce_date
 
@@ -204,11 +210,11 @@ module Oxcel
         return [val, nil] if val.is_a?(Time)
         return [Time.utc(val.year, val.month, val.day), nil] if val.is_a?(Date) && !val.is_a?(DateTime)
         return [val.to_time, nil] if !val.is_a?(String) && val.respond_to?(:to_time)
-        return [nil, "must be a valid datetime"] if val.is_a?(Numeric)
+        return [nil, :invalid_datetime] if val.is_a?(Numeric)
 
         str = strip_whitespace(val.to_s)
         parts = parse_date_components(str)
-        return [nil, "must be a valid datetime"] unless parts
+        return [nil, :invalid_datetime] unless parts
 
         if parts[:has_zone]
           [Time.parse(str), nil]
@@ -216,7 +222,7 @@ module Oxcel
           [Time.utc(parts[:year], parts[:mon], parts[:mday], parts[:hour], parts[:min], parts[:sec]), nil]
         end
       rescue ArgumentError
-        [nil, "must be a valid datetime"]
+        [nil, :invalid_datetime]
       end
       private_class_method :coerce_datetime
 
@@ -283,28 +289,12 @@ module Oxcel
         return [true, nil] if TRUE_STRINGS.include?(token)
         return [false, nil] if FALSE_STRINGS.include?(token)
 
-        [nil, "must be a boolean"]
+        [nil, :invalid_boolean]
       end
       private_class_method :coerce_boolean
 
       def value_in_allowed?(val, col)
-        formatted = stringify_value(val)
-        return true if col.allowed_values.include?(formatted)
-
-        col.allowed_values.any? do |allowed|
-          if val.is_a?(Numeric)
-            begin
-              BigDecimal(allowed) == val
-            rescue ArgumentError
-              false
-            end
-          elsif col.type == :date || col.type == :datetime
-            coerced, err = coerce_value(allowed, col)
-            !err && coerced == val
-          else
-            false
-          end
-        end
+        col.allowed_values.any? { |allowed| allowed == val }
       end
       private_class_method :value_in_allowed?
 

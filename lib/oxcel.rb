@@ -109,7 +109,20 @@ module Oxcel
       end
     end
 
-    def each_hash(path_or_io, sheet: nil, format: nil, password: nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false, &block)
+    def each_hash(
+      path_or_io,
+      sheet: nil,
+      format: nil,
+      password: nil,
+      headers: nil,
+      coerce_integers: nil,
+      symbolize_keys: false,
+      skip_empty: true,
+      expand_merged: false,
+      duplicate_headers: nil,
+      strict: false,
+      &block
+    )
       unless block_given?
         return enum_for(
           :each_hash,
@@ -121,7 +134,9 @@ module Oxcel
           coerce_integers: coerce_integers,
           symbolize_keys: symbolize_keys,
           skip_empty: skip_empty,
-          expand_merged: expand_merged
+          expand_merged: expand_merged,
+          duplicate_headers: duplicate_headers,
+          strict: strict
         )
       end
 
@@ -133,20 +148,34 @@ module Oxcel
           symbolize_keys: symbolize_keys,
           skip_empty: skip_empty,
           expand_merged: expand_merged,
+          duplicate_headers: duplicate_headers,
+          strict: strict,
           &block
         )
       end
     end
 
-    def write(path, constant_memory: nil, escape_formulas: nil)
-      workbook = Workbook.new(constant_memory: constant_memory, escape_formulas: escape_formulas)
+    def write(path, constant_memory: nil, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false)
+      workbook = Workbook.new(
+        constant_memory: constant_memory,
+        escape_formulas: escape_formulas,
+        large_integers: large_integers,
+        on_truncate: on_truncate,
+        strict: strict
+      )
       yield workbook if block_given?
       workbook.save(path)
       path
     end
 
-    def to_bytes(constant_memory: nil, escape_formulas: nil)
-      workbook = Workbook.new(constant_memory: constant_memory, escape_formulas: escape_formulas)
+    def to_bytes(constant_memory: nil, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false)
+      workbook = Workbook.new(
+        constant_memory: constant_memory,
+        escape_formulas: escape_formulas,
+        large_integers: large_integers,
+        on_truncate: on_truncate,
+        strict: strict
+      )
       yield workbook if block_given?
       workbook.to_bytes
     end

@@ -28,14 +28,38 @@ module Oxcel
   class ClosedWorkbookError < Error
   end
 
+  class DataLossError < Error
+  end
+
+  class DuplicateHeaderError < Error
+  end
+
   class Configuration
+    LARGE_INTEGER_POLICIES: Array[Symbol]
+    TRUNCATE_POLICIES: Array[Symbol]
+    DUPLICATE_HEADER_POLICIES: Array[Symbol]
+
+    def self.normalize_large_integers: (Symbol | String val) -> Symbol
+    def self.normalize_on_truncate: (Symbol | String val) -> Symbol
+    def self.normalize_duplicate_headers: (Symbol | String val) -> Symbol
+    def self.normalize_locale: (Symbol | String val) -> Symbol
+
     attr_accessor coerce_integers: bool
     attr_accessor constant_memory: bool
     attr_accessor escape_formulas: bool
+    attr_accessor strict_sheet: bool
     attr_accessor default_date_format: String
     attr_accessor default_datetime_format: String
+    attr_reader large_integers: Symbol
+    attr_reader on_truncate: Symbol
+    attr_reader duplicate_headers: Symbol
+    attr_reader locale: Symbol
 
     def initialize: () -> void
+    def large_integers=: (Symbol | String val) -> Symbol
+    def on_truncate=: (Symbol | String val) -> Symbol
+    def duplicate_headers=: (Symbol | String val) -> Symbol
+    def locale=: (Symbol | String val) -> Symbol
     def inspect: () -> String
   end
 
@@ -146,8 +170,8 @@ module Oxcel
     def each_row: (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) { (Array[cell_value]) -> void } -> nil
                 | (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) -> Enumerator[Array[cell_value], nil]
     alias each each_row
-    def each_hash: (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
-                 | (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
+    def each_hash: (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
+                 | (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
     def inspect: () -> String
   end
 
@@ -185,7 +209,7 @@ module Oxcel
   end
 
   class Workbook
-    def initialize: (?constant_memory: bool?, ?default_date_format: String?, ?default_datetime_format: String?, ?escape_formulas: bool?) -> void
+    def initialize: (?constant_memory: bool?, ?default_date_format: String?, ?default_datetime_format: String?, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) -> void
     def closed?: () -> bool
     def add_style: (**untyped options) -> Style
     def with_escape_formulas: [U] (bool? enabled) { () -> U } -> U
@@ -223,6 +247,9 @@ module Oxcel
       attr_accessor page_setup: Hash[Symbol, untyped]?
       attr_accessor tab_color: String?
       attr_accessor after_write_hooks: Array[Proc]
+      attr_accessor large_integers: Symbol?
+      attr_accessor on_truncate: Symbol?
+      attr_accessor strict: bool
 
       def deep_copy: () -> Config
     end
@@ -233,6 +260,9 @@ module Oxcel
       def sheet_name: (?String | Symbol | nil name) -> String
       def constant_memory: (?bool? enabled) -> bool
       def escape_formulas: (?bool? enabled) -> bool?
+      def large_integers: (?Symbol | String | nil policy) -> Symbol?
+      def on_truncate: (?Symbol | String | nil policy) -> Symbol?
+      def strict: (?bool? enabled) -> bool
       def fast_pluck: (?bool? enabled) -> bool
       def freeze_header: (?bool? enabled) -> bool
       def autofilter: (?bool? enabled) -> bool
@@ -249,7 +279,7 @@ module Oxcel
     attr_reader records: Enumerable[untyped]
     attr_reader params: Hash[untyped, untyped]
 
-    def initialize: (Enumerable[untyped] records, ?params: Hash[untyped, untyped], ?sheet_name: String | Symbol | nil, ?constant_memory: bool?, ?escape_formulas: bool?, ?fast_pluck: bool?) -> void
+    def initialize: (Enumerable[untyped] records, ?params: Hash[untyped, untyped], ?sheet_name: String | Symbol | nil, ?constant_memory: bool?, ?escape_formulas: bool?, ?fast_pluck: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool?) -> void
     def write_to: (Workbook workbook) -> Sheet
     def save: (String | _ToPath path) -> (String | _ToPath)
     alias to_file save
@@ -307,6 +337,9 @@ module Oxcel
       def summary: () -> String
       def to_s: () -> String
       def inspect: () -> String
+      def to_xlsx: (?nil path, ?summary_sheet: String, ?escape_formulas: bool) -> String
+                 | (String | _ToPath path, ?summary_sheet: String, ?escape_formulas: bool) -> (String | _ToPath)
+      def to_xlsx_bytes: (?summary_sheet: String, ?escape_formulas: bool) -> String
     end
 
     def self.compare: (
@@ -337,14 +370,30 @@ module Oxcel
     TRUE_STRINGS: Array[String]
     FALSE_STRINGS: Array[String]
 
+    module Messages
+      DEFAULT_LOCALE: Symbol
+      CATALOG: Hash[Symbol, Hash[Symbol, String]]
+      ERROR_SHEET_HEADERS: Hash[Symbol, Array[String]]
+
+      def self.register: (Symbol | String locale, Hash[Symbol | String, String] translations) -> Hash[Symbol, String]
+      def self.reset_custom_catalogs!: () -> Hash[Symbol, Hash[Symbol, String]]
+      def self.available_locales: () -> Array[Symbol]
+      def self.normalize_locale: (Symbol | String | nil locale) -> Symbol
+      def self.format: (Symbol | String code, ?locale: Symbol | String | nil, **untyped params) -> String
+      def self.error_sheet_headers: (?locale: Symbol | String | nil) -> Array[String]
+    end
+
     class Issue
       attr_reader row: Integer
       attr_reader col: Integer
       attr_reader column: Symbol
       attr_reader value: untyped
       attr_reader message: String
+      attr_reader code: Symbol?
+      attr_reader params: Hash[Symbol, untyped]
 
-      def initialize: (row: Integer, col: Integer, column: Symbol, value: untyped, message: String) -> void
+      def initialize: (row: Integer, col: Integer, column: Symbol, value: untyped, message: String, ?code: Symbol | String | nil, ?params: Hash[Symbol, untyped]?) -> void
+      def format_message: (?locale: Symbol | String | nil) -> String
       def row_number: () -> Integer
       def cell_ref: () -> String
       def to_h: () -> Hash[Symbol, untyped]
@@ -361,13 +410,28 @@ module Oxcel
       attr_reader total_rows: Integer
       attr_reader header_row_number: Integer?
       attr_reader truncated: bool
+      attr_reader sheet_name: String?
+      attr_reader source_rows: Array[Array[untyped]]?
+      attr_reader locale: Symbol
 
-      def initialize: (rows: Array[Hash[Symbol, untyped]], errors: Array[Issue], total_rows: Integer, ?header_row_number: Integer?, ?truncated: bool) -> void
+      def initialize: (
+        rows: Array[Hash[Symbol, untyped]],
+        errors: Array[Issue],
+        total_rows: Integer,
+        ?header_row_number: Integer?,
+        ?truncated: bool,
+        ?sheet_name: String?,
+        ?source_rows: Array[Array[untyped]]?,
+        ?locale: Symbol | String | nil
+      ) -> void
       def valid?: () -> bool
       def invalid?: () -> bool
       def truncated?: () -> bool
       def valid_count: () -> Integer
       def error_count: () -> Integer
+      def error_workbook: (?nil path, ?summary_sheet: String, ?locale: Symbol | String | nil, ?escape_formulas: bool) -> String
+                        | (String | _ToPath path, ?summary_sheet: String, ?locale: Symbol | String | nil, ?escape_formulas: bool) -> (String | _ToPath)
+      def write_error_workbook: (String | _ToPath path, ?summary_sheet: String, ?locale: Symbol | String | nil, ?escape_formulas: bool) -> (String | _ToPath)
       def summary: () -> String
       def to_s: () -> String
       def inspect: () -> String
@@ -379,7 +443,9 @@ module Oxcel
       attr_accessor aliases: Array[String]
       attr_accessor type: Symbol
       attr_accessor required: bool
-      attr_accessor allowed_values: Array[String]?
+      attr_accessor unique: bool | Symbol
+      attr_accessor allowed_values: Array[untyped]?
+      attr_accessor display_values: Array[String]?
       attr_accessor pattern: Regexp?
       attr_accessor min: untyped
       attr_accessor max: untyped
@@ -402,6 +468,10 @@ module Oxcel
       attr_accessor escape_formulas: bool
       attr_accessor freeze_header: bool
       attr_accessor autofilter: bool
+      attr_accessor strict_sheet: bool?
+      attr_accessor duplicate_headers: Symbol?
+      attr_accessor strict: bool
+      attr_accessor locale: Symbol?
 
       def deep_copy: () -> Config
     end
@@ -415,12 +485,17 @@ module Oxcel
       def escape_formulas: (?bool? enabled) -> bool
       def freeze_header: (?bool? enabled) -> bool
       def autofilter: (?bool? enabled) -> bool
+      def strict_sheet: (?bool? enabled) -> bool?
+      def duplicate_headers: (?Symbol | String | nil policy) -> Symbol?
+      def strict: (?bool? enabled) -> bool
+      def locale: (?Symbol | String | nil loc) -> Symbol?
       def column: (
         Symbol | String name,
         ?header: String?,
         ?aliases: untyped,
         ?type: Symbol | String,
         ?required: bool,
+        ?unique: bool | Symbol | String | nil,
         ?in: Enumerable[untyped]?,
         ?pattern: Regexp?,
         ?min: untyped,
@@ -437,15 +512,18 @@ module Oxcel
       ) -> Column
       def write_template: (String | _ToPath path, ?sample_rows: Array[untyped], ?dropdown_rows: Integer?) -> (String | _ToPath)
       def template_bytes: (?sample_rows: Array[untyped], ?dropdown_rows: Integer?) -> String
-      def import: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_errors: Integer?) -> Result
-      def each_valid_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?) { (Hash[Symbol, untyped], Integer) -> void } -> nil
-                        | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
+      def import: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_errors: Integer?, ?strict_sheet: bool?, ?duplicate_headers: Symbol | String | nil, ?strict: bool?, ?locale: Symbol | String | nil) -> Result
+      def import_bytes: (String bytes, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_errors: Integer?, ?strict_sheet: bool?, ?duplicate_headers: Symbol | String | nil, ?strict: bool?, ?locale: Symbol | String | nil) -> Result
+      def each_valid_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?, ?strict_sheet: bool?, ?duplicate_headers: Symbol | String | nil, ?strict: bool?, ?locale: Symbol | String | nil) { (Hash[Symbol, untyped], Integer) -> void } -> nil
+                        | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?, ?strict_sheet: bool?, ?duplicate_headers: Symbol | String | nil, ?strict: bool?, ?locale: Symbol | String | nil) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
+      def each_valid_row_bytes: (String bytes, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?, ?strict_sheet: bool?, ?duplicate_headers: Symbol | String | nil, ?strict: bool?, ?locale: Symbol | String | nil) { (Hash[Symbol, untyped], Integer) -> void } -> nil
+                              | (String bytes, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?on_error: _Callable?, ?strict_sheet: bool?, ?duplicate_headers: Symbol | String | nil, ?strict: bool?, ?locale: Symbol | String | nil) -> Enumerator[[Hash[Symbol, untyped], Integer], nil]
     end
   end
 
   module Template
-    def self.render_bytes: (untyped template, ?Hash[untyped, untyped]? data, ?escape_formulas: bool?) -> String
-    def self.render: (untyped template, ?Hash[untyped, untyped]? data, to: String | _ToPath, ?escape_formulas: bool?) -> (String | _ToPath)
+    def self.render_bytes: (untyped template, ?Hash[untyped, untyped]? data, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) -> String
+    def self.render: (untyped template, ?Hash[untyped, untyped]? data, to: String | _ToPath, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) -> (String | _ToPath)
   end
 
   class CLI
@@ -608,10 +686,10 @@ module Oxcel
   def self.read: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
   def self.each_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) { (Array[cell_value]) -> void } -> nil
                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) -> Enumerator[Array[cell_value], nil]
-  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
-                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
-  def self.write: (String | _ToPath path, ?constant_memory: bool?, ?escape_formulas: bool?) ?{ (Workbook) -> void } -> (String | _ToPath)
-  def self.to_bytes: (?constant_memory: bool?, ?escape_formulas: bool?) ?{ (Workbook) -> void } -> String
+  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
+                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
+  def self.write: (String | _ToPath path, ?constant_memory: bool?, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) ?{ (Workbook) -> void } -> (String | _ToPath)
+  def self.to_bytes: (?constant_memory: bool?, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) ?{ (Workbook) -> void } -> String
   def self.formula: (untyped expression) -> Formula
   def self.link: (untyped url, ?untyped text) -> Hyperlink
   def self.cell: (untyped value, ?style: Style?) -> Cell

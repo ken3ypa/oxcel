@@ -4,11 +4,19 @@ use std::cell::RefCell;
 use magnus::{
     prelude::*, r_hash::ForEach, Error, Float, Integer, RArray, RHash, RString, Ruby, Value,
 };
+use oxcel_core::value::{
+    escape_formula_str, is_safe_excel_i64, needs_formula_escape, normalize_excel_string_checked,
+    utf16_truncate_byte_len, ExcelStringPolicy, LargeIntegerPolicy, TruncatePolicy,
+    MAX_EXCEL_STRING_UTF16_UNITS, MAX_SAFE_EXCEL_INTEGER,
+};
 use rust_xlsxwriter::{
     DataValidation, ExcelDateTime as WriteDateTime, Format, Formula, Note, Url, Workbook,
 };
 
-use crate::error::{closed_err, file_err, oxcel_err};
+use crate::error::{
+    closed_err, data_loss_err, emit_warning, file_err, oxcel_err, parse_large_integer_policy,
+    parse_truncate_policy,
+};
 use crate::format::{build_format, parse_color};
 use crate::gvl::{check_ints, without_gvl};
 use crate::rich::{
@@ -18,20 +26,6 @@ use crate::rich::{
 
 const EXCEL_MAX_COL: usize = 16_383;
 const EXCEL_MAX_ROW: u32 = 1_048_575;
-
-pub(crate) fn escape_formula_str(s: &str) -> Cow<'_, str> {
-    let first_significant = s
-        .bytes()
-        .find(|&b| b >= 0x20 || matches!(b, b'\t' | b'\r' | b'\n'));
-    if matches!(
-        first_significant,
-        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
-    ) {
-        Cow::Owned(format!("'{s}"))
-    } else {
-        Cow::Borrowed(s)
-    }
-}
 
 fn strip_url_scheme_for_display(url: &str) -> Cow<'_, str> {
     if url.len() >= 7 && url[..7].eq_ignore_ascii_case("mailto:") {
@@ -126,6 +120,8 @@ struct WriterState {
     default_datetime_fmt_str: String,
     default_plain_format: Format,
     escape_formulas: bool,
+    large_integers: LargeIntegerPolicy,
+    on_truncate: TruncatePolicy,
 }
 
 fn lookup_format<'a>(
@@ -224,6 +220,8 @@ struct WriteCtx<'a> {
     default_datetime_fmt_str: &'a str,
     default_plain_fmt: &'a Format,
     escape_formulas: bool,
+    large_integers: LargeIntegerPolicy,
+    on_truncate: TruncatePolicy,
 }
 
 fn number_display_width(num: f64) -> f64 {
@@ -266,6 +264,43 @@ impl<'a> WriteCtx<'a> {
         Ok(())
     }
 
+    fn write_string_with_policy(
+        &mut self,
+        row: u32,
+        col: u16,
+        text: &str,
+        fmt: Option<&Format>,
+        escape_formulas: bool,
+    ) -> Result<(), Error> {
+        let ruby = self.ruby;
+        let policy = ExcelStringPolicy::with_truncate(escape_formulas, self.on_truncate);
+        let normalized = normalize_excel_string_checked(text, policy).map_err(|msg| {
+            data_loss_err(ruby, format!("row {}, col {}: {msg}", row + 1, col + 1))
+        })?;
+        if normalized.truncated && self.on_truncate == TruncatePolicy::Warn {
+            emit_warning(
+                ruby,
+                &format!(
+                    "Oxcel: truncated cell ({}, {}) string from {} to {} UTF-16 code units",
+                    row + 1,
+                    col + 1,
+                    normalized.original_utf16_units,
+                    policy.max_utf16_units
+                ),
+            )?;
+        }
+        match fmt {
+            Some(f) => self
+                .ws
+                .write_string_with_format(row, col, normalized.text.as_ref(), f),
+            None => self.ws.write_string(row, col, normalized.text.as_ref()),
+        }
+        .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+        self.meta
+            .record_width(col, cjk_display_width(normalized.text.as_ref()));
+        Ok(())
+    }
+
     fn write_string_value(
         &mut self,
         row: u32,
@@ -273,22 +308,7 @@ impl<'a> WriteCtx<'a> {
         text: &str,
         fmt: Option<&Format>,
     ) -> Result<(), Error> {
-        let ruby = self.ruby;
-        let sanitized = if self.escape_formulas {
-            escape_formula_str(text)
-        } else {
-            Cow::Borrowed(text)
-        };
-        match fmt {
-            Some(f) => self
-                .ws
-                .write_string_with_format(row, col, sanitized.as_ref(), f),
-            None => self.ws.write_string(row, col, sanitized.as_ref()),
-        }
-        .map_err(|e| oxcel_err(ruby, e.to_string()))?;
-        self.meta
-            .record_width(col, cjk_display_width(sanitized.as_ref()));
-        Ok(())
+        self.write_string_with_policy(row, col, text, fmt, self.escape_formulas)
     }
 
     fn write_datetime_value(
@@ -438,11 +458,51 @@ impl<'a> WriteCtx<'a> {
         }
 
         if let Some(int_val) = Integer::from_value(val) {
-            let num = match int_val.to_i64() {
-                Ok(i) => i as f64,
-                Err(_) => val.funcall("to_f", ())?,
-            };
-            return self.write_number_value(row, col, num, fmt);
+            match int_val.to_i64() {
+                Ok(i) if is_safe_excel_i64(i) => {
+                    return self.write_number_value(row, col, i as f64, fmt);
+                }
+                Ok(i) => match self.large_integers {
+                    LargeIntegerPolicy::Float => {
+                        return self.write_number_value(row, col, i as f64, fmt);
+                    }
+                    LargeIntegerPolicy::String => {
+                        let s = i.to_string();
+                        return self.write_string_with_policy(row, col, &s, fmt, false);
+                    }
+                    LargeIntegerPolicy::Raise => {
+                        return Err(data_loss_err(
+                            ruby,
+                            format!(
+                                "row {}, col {}: integer {i} exceeds IEEE 754 exact integer limit (2^53 = {MAX_SAFE_EXCEL_INTEGER}); use large_integers: :string to store as text or :float to allow rounding",
+                                row + 1,
+                                col + 1
+                            ),
+                        ));
+                    }
+                },
+                Err(_) => match self.large_integers {
+                    LargeIntegerPolicy::Float => {
+                        let num: f64 = val.funcall("to_f", ())?;
+                        return self.write_number_value(row, col, num, fmt);
+                    }
+                    LargeIntegerPolicy::String => {
+                        let s: String = val.funcall("to_s", ())?;
+                        return self.write_string_with_policy(row, col, &s, fmt, false);
+                    }
+                    LargeIntegerPolicy::Raise => {
+                        let s: String = val.funcall("to_s", ())?;
+                        return Err(data_loss_err(
+                            ruby,
+                            format!(
+                                "row {}, col {}: integer {s} exceeds IEEE 754 exact integer limit (2^53 = {MAX_SAFE_EXCEL_INTEGER}); use large_integers: :string to store as text or :float to allow rounding",
+                                row + 1,
+                                col + 1
+                            ),
+                        ));
+                    }
+                },
+            }
         }
 
         if let Some(flt_val) = Float::from_value(val) {
@@ -500,9 +560,7 @@ impl<'a> WriteCtx<'a> {
                         .any(|&b| b >= 0x20 || matches!(b, b'\t' | b'\r' | b'\n'));
                     if has_significant {
                         checked_leading = true;
-                        if self.escape_formulas
-                            && matches!(escape_formula_str(&text), Cow::Owned(_))
-                        {
+                        if self.escape_formulas && needs_formula_escape(&text) {
                             if let Some((_, first_text)) = owned.first_mut() {
                                 first_text.insert(0, '\'');
                                 full_text.insert(0, '\'');
@@ -517,6 +575,50 @@ impl<'a> WriteCtx<'a> {
             }
             if owned.is_empty() {
                 return self.write_string_value(row, col, "", fmt);
+            }
+            let total_utf16 = full_text.encode_utf16().count();
+            if total_utf16 > MAX_EXCEL_STRING_UTF16_UNITS {
+                match self.on_truncate {
+                    TruncatePolicy::Raise => {
+                        return Err(data_loss_err(
+                            ruby,
+                            format!(
+                                "row {}, col {}: cell string exceeds Excel's {MAX_EXCEL_STRING_UTF16_UNITS} UTF-16 character limit (got {total_utf16})",
+                                row + 1,
+                                col + 1
+                            ),
+                        ));
+                    }
+                    TruncatePolicy::Warn => {
+                        emit_warning(
+                            ruby,
+                            &format!(
+                                "Oxcel: truncated cell ({}, {}) rich_text from {total_utf16} to {MAX_EXCEL_STRING_UTF16_UNITS} UTF-16 code units",
+                                row + 1,
+                                col + 1
+                            ),
+                        )?;
+                    }
+                    TruncatePolicy::Truncate => {}
+                }
+                let mut remaining = MAX_EXCEL_STRING_UTF16_UNITS;
+                let mut truncated_owned: Vec<(Option<usize>, String)> =
+                    Vec::with_capacity(owned.len());
+                full_text.clear();
+                for (style_id, mut seg_text) in owned {
+                    if remaining == 0 {
+                        break;
+                    }
+                    let cut = utf16_truncate_byte_len(&seg_text, remaining);
+                    let used = seg_text[..cut].encode_utf16().count();
+                    remaining = remaining.saturating_sub(used);
+                    if cut > 0 {
+                        seg_text.truncate(cut);
+                        full_text.push_str(&seg_text);
+                        truncated_owned.push((style_id, seg_text));
+                    }
+                }
+                owned = truncated_owned;
             }
             if owned.len() == 1 && (owned[0].0.is_none() || fmt.is_none()) {
                 let (style_id, text) = &owned[0];
@@ -762,15 +864,20 @@ fn validate_sheet_name(ruby: &Ruby, wb: &mut Workbook, name: &str) -> Result<(),
 
 impl NativeWriter {
     pub fn new(
+        ruby: &Ruby,
         date_fmt: Option<String>,
         datetime_fmt: Option<String>,
         escape_formulas: bool,
-    ) -> Self {
+        large_integers: String,
+        on_truncate: String,
+    ) -> Result<Self, Error> {
+        let large_int_policy = parse_large_integer_policy(ruby, &large_integers)?;
+        let truncate_policy = parse_truncate_policy(ruby, &on_truncate)?;
         let df = date_fmt.unwrap_or_else(|| "yyyy-mm-dd".to_string());
         let dtf = datetime_fmt.unwrap_or_else(|| "yyyy-mm-dd hh:mm:ss".to_string());
         let default_date_format = Format::new().set_num_format(&df);
         let default_datetime_format = Format::new().set_num_format(&dtf);
-        Self {
+        Ok(Self {
             state: RefCell::new(WriterState {
                 workbook: Some(Workbook::new()),
                 workbook_id: 0,
@@ -782,8 +889,10 @@ impl NativeWriter {
                 default_datetime_fmt_str: dtf,
                 default_plain_format: Format::new(),
                 escape_formulas,
+                large_integers: large_int_policy,
+                on_truncate: truncate_policy,
             }),
-        }
+        })
     }
 
     pub fn set_workbook_id(ruby: &Ruby, rb_self: &Self, id: u64) -> Result<(), Error> {
@@ -866,6 +975,8 @@ impl NativeWriter {
             default_datetime_fmt_str,
             default_plain_format,
             escape_formulas,
+            large_integers,
+            on_truncate,
         } = &mut *st;
         let wb = workbook
             .as_mut()
@@ -891,6 +1002,8 @@ impl NativeWriter {
             default_datetime_fmt_str,
             default_plain_fmt: default_plain_format,
             escape_formulas: *escape_formulas,
+            large_integers: *large_integers,
+            on_truncate: *on_truncate,
         };
         f(&mut ctx)
     }
@@ -1095,25 +1208,39 @@ impl NativeWriter {
                 Some(id) => lookup_format(ruby, ctx.formats, id)?.0,
                 None => ctx.default_plain_fmt,
             };
-            let sanitized = if ctx.escape_formulas {
-                escape_formula_str(&text)
-            } else {
-                Cow::Borrowed(text.as_str())
-            };
+            let policy = ExcelStringPolicy::with_truncate(ctx.escape_formulas, ctx.on_truncate);
+            let normalized = normalize_excel_string_checked(&text, policy).map_err(|msg| {
+                data_loss_err(
+                    ruby,
+                    format!("row {}, col {}: {msg}", first_row + 1, first_col + 1),
+                )
+            })?;
+            if normalized.truncated && ctx.on_truncate == TruncatePolicy::Warn {
+                emit_warning(
+                    ruby,
+                    &format!(
+                        "Oxcel: truncated merged cell ({}, {}) string from {} to {} UTF-16 code units",
+                        first_row + 1,
+                        first_col + 1,
+                        normalized.original_utf16_units,
+                        policy.max_utf16_units
+                    ),
+                )?;
+            }
             ctx.ws
                 .merge_range(
                     first_row,
                     first_col,
                     last_row,
                     last_col,
-                    sanitized.as_ref(),
+                    normalized.text.as_ref(),
                     fmt,
                 )
                 .map_err(|e| oxcel_err(ruby, e.to_string()))?;
             ctx.meta.record_row_write(last_row);
             if first_col == last_col {
                 ctx.meta
-                    .record_width(first_col, cjk_display_width(sanitized.as_ref()));
+                    .record_width(first_col, cjk_display_width(normalized.text.as_ref()));
             }
             Ok(())
         })

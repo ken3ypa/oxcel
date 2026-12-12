@@ -342,7 +342,114 @@ pub(super) fn split_outside_single_quotes(input: &str, delim: char) -> Vec<&str>
     parts
 }
 
-fn try_parse_cell_ref_at(formula: &str, start: usize) -> Option<(bool, &str, bool, u32, usize)> {
+/// Classification of an Excel sheet prefix preceding a cell or range reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SheetPrefixKind<'a> {
+    /// Single-sheet reference prefix (e.g. `Sheet1!` or `'Sales 2026'!`).
+    Single {
+        /// Exact raw slice including the trailing `!`.
+        raw: &'a str,
+        /// Lowercased unquoted sheet name for case-insensitive matching.
+        target_lower: String,
+    },
+    /// 3D sheet range, external workbook sheet prefix, or bare `!` that must not be rewritten.
+    Opaque(&'a str),
+}
+
+impl<'a> SheetPrefixKind<'a> {
+    /// Returns the raw slice of this sheet prefix in the source formula.
+    #[must_use]
+    pub fn raw(&self) -> &'a str {
+        match self {
+            SheetPrefixKind::Single { raw, .. } | SheetPrefixKind::Opaque(raw) => raw,
+        }
+    }
+}
+
+/// A parsed A1-style single cell reference token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellRefToken<'a> {
+    /// Whether the column has a `$` anchor.
+    pub col_abs: bool,
+    /// Column letters (e.g. `A`, `XFD`).
+    pub col: &'a str,
+    /// Whether the row has a `$` anchor.
+    pub row_abs: bool,
+    /// 1-based row number (`1..=1_048_576`).
+    pub row: u32,
+    /// Exact raw slice in the source formula.
+    pub raw: &'a str,
+}
+
+/// Lexical token produced by [`tokenize_formula`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormulaToken<'a> {
+    /// Double-quoted string literal (including escaped `""` pairs).
+    StringLiteral(&'a str),
+    /// Balanced bracketed segment (`[1]`, `[[#This Row],[Amount]]`).
+    Bracketed(&'a str),
+    /// Sheet prefix ending in `!`.
+    SheetPrefix(SheetPrefixKind<'a>),
+    /// A1 cell range (`A1:B2`, `$A$1:Sheet1!$B$2`).
+    RangeRef {
+        /// Start cell of the range.
+        start: CellRefToken<'a>,
+        /// Optional repeated sheet prefix on the right-hand side of `:`.
+        rhs_prefix: &'a str,
+        /// End cell of the range.
+        end: CellRefToken<'a>,
+        /// Exact raw slice of the full range token.
+        raw: &'a str,
+    },
+    /// Single A1 cell reference (`A1`, `$B$2`).
+    CellRef(CellRefToken<'a>),
+    /// Whole-row range (`1:5`, `$2:$10`).
+    RowRange {
+        /// Whether the first row has a `$` anchor.
+        abs1: bool,
+        /// First 1-based row number.
+        r1: u32,
+        /// Whether the second row has a `$` anchor.
+        abs2: bool,
+        /// Second 1-based row number.
+        r2: u32,
+        /// Exact raw slice in the source formula.
+        raw: &'a str,
+    },
+    /// Function identifier immediately followed by `(`.
+    Function(&'a str),
+    /// Defined name or non-cell identifier (e.g. `売上A1`, `A1.rate`, `LOG10`).
+    DefinedName(&'a str),
+    /// Operators, punctuation, numbers, whitespace, or other verbatim text.
+    Other(&'a str),
+}
+
+impl<'a> FormulaToken<'a> {
+    /// Returns the exact raw slice of this token in the original formula.
+    #[must_use]
+    pub fn raw(&self) -> &'a str {
+        match self {
+            FormulaToken::StringLiteral(s)
+            | FormulaToken::Bracketed(s)
+            | FormulaToken::Function(s)
+            | FormulaToken::DefinedName(s)
+            | FormulaToken::Other(s) => s,
+            FormulaToken::SheetPrefix(kind) => kind.raw(),
+            FormulaToken::RangeRef { raw, .. } | FormulaToken::RowRange { raw, .. } => raw,
+            FormulaToken::CellRef(cell) => cell.raw,
+        }
+    }
+}
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\\')
+}
+
+fn is_ident_start(ch: char) -> bool {
+    ch.is_alphabetic() || matches!(ch, '_' | '\\')
+}
+
+fn try_parse_cell_ref_at(formula: &str, start: usize) -> Option<(CellRefToken<'_>, usize)> {
     let bytes = formula.as_bytes();
     let mut i = start;
     let col_abs = if bytes.get(i) == Some(&b'$') {
@@ -380,20 +487,28 @@ fn try_parse_cell_ref_at(formula: &str, start: usize) -> Option<(bool, &str, boo
     while look < bytes.len() && bytes[look].is_ascii_whitespace() {
         look += 1;
     }
-    let next_ok = (i >= bytes.len()
-        || (!bytes[i].is_ascii_alphanumeric()
-            && bytes[i] != b'_'
-            && bytes[i] != b'('
-            && bytes[i] != b'!'))
-        && bytes.get(look) != Some(&b'(');
-    if !next_ok {
+    if formula[i..]
+        .chars()
+        .next()
+        .is_some_and(|ch| is_ident_char(ch) || matches!(ch, '(' | '!'))
+        || bytes.get(look) == Some(&b'(')
+    {
         return None;
     }
     let row = formula[row_start..i].parse::<u32>().ok()?;
     if row == 0 || row > 1_048_576 {
         return None;
     }
-    Some((col_abs, col, row_abs, row, i))
+    Some((
+        CellRefToken {
+            col_abs,
+            col,
+            row_abs,
+            row,
+            raw: &formula[start..i],
+        },
+        i,
+    ))
 }
 
 fn try_parse_row_range_at(formula: &str, start: usize) -> Option<(bool, u32, bool, u32, usize)> {
@@ -430,9 +545,10 @@ fn try_parse_row_range_at(formula: &str, start: usize) -> Option<(bool, u32, boo
     if i == r2_start {
         return None;
     }
-    if i < bytes.len()
-        && (bytes[i].is_ascii_alphanumeric()
-            || matches!(bytes[i], b'_' | b'.' | b'!' | b'(' | b':'))
+    if formula[i..]
+        .chars()
+        .next()
+        .is_some_and(|ch| is_ident_char(ch) || matches!(ch, '!' | '(' | ':'))
     {
         return None;
     }
@@ -473,12 +589,12 @@ fn is_unquoted_sheet_char(ch: char) -> bool {
     )
 }
 
-fn scan_unquoted_sheet_prefix(formula: &str, start: usize) -> Option<(Option<&str>, usize)> {
+fn scan_unquoted_sheet_prefix(formula: &str, start: usize) -> Option<(SheetPrefixKind<'_>, usize)> {
     let bytes = formula.as_bytes();
-    if start > 0 {
-        let prev = bytes[start - 1];
-        if prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.' | b'$' | b'!' | b'\'' | b']')
-        {
+    let prev_char = formula[..start].chars().next_back();
+    let prev_is_bracket = prev_char == Some(']');
+    if let Some(prev) = prev_char {
+        if !prev_is_bracket && (is_ident_char(prev) || matches!(prev, '$' | '!' | '\'')) {
             return None;
         }
     }
@@ -494,7 +610,16 @@ fn scan_unquoted_sheet_prefix(formula: &str, start: usize) -> Option<(Option<&st
         return None;
     }
     if bytes.get(end1) == Some(&b'!') {
-        return Some((Some(&formula[start..end1]), end1 + 1));
+        let raw = &formula[start..=end1];
+        let kind = if prev_is_bracket {
+            SheetPrefixKind::Opaque(raw)
+        } else {
+            SheetPrefixKind::Single {
+                raw,
+                target_lower: formula[start..end1].to_lowercase(),
+            }
+        };
+        return Some((kind, end1 + 1));
     }
     if bytes.get(end1) == Some(&b':') {
         let mut end2 = end1 + 1;
@@ -506,200 +631,331 @@ fn scan_unquoted_sheet_prefix(formula: &str, start: usize) -> Option<(Option<&st
             }
         }
         if end2 > end1 + 1 && bytes.get(end2) == Some(&b'!') {
-            return Some((None, end2 + 1));
+            return Some((SheetPrefixKind::Opaque(&formula[start..=end2]), end2 + 1));
         }
     }
     None
+}
+
+fn scan_quoted_sheet_prefix(formula: &str, start: usize) -> (Option<SheetPrefixKind<'_>>, usize) {
+    let bytes = formula.as_bytes();
+    let mut j = start + 1;
+    let mut unquoted = String::new();
+    while j < bytes.len() {
+        if bytes[j] == b'\'' {
+            if bytes.get(j + 1) == Some(&b'\'') {
+                unquoted.push('\'');
+                j += 2;
+                continue;
+            }
+            j += 1;
+            break;
+        } else if let Some(ch) = formula[j..].chars().next() {
+            unquoted.push(ch);
+            j += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if bytes.get(j) == Some(&b'!') {
+        let raw = &formula[start..=j];
+        let kind = if unquoted.contains(':')
+            || unquoted.contains('[')
+            || (start > 0 && bytes[start - 1] == b']')
+        {
+            SheetPrefixKind::Opaque(raw)
+        } else {
+            SheetPrefixKind::Single {
+                raw,
+                target_lower: unquoted.to_lowercase(),
+            }
+        };
+        (Some(kind), j + 1)
+    } else {
+        (None, j)
+    }
+}
+
+/// Tokenizes an Excel formula into a lossless stream of [`FormulaToken`]s.
+#[must_use]
+pub fn tokenize_formula(formula: &str) -> Vec<FormulaToken<'_>> {
+    let bytes = formula.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    let mut pending_sheet_lower: Option<String> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    i += 1;
+                    if bytes.get(i) == Some(&b'"') {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                } else if let Some(ch) = formula[i..].chars().next() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(FormulaToken::StringLiteral(&formula[start..i]));
+            pending_sheet_lower = None;
+            continue;
+        }
+
+        if b == b'[' {
+            let start = i;
+            let mut depth = 1usize;
+            i += 1;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'[' {
+                    depth += 1;
+                    i += 1;
+                } else if bytes[i] == b']' {
+                    depth -= 1;
+                    i += 1;
+                } else if let Some(ch) = formula[i..].chars().next() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(FormulaToken::Bracketed(&formula[start..i]));
+            pending_sheet_lower = None;
+            continue;
+        }
+
+        if b == b'\'' {
+            let start = i;
+            let (sheet_opt, next_i) = scan_quoted_sheet_prefix(formula, start);
+            if let Some(kind) = sheet_opt {
+                pending_sheet_lower = match &kind {
+                    SheetPrefixKind::Single { target_lower, .. } => Some(target_lower.clone()),
+                    SheetPrefixKind::Opaque(_) => None,
+                };
+                tokens.push(FormulaToken::SheetPrefix(kind));
+            } else {
+                pending_sheet_lower = None;
+                tokens.push(FormulaToken::Other(&formula[start..next_i]));
+            }
+            i = next_i;
+            continue;
+        }
+
+        if b == b'!' {
+            tokens.push(FormulaToken::SheetPrefix(SheetPrefixKind::Opaque(
+                &formula[i..=i],
+            )));
+            pending_sheet_lower = None;
+            i += 1;
+            continue;
+        }
+
+        if b.is_ascii_whitespace() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            tokens.push(FormulaToken::Other(&formula[start..i]));
+            continue;
+        }
+
+        if let Some((kind, next_i)) = scan_unquoted_sheet_prefix(formula, i) {
+            pending_sheet_lower = match &kind {
+                SheetPrefixKind::Single { target_lower, .. } => Some(target_lower.clone()),
+                SheetPrefixKind::Opaque(_) => None,
+            };
+            tokens.push(FormulaToken::SheetPrefix(kind));
+            i = next_i;
+            continue;
+        }
+
+        if b == b'$' || b.is_ascii_alphabetic() {
+            if let Some((cell1, end1)) = try_parse_cell_ref_at(formula, i) {
+                let expected_sheet = pending_sheet_lower.take();
+                if bytes.get(end1) == Some(&b':') {
+                    let mut rhs_start = end1 + 1;
+                    let mut rhs_prefix = "";
+                    if let Some(ref target_sheet) = expected_sheet {
+                        if bytes.get(rhs_start) == Some(&b'\'') {
+                            if let (
+                                Some(SheetPrefixKind::Single { raw, target_lower }),
+                                after_bang,
+                            ) = scan_quoted_sheet_prefix(formula, rhs_start)
+                            {
+                                if target_lower == *target_sheet {
+                                    rhs_prefix = raw;
+                                    rhs_start = after_bang;
+                                }
+                            }
+                        } else if let Some((
+                            SheetPrefixKind::Single { raw, target_lower },
+                            after_bang,
+                        )) = scan_unquoted_sheet_prefix(formula, rhs_start)
+                        {
+                            if target_lower == *target_sheet {
+                                rhs_prefix = raw;
+                                rhs_start = after_bang;
+                            }
+                        }
+                    }
+                    if let Some((cell2, end2)) = try_parse_cell_ref_at(formula, rhs_start) {
+                        tokens.push(FormulaToken::RangeRef {
+                            start: cell1,
+                            rhs_prefix,
+                            end: cell2,
+                            raw: &formula[i..end2],
+                        });
+                        i = end2;
+                        continue;
+                    }
+                }
+                tokens.push(FormulaToken::CellRef(cell1));
+                i = end1;
+                continue;
+            }
+        }
+
+        if b == b'$' || b.is_ascii_digit() {
+            let prev_is_colon = i > 0 && bytes[i - 1] == b':';
+            if !prev_is_colon {
+                if let Some((abs1, r1, abs2, r2, end)) = try_parse_row_range_at(formula, i) {
+                    tokens.push(FormulaToken::RowRange {
+                        abs1,
+                        r1,
+                        abs2,
+                        r2,
+                        raw: &formula[i..end],
+                    });
+                    pending_sheet_lower = None;
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        if let Some(ch) = formula[i..].chars().next() {
+            if is_ident_start(ch) {
+                let start = i;
+                i += ch.len_utf8();
+                while let Some(next_ch) = formula[i..].chars().next() {
+                    if is_ident_char(next_ch) {
+                        i += next_ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let mut look = i;
+                while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                    look += 1;
+                }
+                if bytes.get(look) == Some(&b'(') {
+                    tokens.push(FormulaToken::Function(&formula[start..i]));
+                } else {
+                    tokens.push(FormulaToken::DefinedName(&formula[start..i]));
+                }
+                pending_sheet_lower = None;
+                continue;
+            }
+            let next_i = i + ch.len_utf8();
+            tokens.push(FormulaToken::Other(&formula[i..next_i]));
+            pending_sheet_lower = None;
+            i = next_i;
+        } else {
+            break;
+        }
+    }
+
+    tokens
+}
+
+fn shift_relative_cell(cell: CellRefToken<'_>, row_delta: i64, col_delta: i64) -> String {
+    let new_col = if cell.col_abs {
+        cell.col.to_string()
+    } else {
+        let c_idx = i64::try_from(col_letters_to_index(cell.col)).unwrap_or(0) + col_delta;
+        if !(0..16_384).contains(&c_idx) {
+            return "#REF!".to_string();
+        }
+        col_index_to_letters(usize::try_from(c_idx).unwrap_or(0))
+    };
+    let new_row = if cell.row_abs {
+        cell.row
+    } else {
+        let r_val = i64::from(cell.row) + row_delta;
+        if !(1..=1_048_576).contains(&r_val) {
+            return "#REF!".to_string();
+        }
+        u32::try_from(r_val).unwrap_or(1)
+    };
+    format_dollar_cell(cell.col_abs, &new_col, cell.row_abs, new_row)
 }
 
 fn shift_relative_formula_refs(formula: &str, row_delta: i64, col_delta: i64) -> String {
     if row_delta == 0 && col_delta == 0 {
         return formula.to_string();
     }
-    let bytes = formula.as_bytes();
     let mut out = String::with_capacity(formula.len() + 8);
-    let mut i = 0;
-    let mut in_quotes = false;
-    let mut in_single_quote = false;
-    let mut bracket_depth: usize = 0;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_quotes {
-            if b == b'"' {
-                in_quotes = false;
-                out.push('"');
-                i += 1;
-            } else if let Some(ch) = formula[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
+    for token in tokenize_formula(formula) {
+        match token {
+            FormulaToken::CellRef(cell) => {
+                out.push_str(&shift_relative_cell(cell, row_delta, col_delta));
             }
-            continue;
-        }
-        if in_single_quote {
-            if b == b'\'' {
-                if bytes.get(i + 1) == Some(&b'\'') {
-                    out.push_str("''");
-                    i += 2;
-                    continue;
-                }
-                in_single_quote = false;
-                out.push('\'');
-                i += 1;
-                if bytes.get(i) == Some(&b'!') {
-                    out.push('!');
-                    i += 1;
-                }
-            } else if let Some(ch) = formula[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
+            FormulaToken::RangeRef {
+                start,
+                rhs_prefix,
+                end,
+                ..
+            } => {
+                out.push_str(&shift_relative_cell(start, row_delta, col_delta));
+                out.push(':');
+                out.push_str(rhs_prefix);
+                out.push_str(&shift_relative_cell(end, row_delta, col_delta));
             }
-            continue;
-        }
-        if bracket_depth > 0 {
-            if b == b'[' {
-                bracket_depth += 1;
-                out.push('[');
-                i += 1;
-            } else if b == b']' {
-                bracket_depth -= 1;
-                out.push(']');
-                i += 1;
-            } else if let Some(ch) = formula[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-            continue;
-        }
-        if b == b'[' {
-            bracket_depth = 1;
-            out.push('[');
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_quotes = true;
-            out.push('"');
-            i += 1;
-            continue;
-        }
-        if b == b'\'' {
-            in_single_quote = true;
-            out.push('\'');
-            i += 1;
-            continue;
-        }
-        if b == b'!' {
-            out.push('!');
-            i += 1;
-            continue;
-        }
-        if b.is_ascii_whitespace() {
-            out.push(char::from(b));
-            i += 1;
-            continue;
-        }
-
-        if let Some((_, prefix_end)) = scan_unquoted_sheet_prefix(formula, i) {
-            out.push_str(&formula[i..prefix_end]);
-            i = prefix_end;
-            continue;
-        }
-
-        if b == b'$' || b.is_ascii_alphabetic() {
-            let prev_ok = i == 0
-                || (!bytes[i - 1].is_ascii_alphanumeric()
-                    && bytes[i - 1] != b'_'
-                    && bytes[i - 1] != b'.'
-                    && bytes[i - 1] != b'$');
-            if prev_ok {
-                if let Some((ca, c, ra, r, end)) = try_parse_cell_ref_at(formula, i) {
-                    let new_col = if ca {
-                        c.to_string()
+            FormulaToken::RowRange {
+                abs1, r1, abs2, r2, ..
+            } => {
+                let nr1 = if abs1 {
+                    Some(r1)
+                } else {
+                    let v = i64::from(r1) + row_delta;
+                    if (1..=1_048_576).contains(&v) {
+                        u32::try_from(v).ok()
                     } else {
-                        let c_idx = i64::try_from(col_letters_to_index(c)).unwrap_or(0) + col_delta;
-                        if !(0..16_384).contains(&c_idx) {
-                            out.push_str("#REF!");
-                            i = end;
-                            continue;
-                        }
-                        col_index_to_letters(usize::try_from(c_idx).unwrap_or(0))
-                    };
-                    let new_row = if ra {
-                        r
-                    } else {
-                        let r_val = i64::from(r) + row_delta;
-                        if !(1..=1_048_576).contains(&r_val) {
-                            out.push_str("#REF!");
-                            i = end;
-                            continue;
-                        }
-                        u32::try_from(r_val).unwrap_or(1)
-                    };
-                    out.push_str(&format_dollar_cell(ca, &new_col, ra, new_row));
-                    i = end;
-                    continue;
-                }
-            }
-        }
-        if b == b'$' || b.is_ascii_digit() {
-            let prev_ok = i == 0
-                || (!bytes[i - 1].is_ascii_alphanumeric()
-                    && bytes[i - 1] != b'_'
-                    && bytes[i - 1] != b'.'
-                    && bytes[i - 1] != b'$'
-                    && bytes[i - 1] != b':');
-            if prev_ok {
-                if let Some((ra1, r1, ra2, r2, end)) = try_parse_row_range_at(formula, i) {
-                    let nr1 = if ra1 {
-                        Some(r1)
-                    } else {
-                        let v = i64::from(r1) + row_delta;
-                        if (1..=1_048_576).contains(&v) {
-                            u32::try_from(v).ok()
-                        } else {
-                            None
-                        }
-                    };
-                    let nr2 = if ra2 {
-                        Some(r2)
-                    } else {
-                        let v = i64::from(r2) + row_delta;
-                        if (1..=1_048_576).contains(&v) {
-                            u32::try_from(v).ok()
-                        } else {
-                            None
-                        }
-                    };
-                    if let (Some(o1), Some(o2)) = (nr1, nr2) {
-                        if ra1 {
-                            out.push('$');
-                        }
-                        out.push_str(&o1.to_string());
-                        out.push(':');
-                        if ra2 {
-                            out.push('$');
-                        }
-                        out.push_str(&o2.to_string());
-                    } else {
-                        out.push_str("#REF!");
+                        None
                     }
-                    i = end;
-                    continue;
+                };
+                let nr2 = if abs2 {
+                    Some(r2)
+                } else {
+                    let v = i64::from(r2) + row_delta;
+                    if (1..=1_048_576).contains(&v) {
+                        u32::try_from(v).ok()
+                    } else {
+                        None
+                    }
+                };
+                if let (Some(o1), Some(o2)) = (nr1, nr2) {
+                    if abs1 {
+                        out.push('$');
+                    }
+                    out.push_str(&o1.to_string());
+                    out.push(':');
+                    if abs2 {
+                        out.push('$');
+                    }
+                    out.push_str(&o2.to_string());
+                } else {
+                    out.push_str("#REF!");
                 }
             }
-        }
-        if let Some(ch) = formula[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
+            other => out.push_str(other.raw()),
         }
     }
     out
@@ -787,11 +1043,7 @@ pub fn rewrite_formula_refs(
         return formula.to_string();
     }
 
-    let bytes = formula.as_bytes();
     let mut out = String::with_capacity(formula.len() + 16);
-    let mut i = 0;
-    let mut in_quotes = false;
-    let mut bracket_depth: usize = 0;
     let mut pending = PendingSheet::Current;
 
     let map_single_on = |target_map: &RowTransformMap,
@@ -813,265 +1065,117 @@ pub fn rewrite_formula_refs(
         }
     };
 
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_quotes {
-            if b == b'"' {
-                in_quotes = false;
-                out.push('"');
-                i += 1;
-            } else if let Some(ch) = formula[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-            continue;
-        }
-        if bracket_depth > 0 {
-            if b == b'[' {
-                bracket_depth += 1;
-                out.push('[');
-                i += 1;
-            } else if b == b']' {
-                bracket_depth -= 1;
-                out.push(']');
-                i += 1;
-            } else if let Some(ch) = formula[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-            continue;
-        }
-        if b == b'[' {
-            bracket_depth = 1;
-            pending = PendingSheet::Current;
-            out.push('[');
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_quotes = true;
-            pending = PendingSheet::Current;
-            out.push('"');
-            i += 1;
-            continue;
-        }
-        if b == b'\'' {
-            let start = i;
-            let mut j = i + 1;
-            let mut unquoted = String::new();
-            while j < bytes.len() {
-                if bytes[j] == b'\'' {
-                    if bytes.get(j + 1) == Some(&b'\'') {
-                        unquoted.push('\'');
-                        j += 2;
-                        continue;
+    for token in tokenize_formula(formula) {
+        match token {
+            FormulaToken::SheetPrefix(kind) => {
+                out.push_str(kind.raw());
+                pending = match kind {
+                    SheetPrefixKind::Single { target_lower, .. } => {
+                        PendingSheet::Target(target_lower)
                     }
-                    j += 1;
-                    break;
-                } else if let Some(ch) = formula[j..].chars().next() {
-                    unquoted.push(ch);
-                    j += ch.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            if bytes.get(j) == Some(&b'!') {
-                out.push_str(&formula[start..=j]);
-                i = j + 1;
-                if unquoted.contains(':')
-                    || unquoted.contains('[')
-                    || (start > 0 && bytes[start - 1] == b']')
-                {
-                    pending = PendingSheet::Skip;
-                } else {
-                    pending = PendingSheet::Target(unquoted.to_lowercase());
-                }
-            } else {
-                out.push_str(&formula[start..j]);
-                i = j;
-                pending = PendingSheet::Current;
-            }
-            continue;
-        }
-        if b == b'!' {
-            out.push('!');
-            i += 1;
-            pending = PendingSheet::Skip;
-            continue;
-        }
-        if b.is_ascii_whitespace() {
-            out.push(char::from(b));
-            i += 1;
-            continue;
-        }
-
-        if matches!(pending, PendingSheet::Current) {
-            if let Some((sheet_opt, prefix_end)) = scan_unquoted_sheet_prefix(formula, i) {
-                out.push_str(&formula[i..prefix_end]);
-                i = prefix_end;
-                pending = match sheet_opt {
-                    Some(name) => PendingSheet::Target(name.to_lowercase()),
-                    None => PendingSheet::Skip,
+                    SheetPrefixKind::Opaque(_) => PendingSheet::Skip,
                 };
-                continue;
             }
-        }
-
-        if b == b'$' || b.is_ascii_alphabetic() {
-            let prev_ok = i == 0
-                || (!bytes[i - 1].is_ascii_alphanumeric()
-                    && bytes[i - 1] != b'_'
-                    && bytes[i - 1] != b'.'
-                    && bytes[i - 1] != b'$');
-            if prev_ok {
-                if let Some((ca1, c1, ra1, r1, end1)) = try_parse_cell_ref_at(formula, i) {
-                    let resolved =
-                        pending.resolve(row_map, current_sheet_lower, all_sheet_maps, repeating);
-                    let target_sheet_name = match &pending {
-                        PendingSheet::Target(s) => Some(s.clone()),
-                        _ => None,
-                    };
-                    pending = PendingSheet::Current;
-
-                    if bytes.get(end1) == Some(&b':') {
-                        let mut rhs_start = end1 + 1;
-                        let mut rhs_prefix = "";
-                        if let Some(ref expected_sheet) = target_sheet_name {
-                            if bytes.get(rhs_start) == Some(&b'\'') {
-                                let mut j = rhs_start + 1;
-                                let mut unescaped = String::new();
-                                while j < bytes.len() {
-                                    if bytes[j] == b'\'' {
-                                        if bytes.get(j + 1) == Some(&b'\'') {
-                                            unescaped.push('\'');
-                                            j += 2;
-                                            continue;
-                                        }
-                                        j += 1;
-                                        break;
-                                    }
-                                    if let Some(ch) = formula[j..].chars().next() {
-                                        unescaped.push(ch);
-                                        j += ch.len_utf8();
-                                    } else {
-                                        break;
-                                    }
-                                }
-                                if bytes.get(j) == Some(&b'!')
-                                    && unescaped.to_lowercase() == *expected_sheet
-                                {
-                                    rhs_prefix = &formula[rhs_start..=j];
-                                    rhs_start = j + 1;
-                                }
-                            } else if let Some((Some(rhs_sheet), after_bang)) =
-                                scan_unquoted_sheet_prefix(formula, rhs_start)
-                            {
-                                if rhs_sheet.to_lowercase() == *expected_sheet {
-                                    rhs_prefix = &formula[rhs_start..after_bang];
-                                    rhs_start = after_bang;
-                                }
-                            }
-                        }
-                        if let Some((ca2, c2, ra2, r2, end2)) =
-                            try_parse_cell_ref_at(formula, rhs_start)
-                        {
-                            let Some((t_map, t_rep)) = resolved else {
-                                out.push_str(&formula[i..end2]);
-                                i = end2;
-                                continue;
-                            };
-                            if t_rep.is_none() && !t_map.has_shifts() {
-                                out.push_str(&formula[i..end2]);
-                                i = end2;
-                                continue;
-                            }
-                            if let Some((out_r1, out_r2)) =
-                                map_row_range(t_map, t_rep, r1, ra1, r2, ra2)
-                            {
-                                out.push_str(&format_dollar_cell(ca1, c1, ra1, out_r1));
-                                out.push(':');
-                                out.push_str(rhs_prefix);
-                                out.push_str(&format_dollar_cell(ca2, c2, ra2, out_r2));
-                            } else {
-                                out.push_str("#REF!");
-                            }
-                            i = end2;
-                            continue;
-                        }
-                    }
-
-                    let Some((t_map, t_rep)) = resolved else {
-                        out.push_str(&formula[i..end1]);
-                        i = end1;
-                        continue;
-                    };
-                    if t_rep.is_none() && !t_map.has_shifts() {
-                        out.push_str(&formula[i..end1]);
-                        i = end1;
-                        continue;
-                    }
-                    if let Some(new_r) = map_single_on(t_map, t_rep, r1, ra1) {
-                        out.push_str(&format_dollar_cell(ca1, c1, ra1, new_r));
-                    } else {
-                        out.push_str("#REF!");
-                    }
-                    i = end1;
+            FormulaToken::RangeRef {
+                start,
+                rhs_prefix,
+                end,
+                raw,
+            } => {
+                let resolved =
+                    pending.resolve(row_map, current_sheet_lower, all_sheet_maps, repeating);
+                pending = PendingSheet::Current;
+                let Some((t_map, t_rep)) = resolved else {
+                    out.push_str(raw);
+                    continue;
+                };
+                if t_rep.is_none() && !t_map.has_shifts() {
+                    out.push_str(raw);
                     continue;
                 }
-            }
-        }
-
-        if b == b'$' || b.is_ascii_digit() {
-            let prev_ok = i == 0
-                || (!bytes[i - 1].is_ascii_alphanumeric()
-                    && bytes[i - 1] != b'_'
-                    && bytes[i - 1] != b'.'
-                    && bytes[i - 1] != b'$'
-                    && bytes[i - 1] != b':');
-            if prev_ok {
-                if let Some((ra1, r1, ra2, r2, end)) = try_parse_row_range_at(formula, i) {
-                    let resolved =
-                        pending.resolve(row_map, current_sheet_lower, all_sheet_maps, repeating);
-                    pending = PendingSheet::Current;
-                    let Some((t_map, t_rep)) = resolved else {
-                        out.push_str(&formula[i..end]);
-                        i = end;
-                        continue;
-                    };
-                    if t_rep.is_none() && !t_map.has_shifts() {
-                        out.push_str(&formula[i..end]);
-                        i = end;
-                        continue;
-                    }
-                    if let Some((or1, or2)) = map_row_range(t_map, t_rep, r1, ra1, r2, ra2) {
-                        if ra1 {
-                            out.push('$');
-                        }
-                        out.push_str(&or1.to_string());
-                        out.push(':');
-                        if ra2 {
-                            out.push('$');
-                        }
-                        out.push_str(&or2.to_string());
-                    } else {
-                        out.push_str("#REF!");
-                    }
-                    i = end;
-                    continue;
+                if let Some((out_r1, out_r2)) =
+                    map_row_range(t_map, t_rep, start.row, start.row_abs, end.row, end.row_abs)
+                {
+                    out.push_str(&format_dollar_cell(
+                        start.col_abs,
+                        start.col,
+                        start.row_abs,
+                        out_r1,
+                    ));
+                    out.push(':');
+                    out.push_str(rhs_prefix);
+                    out.push_str(&format_dollar_cell(
+                        end.col_abs,
+                        end.col,
+                        end.row_abs,
+                        out_r2,
+                    ));
+                } else {
+                    out.push_str("#REF!");
                 }
             }
-        }
-
-        pending = PendingSheet::Current;
-        if let Some(ch) = formula[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
+            FormulaToken::CellRef(cell) => {
+                let resolved =
+                    pending.resolve(row_map, current_sheet_lower, all_sheet_maps, repeating);
+                pending = PendingSheet::Current;
+                let Some((t_map, t_rep)) = resolved else {
+                    out.push_str(cell.raw);
+                    continue;
+                };
+                if t_rep.is_none() && !t_map.has_shifts() {
+                    out.push_str(cell.raw);
+                    continue;
+                }
+                if let Some(new_r) = map_single_on(t_map, t_rep, cell.row, cell.row_abs) {
+                    out.push_str(&format_dollar_cell(
+                        cell.col_abs,
+                        cell.col,
+                        cell.row_abs,
+                        new_r,
+                    ));
+                } else {
+                    out.push_str("#REF!");
+                }
+            }
+            FormulaToken::RowRange {
+                abs1,
+                r1,
+                abs2,
+                r2,
+                raw,
+            } => {
+                let resolved =
+                    pending.resolve(row_map, current_sheet_lower, all_sheet_maps, repeating);
+                pending = PendingSheet::Current;
+                let Some((t_map, t_rep)) = resolved else {
+                    out.push_str(raw);
+                    continue;
+                };
+                if t_rep.is_none() && !t_map.has_shifts() {
+                    out.push_str(raw);
+                    continue;
+                }
+                if let Some((or1, or2)) = map_row_range(t_map, t_rep, r1, abs1, r2, abs2) {
+                    if abs1 {
+                        out.push('$');
+                    }
+                    out.push_str(&or1.to_string());
+                    out.push(':');
+                    if abs2 {
+                        out.push('$');
+                    }
+                    out.push_str(&or2.to_string());
+                } else {
+                    out.push_str("#REF!");
+                }
+            }
+            FormulaToken::Other(s) if s.bytes().all(|b| b.is_ascii_whitespace()) => {
+                out.push_str(s);
+            }
+            other => {
+                pending = PendingSheet::Current;
+                out.push_str(other.raw());
+            }
         }
     }
     out

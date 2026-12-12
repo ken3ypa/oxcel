@@ -791,7 +791,11 @@ class AdvancedFeaturesTest < Minitest::Test
       { a: "{{b}}", b: "SECRET", ctrl: "hello\x00\x0Bworld", customer: "山田" }
     )
     rows = Oxcel.open_bytes(filled).read("S")
-    assert_equal ["{{b}} / SECRET", "helloworld", "山田"], rows[0]
+    assert_equal ["{{b}} / SECRET", "hello\x00\x0Bworld", "山田"], rows[0]
+    sheet_xml = read_zip_entry(filled, "xl/worksheets/sheet1.xml")
+    refute_includes sheet_xml, "\x00"
+    refute_includes sheet_xml, "\x0B"
+    assert_includes sheet_xml, "hello_x0000__x000B_world"
 
     require "zlib"
     raw_sheet_xml = <<~XML
@@ -1362,7 +1366,7 @@ class AdvancedFeaturesTest < Minitest::Test
       wb.add_sheet("S") { |s| s.add_row(["Tags: {{tags}}", "{{tags}}"]) }
     end
     out_tags = Oxcel::Template.render_bytes(scalar_arr_tmpl, { tags: [] })
-    assert_equal [["Tags: ", ""]], Oxcel.read(StringIO.new(out_tags))
+    assert_equal [["Tags: "]], Oxcel.read(StringIO.new(out_tags))
 
     no_r_xml = <<~XML
       <?xml version="1.0" encoding="UTF-8"?>

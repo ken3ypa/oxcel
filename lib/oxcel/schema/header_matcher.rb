@@ -7,15 +7,21 @@ module Oxcel
 
       module_function
 
-      def locate(reader, target_sheet, config, columns)
-        if config.header_row.is_a?(Integer)
-          locate_fixed_row(reader, target_sheet, config, columns)
-        else
-          locate_auto_row(reader, target_sheet, config, columns)
-        end
+      def locate(reader, target_sheet, config, columns, duplicate_headers: :last)
+        line, col_map, raw_header = if config.header_row.is_a?(Integer)
+                                      locate_fixed_row(reader, target_sheet, config, columns)
+                                    else
+                                      locate_auto_row(reader, target_sheet, config, columns)
+                                    end
+        validate_duplicate_headers!(raw_header, columns) if raw_header && duplicate_headers == :raise
+        [line, col_map]
       end
 
       def match_row(raw_row, columns)
+        match_row_with_exact_count(raw_row, columns).first
+      end
+
+      def match_row_with_exact_count(raw_row, columns)
         exact_cells = raw_row.map { |cell| normalize_exact(cell) }
         loose_cells = raw_row.map { |cell| normalize_loose(cell) }
         col_map = {}
@@ -27,6 +33,8 @@ module Oxcel
         assign_pass(columns, exact_cells, col_map, used_indices) do |col|
           ([col.name.to_s] + col.aliases).map { |label| normalize_exact(label) }.reject(&:empty?).uniq
         end
+        exact_count = col_map.size
+
         assign_pass(columns, loose_cells, col_map, used_indices) do |col|
           exact = normalize_exact(col.header)
           exact == normalize_loose(col.header) ? [exact].reject(&:empty?) : []
@@ -38,8 +46,9 @@ module Oxcel
           end.uniq
         end
 
-        col_map
+        [col_map, exact_count]
       end
+      private_class_method :match_row_with_exact_count
 
       def locate_fixed_row(reader, target_sheet, config, columns)
         target_line = config.header_row
@@ -54,15 +63,18 @@ module Oxcel
           line_num += 1
           next if line_num < target_line
 
-          return [target_line, match_row(raw_row, columns)]
+          return [target_line, match_row(raw_row, columns), raw_row]
         end
-        [nil, {}]
+        [nil, {}, nil]
       end
       private_class_method :locate_fixed_row
 
       def locate_auto_row(reader, target_sheet, config, columns)
         best_line = nil
         best_map = {}
+        best_raw = nil
+        best_score = [-1, -1, 0]
+        required_total = columns.count(&:required)
         line_num = 0
         reader.each_row(
           target_sheet,
@@ -74,16 +86,51 @@ module Oxcel
           line_num += 1
           break if line_num > AUTO_HEADER_SCAN_LIMIT
 
-          matched = match_row(raw_row, columns)
-          if matched.size > best_map.size
+          matched, exact_count = match_row_with_exact_count(raw_row, columns)
+          next if matched.empty?
+
+          required_count = columns.count { |col| col.required && matched.key?(col.name) }
+          score = [required_count, exact_count, matched.size]
+          if (score <=> best_score) > 0
             best_line = line_num
             best_map = matched
-            break if best_map.size == columns.size
+            best_raw = raw_row
+            best_score = score
+            break if required_count == required_total && exact_count == columns.size && matched.size == columns.size
           end
         end
-        [best_line, best_map]
+        [best_line, best_map, best_raw]
       end
       private_class_method :locate_auto_row
+
+      def validate_duplicate_headers!(raw_row, columns)
+        exact_cells = raw_row.map { |cell| normalize_exact(cell) }
+        loose_cells = raw_row.map { |cell| normalize_loose(cell) }
+
+        seen = {}
+        exact_cells.each_with_index do |label, idx|
+          next if label.empty?
+
+          if seen.key?(label)
+            raise DuplicateHeaderError, "duplicate header #{raw_row[idx].to_s.inspect} detected in header row"
+          end
+          seen[label] = idx
+        end
+
+        columns.each do |col|
+          exact_candidates = ([col.header, col.name.to_s] + col.aliases).map { |l| normalize_exact(l) }.reject(&:empty?).uniq
+          loose_candidates = exact_candidates.select { |c| c == normalize_loose(c) }
+          matched_indices = exact_cells.each_index.select do |i|
+            (!exact_cells[i].empty? && exact_candidates.include?(exact_cells[i])) ||
+              (!loose_cells[i].empty? && loose_candidates.include?(loose_cells[i]))
+          end
+          if matched_indices.size > 1
+            labels = matched_indices.map { |i| raw_row[i].to_s }
+            raise DuplicateHeaderError, "duplicate headers #{labels.inspect} matched schema column #{col.name.inspect}"
+          end
+        end
+      end
+      private_class_method :validate_duplicate_headers!
 
       def assign_pass(columns, cell_labels, col_map, used_indices)
         columns.each do |col|

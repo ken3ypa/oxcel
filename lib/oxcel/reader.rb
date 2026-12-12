@@ -97,11 +97,21 @@ module Oxcel
     end
     alias each each_row
 
-    def each_hash(sheet = nil, headers: nil, coerce_integers: nil, symbolize_keys: false, skip_empty: true, expand_merged: false)
+    def each_hash(
+      sheet = nil,
+      headers: nil,
+      coerce_integers: nil,
+      symbolize_keys: false,
+      skip_empty: true,
+      expand_merged: false,
+      duplicate_headers: nil,
+      strict: false
+    )
       unless headers.nil? || headers.is_a?(Array)
         raise ArgumentError, "headers must be an Array or nil"
       end
 
+      dup_policy = resolve_duplicate_headers(duplicate_headers, strict)
       coerce = resolve_coerce_integers(coerce_integers)
       unless block_given?
         return enum_for(
@@ -111,7 +121,9 @@ module Oxcel
           coerce_integers: coerce,
           symbolize_keys: symbolize_keys,
           skip_empty: skip_empty,
-          expand_merged: expand_merged
+          expand_merged: expand_merged,
+          duplicate_headers: dup_policy,
+          strict: strict
         )
       end
 
@@ -119,12 +131,15 @@ module Oxcel
         s = h.nil? ? "" : h.to_s
         symbolize_keys ? s.to_sym : s
       end
+      validate_duplicate_headers!(header_row) if header_row && dup_policy == :raise
+
       each_row(sheet, coerce_integers: coerce, skip_empty: skip_empty, expand_merged: expand_merged) do |row|
         if header_row.nil?
           header_row = row.map do |h|
             s = h.nil? ? "" : h.to_s
             symbolize_keys ? s.to_sym : s
           end
+          validate_duplicate_headers!(header_row) if dup_policy == :raise
           next
         end
         hash = {}
@@ -150,6 +165,27 @@ module Oxcel
 
     def resolve_coerce_integers(flag)
       flag.nil? ? !!Oxcel.config.coerce_integers : !!flag
+    end
+
+    def resolve_duplicate_headers(policy, strict)
+      if policy.nil?
+        strict ? :raise : Oxcel.config.duplicate_headers
+      else
+        Configuration.normalize_duplicate_headers(policy)
+      end
+    end
+
+    def validate_duplicate_headers!(header_row)
+      seen = {}
+      header_row.each do |key|
+        str = key.to_s
+        next if str.empty?
+
+        if seen.key?(key)
+          raise DuplicateHeaderError, "duplicate header #{key.inspect} detected"
+        end
+        seen[key] = true
+      end
     end
 
     def resolve_sheet(sheet)

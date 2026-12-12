@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../oxcel"
+require_relative "diff/xlsx_exporter"
 
 module Oxcel
   # Streaming O(1)-memory workbook diff engine for verifying migrations and regressions.
@@ -162,6 +163,18 @@ module Oxcel
       def inspect
         "#<#{self.class.name} identical=#{identical?} differences=#{@differences.size}#{@truncated ? '+' : ''} " \
           "formulas=#{@formula_differences.size} merged=#{@merged_differences.size}>"
+      end
+
+      def to_xlsx(path = nil, summary_sheet: "Diff Summary", escape_formulas: true)
+        if path.nil?
+          XlsxExporter.build_bytes(self, summary_sheet: summary_sheet, escape_formulas: escape_formulas)
+        else
+          XlsxExporter.write(self, path, summary_sheet: summary_sheet, escape_formulas: escape_formulas)
+        end
+      end
+
+      def to_xlsx_bytes(summary_sheet: "Diff Summary", escape_formulas: true)
+        XlsxExporter.build_bytes(self, summary_sheet: summary_sheet, escape_formulas: escape_formulas)
       end
     end
 

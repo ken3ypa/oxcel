@@ -52,9 +52,12 @@ module Oxcel
 
           sample_rows.each do |sample|
             values = if sample.is_a?(Hash)
-                       columns.map { |col| sample.key?(col.name) ? sample[col.name] : sample[col.name.to_s] }
+                       columns.map { |col| coerce_sample_value(sample.key?(col.name) ? sample[col.name] : sample[col.name.to_s], col) }
                      else
-                       Array(sample)
+                       Array(sample).each_with_index.map do |val, idx|
+                         col = columns[idx]
+                         col ? coerce_sample_value(val, col) : val
+                       end
                      end
             sheet.add_row(values, styles: data_styles)
           end
@@ -83,16 +86,17 @@ module Oxcel
       private_class_method :validate_dropdown_rows!
 
       def add_column_dropdown(sheet, col, col_idx, header_idx, dropdown_count, list_sheet_name, long_lists)
-        return unless col.allowed_values && !col.allowed_values.empty? && dropdown_count > 0
+        labels = col.display_values
+        return unless labels && !labels.empty? && dropdown_count > 0
 
-        needs_hidden_list = col.allowed_values.join(",").bytesize > MAX_INLINE_LIST_BYTES ||
-                            col.allowed_values.any? { |val| val.include?(",") || val.include?('"') }
+        needs_hidden_list = labels.join(",").bytesize > MAX_INLINE_LIST_BYTES ||
+                            labels.any? { |val| val.include?(",") || val.include?('"') }
         dropdown_source = if !needs_hidden_list
-                            col.allowed_values
+                            labels
                           else
                             list_col_letter = A1.col_to_letters(long_lists.size)
-                            long_lists << col.allowed_values
-                            Oxcel.formula("='#{list_sheet_name}'!$#{list_col_letter}$1:$#{list_col_letter}$#{col.allowed_values.size}")
+                            long_lists << labels
+                            Oxcel.formula("='#{list_sheet_name}'!$#{list_col_letter}$1:$#{list_col_letter}$#{labels.size}")
                           end
         dropdown_start = header_idx + 1
         dropdown_end = [header_idx + dropdown_count, A1::MAX_ROW_INDEX].min
@@ -103,7 +107,7 @@ module Oxcel
           dropdown_source,
           input_title: truncate_excel_text(col.header, MAX_INPUT_TITLE_LENGTH),
           input_message: truncate_excel_text(
-            "Select one of: #{col.allowed_values.first(5).join(', ')}#{col.allowed_values.size > 5 ? ', ...' : ''}",
+            "Select one of: #{labels.first(5).join(', ')}#{labels.size > 5 ? ', ...' : ''}",
             MAX_INPUT_MESSAGE_LENGTH
           )
         )
@@ -147,10 +151,11 @@ module Oxcel
         parts = []
         parts << col.note if col.note && !col.note.empty?
         parts << "Required" if col.required
+        parts << "Unique" if col.unique
         parts << "Type: #{col.type}" unless col.type == :string
-        if col.allowed_values && !col.allowed_values.empty?
-          preview = col.allowed_values.first(10).join(", ")
-          suffix = col.allowed_values.size > 10 ? ", ... (#{col.allowed_values.size} total)" : ""
+        if col.display_values && !col.display_values.empty?
+          preview = col.display_values.first(10).join(", ")
+          suffix = col.display_values.size > 10 ? ", ... (#{col.display_values.size} total)" : ""
           parts << "Allowed: #{preview}#{suffix}"
         end
         if col.min || col.max
@@ -161,6 +166,15 @@ module Oxcel
         parts.empty? ? nil : truncate_excel_text(parts.join("\n"), MAX_CELL_TEXT_LENGTH)
       end
       private_class_method :build_column_note
+
+      def coerce_sample_value(raw, col)
+        return raw unless raw.is_a?(String)
+        return raw if col.type == :string || col.type == :boolean
+
+        coerced, err = Coercer.coerce_value(raw, col)
+        err || coerced.nil? ? raw : coerced
+      end
+      private_class_method :coerce_sample_value
     end
     private_constant :TemplateBuilder
   end

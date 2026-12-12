@@ -134,10 +134,6 @@ fn is_valid_xml_char(ch: char) -> bool {
     matches!(cp, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
 }
 
-pub(super) fn strip_invalid_xml_chars(input: &str) -> String {
-    input.chars().filter(|&ch| is_valid_xml_char(ch)).collect()
-}
-
 pub(super) fn xml_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {

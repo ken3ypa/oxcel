@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- Add zero-silent-data-loss policies: `Oxcel::DataLossError`, `Oxcel::DuplicateHeaderError`, `large_integers: :float | :string | :raise` (`|n| > 2^53`), `on_truncate: :truncate | :warn | :raise` (`> 32,767` UTF-16 units), `duplicate_headers: :last | :raise`, `strict_sheet: true`, and the `strict: true` bundle across `Writer`, `Template`, `Exporter`, `Reader#each_hash`, and `Schema`.
+- Add `Oxcel::Schema.import_bytes` and `Oxcel::Schema.each_valid_row_bytes`.
+- Add cross-row streaming `unique: true` / `unique: :case_insensitive` constraint to `Oxcel::Schema.column`.
+- Add `Oxcel::Schema::Result#error_workbook` and `#write_error_workbook` to export an annotated `.xlsx` with red-highlighted error cells, A1 cell notes, and an `_Errors` summary sheet with `=HYPERLINK(...)` jumps.
+- Add I18n-ready structured error codes (`Issue#code`, `Issue#params`, `Issue#format_message`) and built-in `:en` / `:ja` catalogs via `Oxcel::Schema::Messages` (zero `ActiveSupport` dependency) plus `Oxcel.config.locale` and `Schema.locale`.
+- Add `Oxcel::Diff::Result#to_xlsx` and `#to_xlsx_bytes` to export a visual diff workbook with `Diff Summary` hyperlinks and color-coded per-sheet diff tabs with Left/Right notes.
+- Add multi-gem adversarial correctness benchmark (`bench/correctness_benchmark.rb`) and `formula_shift_proptest` / `cross_api_invariant_test` suites.
+
+### Fixed
+
+- Fix `Oxcel::Template` formula tokenization and shifting across mixed Unicode, dotted sheet names, and range references, plus ST_Xstring `_xHHHH_` and `\r`/`\r\n` normalization consistency across Writer and Template.
+
 ## [0.3.1] - 2026-12-12
 
 ### Added

@@ -4,14 +4,19 @@ use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
 
 use super::xml::{
-    extract_attr, extract_tag_inner, find_tag_end, has_child_tag, qname, strip_invalid_xml_chars,
-    unwrap_cdata, xml_escape, xml_escape_text, xml_unescape,
+    extract_attr, extract_tag_inner, find_tag_end, has_child_tag, qname, unwrap_cdata, xml_escape,
+    xml_escape_text, xml_unescape,
+};
+use crate::error::TemplateError;
+use crate::value::{
+    encode_st_xstring, normalize_excel_string_checked, ExcelStringPolicy, TruncatePolicy,
 };
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TemplateVal {
     Empty,
     Str(String),
+    RawStr(String),
     Int(i64),
     Num(f64),
     Bool(bool),
@@ -21,7 +26,7 @@ impl TemplateVal {
     pub(super) fn to_display_string(&self) -> String {
         match self {
             TemplateVal::Empty => String::new(),
-            TemplateVal::Str(s) => s.clone(),
+            TemplateVal::Str(s) | TemplateVal::RawStr(s) => s.clone(),
             TemplateVal::Int(i) => i.to_string(),
             TemplateVal::Num(n) => {
                 if n.is_finite()
@@ -59,33 +64,6 @@ pub fn normalize_template_float(num: f64) -> TemplateVal {
         TemplateVal::Num(0.0)
     } else {
         TemplateVal::Num(num)
-    }
-}
-
-fn truncate_utf16(input: &str, max_units: usize) -> String {
-    let mut used = 0usize;
-    let mut end_byte = input.len();
-    for (byte_idx, ch) in input.char_indices() {
-        let w = ch.len_utf16();
-        if used + w > max_units {
-            end_byte = byte_idx;
-            break;
-        }
-        used += w;
-    }
-    input[..end_byte].to_string()
-}
-
-fn sanitize_formula_str(s: &str, escape_formulas: bool) -> String {
-    if escape_formulas
-        && matches!(
-            s.as_bytes().first(),
-            Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
-        )
-    {
-        format!("'{s}")
-    } else {
-        s.to_string()
     }
 }
 
@@ -248,9 +226,10 @@ pub(super) fn render_cell_with_value(
     new_row: u32,
     style_attr: Option<&str>,
     val: &TemplateVal,
-    escape_formulas: bool,
+    string_policy: ExcelStringPolicy,
     prefix: &str,
-) -> String {
+    warnings: &mut Vec<String>,
+) -> Result<String, TemplateError> {
     let s_part = match style_attr {
         Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => format!(" s=\"{s}\""),
         Some(s) => format!(" s=\"{}\"", xml_escape_text(s)),
@@ -261,35 +240,52 @@ pub(super) fn render_cell_with_value(
     let is_tag = qname(prefix, "is");
     let t_tag = qname(prefix, "t");
     match val {
-        TemplateVal::Empty => format!("<{c_tag} r=\"{col}{new_row}\"{s_part}/>"),
-        TemplateVal::Int(i) => {
-            format!("<{c_tag} r=\"{col}{new_row}\"{s_part}><{v_tag}>{i}</{v_tag}></{c_tag}>")
-        }
-        TemplateVal::Num(n) => {
-            format!("<{c_tag} r=\"{col}{new_row}\"{s_part}><{v_tag}>{n}</{v_tag}></{c_tag}>")
-        }
+        TemplateVal::Empty => Ok(format!("<{c_tag} r=\"{col}{new_row}\"{s_part}/>")),
+        TemplateVal::Int(i) => Ok(format!(
+            "<{c_tag} r=\"{col}{new_row}\"{s_part}><{v_tag}>{i}</{v_tag}></{c_tag}>"
+        )),
+        TemplateVal::Num(n) => Ok(format!(
+            "<{c_tag} r=\"{col}{new_row}\"{s_part}><{v_tag}>{n}</{v_tag}></{c_tag}>"
+        )),
         TemplateVal::Bool(b) => {
             let flag = if *b { "1" } else { "0" };
-            format!(
+            Ok(format!(
                 "<{c_tag} r=\"{col}{new_row}\"{s_part} t=\"b\"><{v_tag}>{flag}</{v_tag}></{c_tag}>"
-            )
+            ))
         }
-        TemplateVal::Str(text) => {
-            let cleaned = strip_invalid_xml_chars(text);
-            let safe_full = sanitize_formula_str(&cleaned, escape_formulas);
-            let safe = truncate_utf16(&safe_full, 32_767);
-            let escaped = xml_escape(&safe);
-            let space_attr = if safe.starts_with([' ', '\t', '\r', '\n'])
-                || safe.ends_with([' ', '\t', '\r', '\n'])
-                || safe.contains(['\n', '\r'])
+        TemplateVal::Str(text) | TemplateVal::RawStr(text) if text.is_empty() => {
+            Ok(format!("<{c_tag} r=\"{col}{new_row}\"{s_part}/>"))
+        }
+        TemplateVal::Str(text) | TemplateVal::RawStr(text) => {
+            let effective_policy = if matches!(val, TemplateVal::RawStr(_)) {
+                ExcelStringPolicy {
+                    escape_formulas: false,
+                    ..string_policy
+                }
+            } else {
+                string_policy
+            };
+            let normalized = normalize_excel_string_checked(text, effective_policy)
+                .map_err(|msg| TemplateError::DataLoss(format!("cell {col}{new_row}: {msg}")))?;
+            if normalized.truncated && effective_policy.on_truncate == TruncatePolicy::Warn {
+                warnings.push(format!(
+                    "Oxcel: truncated cell {col}{new_row} string from {} to {} UTF-16 code units",
+                    normalized.original_utf16_units, effective_policy.max_utf16_units
+                ));
+            }
+            let xstr = encode_st_xstring(&normalized.text);
+            let escaped = xml_escape(&xstr);
+            let space_attr = if xstr.starts_with([' ', '\t', '\r', '\n'])
+                || xstr.ends_with([' ', '\t', '\r', '\n'])
+                || xstr.contains(['\n', '\r'])
             {
                 " xml:space=\"preserve\""
             } else {
                 ""
             };
-            format!(
+            Ok(format!(
                 "<{c_tag} r=\"{col}{new_row}\"{s_part} t=\"inlineStr\"><{is_tag}><{t_tag}{space_attr}>{escaped}</{t_tag}></{is_tag}></{c_tag}>"
-            )
+            ))
         }
     }
 }

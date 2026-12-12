@@ -5,14 +5,22 @@ module Oxcel
     # Represents a single cell-level validation or coercion issue from `Oxcel::Schema.import`.
     # Both `row` and `col` are 0-indexed; `row_number` returns the 1-indexed Excel row number.
     class Issue
-      attr_reader :row, :col, :column, :value, :message
+      attr_reader :row, :col, :column, :value, :message, :code, :params
 
-      def initialize(row:, col:, column:, value:, message:)
+      def initialize(row:, col:, column:, value:, message:, code: nil, params: nil)
         @row = row
         @col = col
         @column = column
         @value = value
+        @code = code&.to_sym
+        @params = params ? params.dup.freeze : {}.freeze
         @message = message.to_s
+      end
+
+      def format_message(locale: nil)
+        return @message if @code.nil? || @code == :custom
+
+        Messages.format(@code, locale: locale, **@params)
       end
 
       def row_number
@@ -33,6 +41,8 @@ module Oxcel
           col: @col,
           column: @column,
           value: @value,
+          code: @code,
+          params: @params,
           message: @message
         }
       end
@@ -43,6 +53,8 @@ module Oxcel
           @col == other.col &&
           @column == other.column &&
           @value == other.value &&
+          @code == other.code &&
+          @params == other.params &&
           @message == other.message
       end
 
@@ -52,11 +64,13 @@ module Oxcel
           @col.eql?(other.col) &&
           @column.eql?(other.column) &&
           @value.eql?(other.value) &&
+          @code.eql?(other.code) &&
+          @params.eql?(other.params) &&
           @message.eql?(other.message)
       end
 
       def hash
-        [Issue, @row, @col, @column, @value, @message].hash
+        [Issue, @row, @col, @column, @value, @code, @params, @message].hash
       end
 
       def to_s
@@ -70,14 +84,27 @@ module Oxcel
 
     # Aggregate result returned by `Oxcel::Schema.import`.
     class Result
-      attr_reader :rows, :errors, :total_rows, :header_row_number, :truncated
+      attr_reader :rows, :errors, :total_rows, :header_row_number, :truncated,
+                  :sheet_name, :source_rows, :locale
 
-      def initialize(rows:, errors:, total_rows:, header_row_number: nil, truncated: false)
+      def initialize(
+        rows:,
+        errors:,
+        total_rows:,
+        header_row_number: nil,
+        truncated: false,
+        sheet_name: nil,
+        source_rows: nil,
+        locale: nil
+      )
         @rows = rows
         @errors = errors
         @total_rows = total_rows
         @header_row_number = header_row_number
         @truncated = !!truncated
+        @sheet_name = sheet_name
+        @source_rows = source_rows
+        @locale = locale.nil? ? Oxcel.config.locale : Messages.normalize_locale(locale)
       end
 
       def valid?
@@ -98,6 +125,35 @@ module Oxcel
 
       def error_count
         @errors.size
+      end
+
+      def error_workbook(path = nil, summary_sheet: "_Errors", locale: nil, escape_formulas: true)
+        if path.nil?
+          ErrorWorkbookBuilder.build_bytes(
+            self,
+            summary_sheet: summary_sheet,
+            locale: locale,
+            escape_formulas: escape_formulas
+          )
+        else
+          ErrorWorkbookBuilder.write(
+            self,
+            path,
+            summary_sheet: summary_sheet,
+            locale: locale,
+            escape_formulas: escape_formulas
+          )
+        end
+      end
+
+      def write_error_workbook(path, summary_sheet: "_Errors", locale: nil, escape_formulas: true)
+        ErrorWorkbookBuilder.write(
+          self,
+          path,
+          summary_sheet: summary_sheet,
+          locale: locale,
+          escape_formulas: escape_formulas
+        )
       end
 
       def summary

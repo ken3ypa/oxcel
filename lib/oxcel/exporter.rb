@@ -35,7 +35,8 @@ module Oxcel
     class Config
       attr_accessor :columns, :sheet_name, :constant_memory, :escape_formulas, :fast_pluck,
                     :freeze_header, :autofilter, :include_header, :header_style, :header_height,
-                    :page_setup, :tab_color, :after_write_hooks
+                    :page_setup, :tab_color, :after_write_hooks,
+                    :large_integers, :on_truncate, :strict
 
       def initialize
         @columns = []
@@ -51,6 +52,9 @@ module Oxcel
         @page_setup = nil
         @tab_color = nil
         @after_write_hooks = []
+        @large_integers = nil
+        @on_truncate = nil
+        @strict = false
       end
 
       def deep_copy
@@ -127,6 +131,24 @@ module Oxcel
         return _oxcel_exporter_config.escape_formulas if enabled.nil?
 
         _oxcel_exporter_config.escape_formulas = !!enabled
+      end
+
+      def large_integers(policy = nil)
+        return _oxcel_exporter_config.large_integers if policy.nil?
+
+        _oxcel_exporter_config.large_integers = Configuration.normalize_large_integers(policy)
+      end
+
+      def on_truncate(policy = nil)
+        return _oxcel_exporter_config.on_truncate if policy.nil?
+
+        _oxcel_exporter_config.on_truncate = Configuration.normalize_on_truncate(policy)
+      end
+
+      def strict(enabled = nil)
+        return _oxcel_exporter_config.strict if enabled.nil?
+
+        _oxcel_exporter_config.strict = !!enabled
       end
 
       def fast_pluck(enabled = nil)
@@ -248,13 +270,26 @@ module Oxcel
 
     attr_reader :records, :params
 
-    def initialize(records, params: {}, sheet_name: nil, constant_memory: nil, escape_formulas: nil, fast_pluck: nil)
+    def initialize(
+      records,
+      params: {},
+      sheet_name: nil,
+      constant_memory: nil,
+      escape_formulas: nil,
+      fast_pluck: nil,
+      large_integers: nil,
+      on_truncate: nil,
+      strict: nil
+    )
       @records = records
       @params = params
       @sheet_name_override = sheet_name
       @constant_memory_override = constant_memory
       @escape_formulas_override = escape_formulas
       @fast_pluck_override = fast_pluck
+      @large_integers_override = large_integers
+      @on_truncate_override = on_truncate
+      @strict_override = strict
     end
 
     def write_to(workbook)
@@ -309,18 +344,27 @@ module Oxcel
     end
 
     def save(path)
-      constant_memory = resolved_constant_memory
-      escape_formulas = resolved_escape_formulas
-      Oxcel.write(path, constant_memory: constant_memory, escape_formulas: escape_formulas) do |workbook|
+      Oxcel.write(
+        path,
+        constant_memory: resolved_constant_memory,
+        escape_formulas: resolved_escape_formulas,
+        large_integers: resolved_large_integers,
+        on_truncate: resolved_on_truncate,
+        strict: resolved_strict
+      ) do |workbook|
         write_to(workbook)
       end
     end
     alias to_file save
 
     def to_bytes
-      constant_memory = resolved_constant_memory
-      escape_formulas = resolved_escape_formulas
-      Oxcel.to_bytes(constant_memory: constant_memory, escape_formulas: escape_formulas) do |workbook|
+      Oxcel.to_bytes(
+        constant_memory: resolved_constant_memory,
+        escape_formulas: resolved_escape_formulas,
+        large_integers: resolved_large_integers,
+        on_truncate: resolved_on_truncate,
+        strict: resolved_strict
+      ) do |workbook|
         write_to(workbook)
       end
     end
@@ -338,6 +382,20 @@ module Oxcel
 
     def resolved_escape_formulas
       @escape_formulas_override.nil? ? self.class.escape_formulas : !!@escape_formulas_override
+    end
+
+    def resolved_large_integers
+      val = @large_integers_override.nil? ? self.class.large_integers : @large_integers_override
+      val.nil? ? nil : Configuration.normalize_large_integers(val)
+    end
+
+    def resolved_on_truncate
+      val = @on_truncate_override.nil? ? self.class.on_truncate : @on_truncate_override
+      val.nil? ? nil : Configuration.normalize_on_truncate(val)
+    end
+
+    def resolved_strict
+      @strict_override.nil? ? !!self.class.strict : !!@strict_override
     end
 
     def stream_via_extractors(sheet, extractors, column_count, column_styles)

@@ -9,6 +9,9 @@ pub enum TemplateError {
     /// Template expansion, XML rewriting, or limit validation failed.
     #[error("{0}")]
     Render(String),
+    /// Strict data-loss guard rejected a cell value (e.g., string truncation).
+    #[error("{0}")]
+    DataLoss(String),
 }
 
 impl From<String> for TemplateError {

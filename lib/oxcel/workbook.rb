@@ -3,7 +3,15 @@
 module Oxcel
   # High-level workbook writer powered by Rust's rust_xlsxwriter.
   class Workbook
-    def initialize(constant_memory: nil, default_date_format: nil, default_datetime_format: nil, escape_formulas: nil)
+    def initialize(
+      constant_memory: nil,
+      default_date_format: nil,
+      default_datetime_format: nil,
+      escape_formulas: nil,
+      large_integers: nil,
+      on_truncate: nil,
+      strict: false
+    )
       cfg = Oxcel.config
       date_fmt = default_date_format.nil? ? cfg.default_date_format.to_s : default_date_format.to_s
       datetime_fmt = default_datetime_format.nil? ? cfg.default_datetime_format.to_s : default_datetime_format.to_s
@@ -11,8 +19,18 @@ module Oxcel
       raise ArgumentError, "default_datetime_format cannot be empty" if datetime_fmt.strip.empty?
 
       escape = escape_formulas.nil? ? !!cfg.escape_formulas : !!escape_formulas
+      large_int = if large_integers.nil?
+                    strict ? :raise : cfg.large_integers
+                  else
+                    Configuration.normalize_large_integers(large_integers)
+                  end
+      truncate_mode = if on_truncate.nil?
+                        strict ? :raise : cfg.on_truncate
+                      else
+                        Configuration.normalize_on_truncate(on_truncate)
+                      end
 
-      @native = NativeWriter.new(date_fmt, datetime_fmt, escape)
+      @native = NativeWriter.new(date_fmt, datetime_fmt, escape, large_int.to_s, truncate_mode.to_s)
       @native.set_workbook_id(object_id)
       @constant_memory = constant_memory.nil? ? !!cfg.constant_memory : !!constant_memory
       @styles = {}

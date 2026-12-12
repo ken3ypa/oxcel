@@ -8,6 +8,8 @@ pub mod error;
 pub mod reader;
 /// Pure-Rust XLSX template expansion, formula shifting, and OOXML part rewriting.
 pub mod template;
+/// Shared Excel value normalization policy and OOXML `ST_Xstring` codec.
+pub mod value;
 
 #[cfg(test)]
 mod fuzz_tests;

@@ -18,6 +18,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     let err_cls = module.define_error("Error", ruby.exception_standard_error())?;
     module.define_error("FileError", err_cls)?;
     module.define_error("ClosedWorkbookError", err_cls)?;
+    module.define_error("DataLossError", err_cls)?;
+    module.define_error("DuplicateHeaderError", err_cls)?;
 
     let reader_cls = module.define_class("NativeReader", ruby.class_object())?;
     reader_cls.undef_default_alloc_func();
@@ -35,7 +37,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
 
     let writer_cls = module.define_class("NativeWriter", ruby.class_object())?;
     writer_cls.undef_default_alloc_func();
-    writer_cls.define_singleton_method("new", function!(NativeWriter::new, 3))?;
+    writer_cls.define_singleton_method("new", function!(NativeWriter::new, 5))?;
     writer_cls.define_method("set_workbook_id", method!(NativeWriter::set_workbook_id, 1))?;
     writer_cls.define_method(
         "set_escape_formulas",
@@ -87,7 +89,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     let template_mod = module.define_module("NativeTemplate")?;
     template_mod.define_singleton_method(
         "render_bytes",
-        function!(template::render_template_bytes, 4),
+        function!(template::render_template_bytes, 6),
     )?;
 
     Ok(())

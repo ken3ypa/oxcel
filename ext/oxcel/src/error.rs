@@ -1,4 +1,5 @@
 use magnus::{prelude::*, Error, ExceptionClass, Ruby, Value};
+use oxcel_core::value::{LargeIntegerPolicy, TruncatePolicy};
 
 pub fn oxcel_error_class(ruby: &Ruby, name: &str) -> ExceptionClass {
     ruby.class_object()
@@ -17,6 +18,41 @@ pub fn file_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
 
 pub fn closed_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
     Error::new(oxcel_error_class(ruby, "ClosedWorkbookError"), msg.into())
+}
+
+pub fn data_loss_err(ruby: &Ruby, msg: impl Into<String>) -> Error {
+    Error::new(oxcel_error_class(ruby, "DataLossError"), msg.into())
+}
+
+pub fn emit_warning(ruby: &Ruby, msg: &str) -> Result<(), Error> {
+    let _: Value = ruby.module_kernel().funcall("warn", (msg,))?;
+    Ok(())
+}
+
+pub fn parse_large_integer_policy(ruby: &Ruby, mode: &str) -> Result<LargeIntegerPolicy, Error> {
+    match mode {
+        "float" => Ok(LargeIntegerPolicy::Float),
+        "string" => Ok(LargeIntegerPolicy::String),
+        "raise" => Ok(LargeIntegerPolicy::Raise),
+        other => Err(Error::new(
+            ruby.exception_arg_error(),
+            format!(
+                "invalid large_integers policy: {other:?} (expected :float, :string, or :raise)"
+            ),
+        )),
+    }
+}
+
+pub fn parse_truncate_policy(ruby: &Ruby, mode: &str) -> Result<TruncatePolicy, Error> {
+    match mode {
+        "truncate" => Ok(TruncatePolicy::Truncate),
+        "warn" => Ok(TruncatePolicy::Warn),
+        "raise" => Ok(TruncatePolicy::Raise),
+        other => Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("invalid on_truncate policy: {other:?} (expected :truncate, :warn, or :raise)"),
+        )),
+    }
 }
 
 pub fn cell_error_value(ruby: &Ruby, code: &str) -> Result<Value, Error> {

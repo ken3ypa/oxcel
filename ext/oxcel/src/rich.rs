@@ -9,7 +9,7 @@ use rust_xlsxwriter::{
 
 use crate::error::oxcel_err;
 use crate::format::parse_color;
-use crate::writer::escape_formula_str;
+use oxcel_core::value::escape_formula_str;
 
 /// Computes Excel display width for a string with CJK full-width character awareness.
 /// Full-width characters (Hiragana, Katakana, Kanji, Hangul, fullwidth forms) count as 2.0,

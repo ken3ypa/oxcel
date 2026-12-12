@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "schema/messages"
 require_relative "schema/result"
+require_relative "schema/error_workbook_builder"
 require_relative "schema/coercer"
 require_relative "schema/header_matcher"
 require_relative "schema/template_builder"
@@ -25,7 +27,9 @@ module Oxcel
       :aliases,
       :type,
       :required,
+      :unique,
       :allowed_values,
+      :display_values,
       :pattern,
       :min,
       :max,
@@ -43,7 +47,8 @@ module Oxcel
 
     class Config
       attr_accessor :columns, :sheet_name, :header_row, :expand_merged,
-                    :escape_formulas, :freeze_header, :autofilter
+                    :escape_formulas, :freeze_header, :autofilter,
+                    :strict_sheet, :duplicate_headers, :strict, :locale
 
       def initialize
         @columns = []
@@ -53,6 +58,10 @@ module Oxcel
         @escape_formulas = true
         @freeze_header = true
         @autofilter = true
+        @strict_sheet = nil
+        @duplicate_headers = nil
+        @strict = false
+        @locale = nil
       end
 
       def deep_copy
@@ -61,6 +70,7 @@ module Oxcel
           duplicated = col.dup
           duplicated.aliases = duplicated.aliases&.dup
           duplicated.allowed_values = duplicated.allowed_values&.dup
+          duplicated.display_values = duplicated.display_values&.dup
           duplicated
         end
         copy
@@ -132,12 +142,37 @@ module Oxcel
         _oxcel_schema_config.autofilter = !!enabled
       end
 
+      def strict_sheet(enabled = nil)
+        return _oxcel_schema_config.strict_sheet if enabled.nil?
+
+        _oxcel_schema_config.strict_sheet = !!enabled
+      end
+
+      def duplicate_headers(policy = nil)
+        return _oxcel_schema_config.duplicate_headers if policy.nil?
+
+        _oxcel_schema_config.duplicate_headers = Configuration.normalize_duplicate_headers(policy)
+      end
+
+      def strict(enabled = nil)
+        return _oxcel_schema_config.strict if enabled.nil?
+
+        _oxcel_schema_config.strict = !!enabled
+      end
+
+      def locale(loc = nil)
+        return _oxcel_schema_config.locale if loc.nil?
+
+        _oxcel_schema_config.locale = Messages.normalize_locale(loc)
+      end
+
       def column(
         name,
         header: nil,
         aliases: [],
         type: :string,
         required: false,
+        unique: false,
         in: nil,
         pattern: nil,
         min: nil,
@@ -159,8 +194,8 @@ module Oxcel
           raise ArgumentError, "unsupported column type: #{type.inspect} (expected #{SUPPORTED_TYPES.join(', ')})"
         end
 
+        unique_mode = normalize_unique_option(unique)
         allowed = binding.local_variable_get(:in)
-        allowed_values = normalize_allowed_values(allowed)
         if (min || max) && col_type == :boolean
           raise ArgumentError, "min/max constraints are not supported for :boolean columns"
         end
@@ -172,7 +207,9 @@ module Oxcel
           aliases: Array(aliases).map(&:to_s),
           type: col_type,
           required: !!required,
-          allowed_values: allowed_values,
+          unique: unique_mode,
+          allowed_values: nil,
+          display_values: nil,
           pattern: pattern,
           min: min,
           max: max,
@@ -186,6 +223,7 @@ module Oxcel
           note: note&.to_s,
           validator: validate
         )
+        spec.allowed_values, spec.display_values = compile_allowed_values(allowed, spec)
         spec.min = Coercer.coerce_bound_option(min, spec, :min) unless min.nil?
         spec.max = Coercer.coerce_bound_option(max, spec, :max) unless max.nil?
         if !spec.min.nil? && !spec.max.nil?
@@ -230,19 +268,79 @@ module Oxcel
         end
       end
 
-      def import(path_or_io, sheet: nil, format: nil, password: nil, max_errors: 100)
+      def import(
+        path_or_io,
+        sheet: nil,
+        format: nil,
+        password: nil,
+        max_errors: 100,
+        strict_sheet: nil,
+        duplicate_headers: nil,
+        strict: nil,
+        locale: nil
+      )
         Importer.new(_oxcel_schema_config).import(
           path_or_io,
           sheet: sheet,
           format: format,
           password: password,
-          max_errors: max_errors
+          max_errors: max_errors,
+          strict_sheet: strict_sheet,
+          duplicate_headers: duplicate_headers,
+          strict: strict,
+          locale: locale
         )
       end
 
-      def each_valid_row(path_or_io, sheet: nil, format: nil, password: nil, on_error: nil, &block)
+      def import_bytes(
+        bytes,
+        sheet: nil,
+        format: nil,
+        password: nil,
+        max_errors: 100,
+        strict_sheet: nil,
+        duplicate_headers: nil,
+        strict: nil,
+        locale: nil
+      )
+        Importer.new(_oxcel_schema_config).import_bytes(
+          bytes,
+          sheet: sheet,
+          format: format,
+          password: password,
+          max_errors: max_errors,
+          strict_sheet: strict_sheet,
+          duplicate_headers: duplicate_headers,
+          strict: strict,
+          locale: locale
+        )
+      end
+
+      def each_valid_row(
+        path_or_io,
+        sheet: nil,
+        format: nil,
+        password: nil,
+        on_error: nil,
+        strict_sheet: nil,
+        duplicate_headers: nil,
+        strict: nil,
+        locale: nil,
+        &block
+      )
         unless block_given?
-          return enum_for(:each_valid_row, path_or_io, sheet: sheet, format: format, password: password, on_error: on_error)
+          return enum_for(
+            :each_valid_row,
+            path_or_io,
+            sheet: sheet,
+            format: format,
+            password: password,
+            on_error: on_error,
+            strict_sheet: strict_sheet,
+            duplicate_headers: duplicate_headers,
+            strict: strict,
+            locale: locale
+          )
         end
 
         Importer.new(_oxcel_schema_config).each_valid_row(
@@ -251,14 +349,67 @@ module Oxcel
           format: format,
           password: password,
           on_error: on_error,
+          strict_sheet: strict_sheet,
+          duplicate_headers: duplicate_headers,
+          strict: strict,
+          locale: locale,
+          &block
+        )
+      end
+
+      def each_valid_row_bytes(
+        bytes,
+        sheet: nil,
+        format: nil,
+        password: nil,
+        on_error: nil,
+        strict_sheet: nil,
+        duplicate_headers: nil,
+        strict: nil,
+        locale: nil,
+        &block
+      )
+        unless block_given?
+          return enum_for(
+            :each_valid_row_bytes,
+            bytes,
+            sheet: sheet,
+            format: format,
+            password: password,
+            on_error: on_error,
+            strict_sheet: strict_sheet,
+            duplicate_headers: duplicate_headers,
+            strict: strict,
+            locale: locale
+          )
+        end
+
+        Importer.new(_oxcel_schema_config).each_valid_row_bytes(
+          bytes,
+          sheet: sheet,
+          format: format,
+          password: password,
+          on_error: on_error,
+          strict_sheet: strict_sheet,
+          duplicate_headers: duplicate_headers,
+          strict: strict,
+          locale: locale,
           &block
         )
       end
 
       private
 
-      def normalize_allowed_values(allowed)
-        return nil if allowed.nil?
+      def normalize_unique_option(val)
+        return false if val.nil? || val == false
+        return true if val == true
+        return :case_insensitive if val == :case_insensitive || val == "case_insensitive"
+
+        raise ArgumentError, "invalid unique option: #{val.inspect} (expected true, false, or :case_insensitive)"
+      end
+
+      def compile_allowed_values(allowed, spec)
+        return [nil, nil] if allowed.nil?
 
         unless allowed.is_a?(Enumerable)
           raise ArgumentError, "in: constraint must be an Enumerable, got #{allowed.class}"
@@ -280,14 +431,22 @@ module Oxcel
           end
         end
 
-        values = []
+        coerced_values = []
+        display_values = []
         allowed.each do |val|
-          if values.size >= MAX_ALLOWED_VALUES
+          if display_values.size >= MAX_ALLOWED_VALUES
             raise ArgumentError, "in: constraint exceeds maximum of #{MAX_ALLOWED_VALUES} allowed values; use min:/max: instead"
           end
-          values << Coercer.stringify_value(val)
+
+          coerced, err = Coercer.coerce_value(val, spec)
+          if err || (coerced.nil? && !val.nil?)
+            raise ArgumentError, "invalid in: value #{val.inspect} for :#{spec.type} column (#{err || 'cannot be blank'})"
+          end
+
+          coerced_values << coerced
+          display_values << Coercer.stringify_value(val)
         end
-        values
+        [coerced_values, display_values]
       end
 
       def default_sheet_name
