@@ -168,7 +168,12 @@ module Oxcel
       def normalize_exact(val)
         return "" if val.nil?
 
-        Coercer.to_hankaku(val.to_s).tr("\u00A0", " ").gsub(/[\r\n]+/, " ").gsub(/\s+/, " ").strip.downcase
+        text = Coercer.strip_invisible(Coercer.to_hankaku(val.to_s)).tr("\u00A0", " ")
+        text = text.gsub(
+          /(?<=[\p{Han}\p{Hiragana}\p{Katakana}ー])[ \t]*[\r\n]+[ \t]*|[ \t]*[\r\n]+[ \t]*(?=[\p{Han}\p{Hiragana}\p{Katakana}ー])/,
+          ""
+        )
+        text.gsub(/[\r\n]+/, " ").gsub(/\s+/, " ").strip.downcase
       end
       private_class_method :normalize_exact
 

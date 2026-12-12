@@ -9,6 +9,14 @@ All notable changes to this project will be documented in this file.
 - Add `stream: true` option to Rails `render xlsx:` (`Oxcel::Rails`) to write workbooks to a temporary file and stream 64 KB chunks via a Rack body (with RFC 5987 UTF-8 `Content-Disposition`, `Content-Length`, and automatic temp-file cleanup on `close` or error), and forward write policy options (`large_integers:`, `on_truncate:`, `strict:`) to `builder:` / callable targets.
 - Add `max_uncompressed_size:` keyword parity across `Oxcel::Schema` (`import`, `import_bytes`, `each_valid_row`, `each_valid_row_bytes`), matching all other read APIs.
 - Add `docs/MIGRATING_FROM_RUBYXL.md` migration guide and add `xlsxtream` to `bench/Gemfile`, `bench/benchmark.rb`, and `README.md` comparison tables.
+- Add Japanese era date coercion (和暦: `令和`/`平成`/`昭和`/`大正`/`明治`, including `元年` and short forms `R6.12.12`, `H31/4/30`, `S64.1.7`, `T15.12.25`, `M45.7.30` with strict era date-range validation) in `Oxcel::Schema`.
+- Add accounting and Japanese invoice numeric formats (`▲1,200`, `△1,200`, `(1,200)` / `（1,200）`, and trailing `円` under `strip_currency: true`) across `:integer`, `:float`, and `:decimal` columns in `Oxcel::Schema`.
+- Add real-world generator dialect tests (`test/realworld_excel_patterns_test.rb`) covering namespace-prefixed `x:worksheet` / leading-slash `/xl/...` rels, uncached formulas, phonetic `<rPh>` shared strings, and Excel's 1900-02-29 serial date quirk.
+
+### Fixed
+
+- Fix `Oxcel::Schema` header matching and cell coercion for Japanese `Alt+Enter` multiline headers (e.g. `"注文\n番号"` matching `header: "注文番号"` without collapsing English `"Order\nCode"`) and invisible characters (`\u200B`, `\u200C`, `\u2060`, `\uFEFF`).
+- Fix ZIP preflight compression ratio guard (`MAX_ZIP_COMPRESSION_RATIO`) falsely rejecting legitimate large repetitive worksheets (raised default ratio ceiling from 200 to 500, and honor explicit `max_uncompressed_size:` overrides while still rejecting zip bombs and enforcing byte ceilings).
 
 ## [0.6.1] - 2026-12-12
 

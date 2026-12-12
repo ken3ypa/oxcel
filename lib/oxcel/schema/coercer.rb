@@ -12,7 +12,25 @@ module Oxcel
       TRUE_STRINGS = %w[true 1 yes y on はい ○ ◯].freeze
       FALSE_STRINGS = %w[false 0 no n off いいえ ×].freeze
 
+      INVISIBLE_CHAR_REGEX = /[\u200B\u200C\u2060\uFEFF]/
+
       JAPANESE_DATE_REGEX = /\A(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*[（(][月火水木金土日](?:曜(?:日)?)?[）)])?(?:[\s\u00A0\u3000]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/
+
+      JAPANESE_ERAS = {
+        "明治" => { offset: 1867, min: Date.new(1868, 9, 8), max: Date.new(1912, 7, 30) },
+        "M" => { offset: 1867, min: Date.new(1868, 9, 8), max: Date.new(1912, 7, 30) },
+        "大正" => { offset: 1911, min: Date.new(1912, 7, 30), max: Date.new(1926, 12, 25) },
+        "T" => { offset: 1911, min: Date.new(1912, 7, 30), max: Date.new(1926, 12, 25) },
+        "昭和" => { offset: 1925, min: Date.new(1926, 12, 25), max: Date.new(1989, 1, 7) },
+        "S" => { offset: 1925, min: Date.new(1926, 12, 25), max: Date.new(1989, 1, 7) },
+        "平成" => { offset: 1988, min: Date.new(1989, 1, 8), max: Date.new(2019, 4, 30) },
+        "H" => { offset: 1988, min: Date.new(1989, 1, 8), max: Date.new(2019, 4, 30) },
+        "令和" => { offset: 2018, min: Date.new(2019, 5, 1), max: nil },
+        "R" => { offset: 2018, min: Date.new(2019, 5, 1), max: nil }
+      }.freeze
+
+      JAPANESE_ERA_KANJI_DATE_REGEX = /\A(令和|平成|昭和|大正|明治|[RrHhSsTtMm])[\s\u00A0\u3000]*(元|\d{1,2})[\s\u00A0\u3000]*年[\s\u00A0\u3000]*(\d{1,2})[\s\u00A0\u3000]*月[\s\u00A0\u3000]*(\d{1,2})[\s\u00A0\u3000]*日(?:\s*[（(][月火水木金土日](?:曜(?:日)?)?[）)])?(?:[\s\u00A0\u3000]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/
+      JAPANESE_ERA_SHORT_DATE_REGEX = /\A(令和|平成|昭和|大正|明治|[RrHhSsTtMm])[\s\u00A0\u3000]*(元|\d{1,2})[.\/-](\d{1,2})[.\/-](\d{1,2})(?:\s*[（(][月火水木金土日](?:曜(?:日)?)?[）)])?(?:[\s\u00A0\u3000]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?\z/
 
       module_function
 
@@ -112,7 +130,11 @@ module Oxcel
       end
 
       def strip_whitespace(str)
-        str.gsub(/\A[\s\u00A0\u3000]+|[\s\u00A0\u3000]+\z/, "")
+        str.gsub(/\A[\s\u00A0\u3000\u200B\u200C\u2060\uFEFF]+|[\s\u00A0\u3000\u200B\u200C\u2060\uFEFF]+\z/, "")
+      end
+
+      def strip_invisible(str)
+        str.gsub(INVISIBLE_CHAR_REGEX, "")
       end
 
       def to_hankaku(str)
@@ -122,13 +144,27 @@ module Oxcel
         )
       end
 
+      def strip_currency_symbols(str)
+        cleaned = str.sub(/\A([+-]?)[\s\u00A0\u3000]*[¥￥$＄€£][\s\u00A0\u3000]*/, '\1')
+        cleaned = cleaned.sub(/[\s\u00A0\u3000]*[¥￥$＄€£円]\z/, "")
+        strip_whitespace(cleaned)
+      end
+      private_class_method :strip_currency_symbols
+
       def clean_numeric_string(str, col)
-        cleaned = strip_whitespace(str)
-        if col.strip_currency
-          cleaned = cleaned.sub(/\A([+-]?)[\s\u00A0\u3000]*[¥￥$＄€£][\s\u00A0\u3000]*/, '\1')
-          cleaned = cleaned.sub(/[\s\u00A0\u3000]*[¥￥$＄€£]\z/, "")
-          cleaned = strip_whitespace(cleaned)
+        cleaned = strip_whitespace(strip_invisible(str))
+        cleaned = strip_currency_symbols(cleaned) if col.strip_currency
+
+        if (match = /\A(?:\((.*)\)|（(.*)）)\z/.match(cleaned))
+          inner = strip_whitespace(match[1] || match[2])
+          inner = strip_currency_symbols(inner) if col.strip_currency
+          cleaned = "-#{inner}" unless inner.empty? || /\A[+\-▲△(（]/.match?(inner)
+        elsif (match = /\A[▲△][\s\u00A0\u3000]*(.*)\z/.match(cleaned))
+          rest = match[1]
+          rest = strip_currency_symbols(rest) if col.strip_currency
+          cleaned = "-#{rest}" unless rest.empty? || /\A[+\-▲△(（]/.match?(rest)
         end
+
         if col.strip_commas && cleaned.match?(/\A[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/)
           cleaned = cleaned.delete(",")
         end
@@ -197,7 +233,7 @@ module Oxcel
         return [val.to_date, nil] if !val.is_a?(String) && val.respond_to?(:to_date)
         return [nil, :invalid_date] if val.is_a?(Numeric)
 
-        parts = parse_date_components(strip_whitespace(val.to_s))
+        parts = parse_date_components(strip_whitespace(strip_invisible(val.to_s)))
         return [nil, :invalid_date] unless parts
 
         [Date.new(parts[:year], parts[:mon], parts[:mday]), nil]
@@ -212,7 +248,7 @@ module Oxcel
         return [val.to_time, nil] if !val.is_a?(String) && val.respond_to?(:to_time)
         return [nil, :invalid_datetime] if val.is_a?(Numeric)
 
-        str = strip_whitespace(val.to_s)
+        str = strip_whitespace(strip_invisible(val.to_s))
         parts = parse_date_components(str)
         return [nil, :invalid_datetime] unless parts
 
@@ -227,6 +263,10 @@ module Oxcel
       private_class_method :coerce_datetime
 
       def parse_date_components(str)
+        if (era_parts = parse_japanese_era_date(str))
+          return era_parts
+        end
+
         if (match = JAPANESE_DATE_REGEX.match(str))
           year = match[1].to_i
           mon = match[2].to_i
@@ -273,6 +313,34 @@ module Oxcel
       end
       private_class_method :parse_date_components
 
+      def parse_japanese_era_date(str)
+        normalized = to_hankaku(str)
+        match = JAPANESE_ERA_KANJI_DATE_REGEX.match(normalized) ||
+                JAPANESE_ERA_SHORT_DATE_REGEX.match(normalized)
+        return nil unless match
+
+        era = JAPANESE_ERAS[match[1].upcase]
+        return nil unless era
+
+        era_year = match[2] == "元" ? 1 : match[2].to_i
+        return nil if era_year < 1
+
+        year = era[:offset] + era_year
+        mon = match[3].to_i
+        mday = match[4].to_i
+        hour = match[5].to_i
+        min = match[6].to_i
+        sec = match[7].to_i
+        return nil unless Date.valid_date?(year, mon, mday) && hour < 24 && min < 60 && sec < 60
+
+        date = Date.new(year, mon, mday)
+        return nil if date < era[:min]
+        return nil if era[:max] && date > era[:max]
+
+        { year: year, mon: mon, mday: mday, hour: hour, min: min, sec: sec, has_zone: false }
+      end
+      private_class_method :parse_japanese_era_date
+
       def anchored_date_or_datetime?(str)
         /\A\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d|UTC|GMT))?)?\z/i.match?(str) ||
           /\A\d{8}\z/.match?(str) ||
@@ -285,7 +353,7 @@ module Oxcel
       def coerce_boolean(val)
         return [val, nil] if val == true || val == false
 
-        token = strip_whitespace(val.to_s).downcase
+        token = strip_whitespace(strip_invisible(val.to_s)).downcase
         return [true, nil] if TRUE_STRINGS.include?(token)
         return [false, nil] if FALSE_STRINGS.include?(token)
 

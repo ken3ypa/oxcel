@@ -350,3 +350,50 @@ fn reader_rejects_zip_bomb_before_allocation() {
         );
     }
 }
+
+#[test]
+fn reader_allows_legitimate_repetitive_sheet_and_explicit_max_uncompressed_override() {
+    let mut sheet = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+    );
+    for r in 1..=200_000 {
+        sheet.push_str(&format!(
+            r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>STATUS_OK</t></is></c></row>"#
+        ));
+    }
+    sheet.push_str("</sheetData></worksheet>");
+    assert!(sheet.len() > 12 * 1024 * 1024);
+
+    let xlsx = build_zip(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let mut cursor = std::io::Cursor::new(&xlsx);
+    assert!(
+        crate::reader::preflight_zip_check(&mut cursor).is_ok(),
+        "legitimate repetitive sheet should pass default preflight"
+    );
+
+    let zeros = vec![0u8; 16 * 1024 * 1024];
+    let high_ratio = build_zip(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("xl/worksheets/sheet1.xml", &zeros),
+    ]);
+    let mut cursor_default = std::io::Cursor::new(&high_ratio);
+    assert!(
+        crate::reader::preflight_zip_check(&mut cursor_default).is_err(),
+        "extreme ratio should still be rejected by default"
+    );
+    let mut cursor_override = std::io::Cursor::new(&high_ratio);
+    assert!(
+        crate::reader::preflight_zip_check_with_limit(&mut cursor_override, Some(32 * 1024 * 1024))
+            .is_ok(),
+        "explicit max_uncompressed_size should allow entries within the requested limit"
+    );
+    let mut cursor_too_small = std::io::Cursor::new(&high_ratio);
+    assert!(
+        crate::reader::preflight_zip_check_with_limit(&mut cursor_too_small, Some(8 * 1024 * 1024))
+            .is_err(),
+        "explicit max_uncompressed_size must still enforce the byte limit"
+    );
+}
