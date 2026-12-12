@@ -189,6 +189,7 @@ module Oxcel
       sheets: nil,
       format_left: nil,
       format_right: nil,
+      max_uncompressed_size: nil,
       tolerance: 0.0,
       ignore_trailing_nils: true,
       coerce_integers: true,
@@ -198,7 +199,13 @@ module Oxcel
     )
       tolerance_f = validate_options!(tolerance, max_diffs)
 
-      with_readers(left, right, format_left: format_left, format_right: format_right) do |left_reader, right_reader|
+      with_readers(
+        left,
+        right,
+        format_left: format_left,
+        format_right: format_right,
+        max_uncompressed_size: max_uncompressed_size
+      ) do |left_reader, right_reader|
         left_names, right_names, common_sheets, sheets_matched, missing_sheets =
           resolve_sheets(left_reader, right_reader, sheets)
 
@@ -291,19 +298,19 @@ module Oxcel
     end
     private_class_method :validate_options!
 
-    def with_readers(left, right, format_left:, format_right:)
+    def with_readers(left, right, format_left:, format_right:, max_uncompressed_size: nil)
       left_owned = !left.is_a?(Reader)
       right_owned = !right.is_a?(Reader)
       left_reader = nil
       right_reader = nil
 
       begin
-        left_reader = left_owned ? Reader.new(left, format: format_left) : left
+        left_reader = left_owned ? Reader.new(left, format: format_left, max_uncompressed_size: max_uncompressed_size) : left
         if left_owned && right_owned && left.equal?(right) && format_left&.to_s == format_right&.to_s
           right_reader = left_reader
           right_owned = false
         else
-          right_reader = right_owned ? Reader.new(right, format: format_right) : right
+          right_reader = right_owned ? Reader.new(right, format: format_right, max_uncompressed_size: max_uncompressed_size) : right
         end
 
         raise ClosedWorkbookError, "reader already closed" if left_reader.closed? || right_reader.closed?

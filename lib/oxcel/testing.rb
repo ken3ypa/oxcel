@@ -28,10 +28,10 @@ module Oxcel
         Oxcel::Reader.new(source)
       end
 
-      def with_reader(source)
+      def with_reader(source, &block)
         owned = !source.is_a?(Oxcel::Reader)
         reader = open_source(source)
-        yield reader
+        block.call(reader)
       ensure
         reader.close if owned && reader
       end

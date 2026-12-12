@@ -184,6 +184,7 @@ module Oxcel
         default: nil,
         width: nil,
         num_format: nil,
+        text_format: false,
         note: nil,
         validate: nil
       )
@@ -193,6 +194,12 @@ module Oxcel
         unless SUPPORTED_TYPES.include?(col_type)
           raise ArgumentError, "unsupported column type: #{type.inspect} (expected #{SUPPORTED_TYPES.join(', ')})"
         end
+
+        if text_format && !num_format.nil? && num_format.to_s != "@"
+          raise ArgumentError, "text_format: true conflicts with num_format: #{num_format.inspect}"
+        end
+
+        effective_num_format = text_format ? "@" : num_format
 
         unique_mode = normalize_unique_option(unique)
         allowed = binding.local_variable_get(:in)
@@ -219,7 +226,7 @@ module Oxcel
           normalize_zenkaku: !!normalize_zenkaku,
           default: default,
           width: width,
-          num_format: num_format,
+          num_format: effective_num_format,
           note: note&.to_s,
           validator: validate
         )

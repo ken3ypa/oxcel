@@ -108,7 +108,7 @@ module Oxcel
           row_values ? row_values[col_index] : nil
         end
 
-        def each_row_streaming(offset: 0, max_rows: nil, pad_cells: false)
+        def each_row_streaming(offset: 0, max_rows: nil, pad_cells: false, &block)
           unless offset.is_a?(Integer) && offset >= 0
             raise ArgumentError, "offset must be an Integer >= 0"
           end
@@ -116,7 +116,7 @@ module Oxcel
             raise ArgumentError, "max_rows must be an Integer >= 0 or nil"
           end
 
-          unless block_given?
+          unless block
             return enum_for(:each_row_streaming, offset: offset, max_rows: max_rows, pad_cells: pad_cells)
           end
 
@@ -140,7 +140,7 @@ module Oxcel
             cells = Array.new(width) do |col_idx|
               Cell.new(raw_row[col_idx], coordinate: [row_num, col_idx + 1])
             end
-            yield cells
+            block.call(cells)
             yielded += 1
           end
         end
@@ -171,6 +171,15 @@ module Oxcel
           else
             @reader.each_row(@name, coerce_integers: @coerce_integers, expand_merged: @expand_merged, &block)
           end
+        end
+
+        def to_csv(separator = ",")
+          @reader.to_csv(
+            @name,
+            coerce_integers: @coerce_integers,
+            expand_merged: @expand_merged,
+            separator: separator
+          )
         end
 
         private
@@ -393,6 +402,11 @@ module Oxcel
           current_sheet.each(headers, &block)
         end
 
+        def to_csv(sheet_name = nil, separator = ",")
+          target = sheet_name.nil? ? current_sheet : sheet(sheet_name)
+          target.to_csv(separator)
+        end
+
         def close
           @reader.close
           @sheets_cache.clear
@@ -412,7 +426,7 @@ module Oxcel
       module Spreadsheet
         module_function
 
-        def open(path_or_io, options = {}, **kwargs)
+        def open(path_or_io, options = {}, **kwargs, &block)
           options = kwargs.empty? ? options : options.merge(kwargs)
           ext = options[:extension] || options["extension"]
           password = options[:password] || options["password"]
@@ -431,10 +445,10 @@ module Oxcel
             coerce_integers: coerce_integers,
             expand_merged: expand_merged
           )
-          return workbook unless block_given?
+          return workbook unless block
 
           begin
-            yield workbook
+            block.call(workbook)
           ensure
             workbook.close
           end

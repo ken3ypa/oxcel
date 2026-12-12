@@ -185,9 +185,9 @@ module Oxcel
           @pane = nil
         end
 
-        def pane
+        def pane(&block)
           @pane ||= Pane.new
-          yield @pane if block_given?
+          block.call(@pane) if block
           @pane
         end
 
@@ -430,16 +430,16 @@ module Oxcel
           @worksheets = []
         end
 
-        def styles
-          yield @styles if block_given?
+        def styles(&block)
+          block.call(@styles) if block
           @styles
         end
 
-        def add_worksheet(name: nil, constant_memory: @constant_memory)
+        def add_worksheet(name: nil, constant_memory: @constant_memory, &block)
           oxcel_sheet = @oxcel_workbook.add_sheet(name, constant_memory: constant_memory)
           ws = Worksheet.new(oxcel_sheet, constant_memory: constant_memory)
           @worksheets << ws
-          yield ws if block_given?
+          block.call(ws) if block
           ws
         end
       end
@@ -449,7 +449,7 @@ module Oxcel
         attr_accessor :use_shared_strings, :use_autowidth
         attr_reader :workbook
 
-        def initialize(constant_memory: true, escape_formulas: nil)
+        def initialize(constant_memory: true, escape_formulas: nil, &block)
           @oxcel_workbook = Oxcel::Workbook.new(
             constant_memory: constant_memory,
             escape_formulas: escape_formulas
@@ -457,7 +457,7 @@ module Oxcel
           @workbook = Workbook.new(@oxcel_workbook, constant_memory: constant_memory)
           @use_shared_strings = false
           @use_autowidth = false
-          yield self if block_given?
+          block.call(self) if block
         end
 
         def serialize(path)

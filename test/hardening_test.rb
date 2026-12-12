@@ -115,8 +115,8 @@ class HardeningTest < Minitest::Test
       opened_readers = []
       Oxcel.singleton_class.alias_method(:_orig_open_for_test, :open)
       Oxcel.singleton_class.remove_method(:open)
-      Oxcel.singleton_class.define_method(:open) do |path_or_io, format: nil, password: nil, &block|
-        _orig_open_for_test(path_or_io, format: format, password: password) do |reader|
+      Oxcel.singleton_class.define_method(:open) do |path_or_io, **kwargs, &block|
+        _orig_open_for_test(path_or_io, **kwargs) do |reader|
           opened_readers << reader
           block.call(reader)
         end

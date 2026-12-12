@@ -717,6 +717,28 @@ impl<'a> WriteCtx<'a> {
             return Ok(());
         }
 
+        if val.respond_to("_oxcel_time_serial", false)? {
+            let serial: f64 = val.funcall("_oxcel_time_serial", ())?;
+            let default_fmt = Format::new().set_num_format("hh:mm:ss");
+            let use_fmt = resolve_temporal_format(fmt_entry, &default_fmt, "hh:mm:ss");
+            self.ws
+                .write_number_with_format(row, col, serial, use_fmt.as_ref())
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.meta.record_width(col, 8.0);
+            return Ok(());
+        }
+
+        if val.respond_to("_oxcel_duration_serial", false)? {
+            let serial: f64 = val.funcall("_oxcel_duration_serial", ())?;
+            let default_fmt = Format::new().set_num_format("[h]:mm:ss");
+            let use_fmt = resolve_temporal_format(fmt_entry, &default_fmt, "[h]:mm:ss");
+            self.ws
+                .write_number_with_format(row, col, serial, use_fmt.as_ref())
+                .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+            self.meta.record_width(col, 9.0);
+            return Ok(());
+        }
+
         if val.respond_to("year", false)?
             && val.respond_to("month", false)?
             && val.respond_to("day", false)?
@@ -1280,6 +1302,36 @@ impl NativeWriter {
                 .map_err(|e| oxcel_err(ruby, e.to_string()))?;
             Ok(())
         })
+    }
+
+    pub fn set_column_format(
+        ruby: &Ruby,
+        rb_self: &Self,
+        sheet_idx: usize,
+        col: u16,
+        format_id: usize,
+    ) -> Result<(), Error> {
+        let mut st = rb_self.borrow_state_mut(ruby)?;
+        let fmt = st
+            .formats
+            .get(format_id)
+            .map(|(f, _)| f.clone())
+            .ok_or_else(|| {
+                Error::new(
+                    ruby.exception_arg_error(),
+                    format!("invalid style id: {format_id}"),
+                )
+            })?;
+        let wb = st
+            .workbook
+            .as_mut()
+            .ok_or_else(|| closed_err(ruby, "workbook already closed"))?;
+        let ws = wb
+            .worksheet_from_index(sheet_idx)
+            .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+        ws.set_column_format(col, &fmt)
+            .map_err(|e| oxcel_err(ruby, e.to_string()))?;
+        Ok(())
     }
 
     pub fn set_row_height(

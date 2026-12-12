@@ -23,8 +23,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
 
     let reader_cls = module.define_class("NativeReader", ruby.class_object())?;
     reader_cls.undef_default_alloc_func();
-    reader_cls.define_singleton_method("open", function!(NativeReader::open, 3))?;
-    reader_cls.define_singleton_method("open_bytes", function!(NativeReader::open_bytes, 3))?;
+    reader_cls.define_singleton_method("open", function!(NativeReader::open, 4))?;
+    reader_cls.define_singleton_method("open_bytes", function!(NativeReader::open_bytes, 4))?;
     reader_cls.define_method("close", method!(NativeReader::close, 0))?;
     reader_cls.define_method("closed?", method!(NativeReader::is_closed, 0))?;
     reader_cls.define_method("sheet_names", method!(NativeReader::sheet_names, 0))?;
@@ -55,6 +55,10 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     writer_cls.define_method(
         "set_column_width",
         method!(NativeWriter::set_column_width, 3),
+    )?;
+    writer_cls.define_method(
+        "set_column_format",
+        method!(NativeWriter::set_column_format, 3),
     )?;
     writer_cls.define_method("set_row_height", method!(NativeWriter::set_row_height, 3))?;
     writer_cls.define_method(

@@ -1,7 +1,7 @@
 module Oxcel
   VERSION: String
 
-  type cell_value = String | Integer | Float | bool | Date | Time | ErrorValue | nil
+  type cell_value = String | Integer | Float | bool | Date | Time | TimeOfDay | Duration | ErrorValue | nil
   type sheet_selector = String | Symbol | Integer | nil
   type format_option = String | Symbol | nil
   type style_option = Style | Hash[Symbol | String, untyped] | nil
@@ -38,6 +38,9 @@ module Oxcel
     LARGE_INTEGER_POLICIES: Array[Symbol]
     TRUNCATE_POLICIES: Array[Symbol]
     DUPLICATE_HEADER_POLICIES: Array[Symbol]
+    DEFAULT_MAX_UNCOMPRESSED_SIZE: Integer
+
+    def self.normalize_max_uncompressed_size: (Integer val) -> Integer
 
     def self.normalize_large_integers: (Symbol | String val) -> Symbol
     def self.normalize_on_truncate: (Symbol | String val) -> Symbol
@@ -54,12 +57,14 @@ module Oxcel
     attr_reader on_truncate: Symbol
     attr_reader duplicate_headers: Symbol
     attr_reader locale: Symbol
+    attr_reader max_uncompressed_size: Integer
 
     def initialize: () -> void
     def large_integers=: (Symbol | String val) -> Symbol
     def on_truncate=: (Symbol | String val) -> Symbol
     def duplicate_headers=: (Symbol | String val) -> Symbol
     def locale=: (Symbol | String val) -> Symbol
+    def max_uncompressed_size=: (Integer val) -> Integer
     def inspect: () -> String
   end
 
@@ -151,14 +156,67 @@ module Oxcel
     def inspect: () -> String
   end
 
+  class TimeOfDay
+    include Comparable
+
+    attr_reader hour: Integer
+    attr_reader min: Integer
+    alias minute min
+    attr_reader sec: Integer
+    alias second sec
+    attr_reader usec: Integer
+
+    def initialize: (Integer hour, ?Integer min, ?Integer sec, ?Integer usec) -> void
+    def total_seconds: () -> Float
+    alias to_f total_seconds
+    def to_i: () -> Integer
+    def to_serial: () -> Float
+    alias _oxcel_time_serial to_serial
+    def strftime: (String fmt) -> String
+    def to_s: () -> String
+    def <=>: (untyped other) -> Integer?
+    def ==: (untyped other) -> bool
+    alias eql? ==
+    def hash: () -> Integer
+    def inspect: () -> String
+  end
+
+  class Duration
+    include Comparable
+
+    attr_reader total_usec: Integer
+
+    def self.from_microseconds: (Integer total_usec) -> Duration
+
+    def initialize: (?hours: Integer, ?min: Integer, ?sec: Integer, ?usec: Integer, ?seconds: Numeric?) -> void
+    def negative?: () -> bool
+    def hours: () -> Integer
+    def min: () -> Integer
+    alias minutes min
+    def sec: () -> Integer
+    alias seconds sec
+    def usec: () -> Integer
+    def total_seconds: () -> Float
+    alias to_f total_seconds
+    def to_i: () -> Integer
+    def to_serial: () -> Float
+    alias _oxcel_duration_serial to_serial
+    def to_s: () -> String
+    def <=>: (untyped other) -> Integer?
+    def ==: (untyped other) -> bool
+    alias eql? ==
+    def hash: () -> Integer
+    def inspect: () -> String
+  end
+
   class Reader
     include Enumerable[Array[cell_value]]
 
     attr_reader path: String?
 
-    def self.from_bytes: (String bytes, ?format: format_option, ?password: String?) -> Reader
+    def self.from_bytes: (String bytes, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) -> Reader
 
-    def initialize: (path_or_io path_or_io, ?format: format_option, ?password: String?) -> void
+    def initialize: (path_or_io path_or_io, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) -> void
     def close: () -> nil
     def closed?: () -> bool
     def sheet_names: () -> Array[String]
@@ -167,9 +225,10 @@ module Oxcel
     def merged_regions: (?sheet_selector sheet) -> Array[[Integer, Integer, Integer, Integer]]
     def formulas: (?sheet_selector sheet) -> Hash[[Integer, Integer], String]
     def read: (?sheet_selector sheet, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
-    def each_row: (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) { (Array[cell_value]) -> void } -> nil
-                | (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) -> Enumerator[Array[cell_value], nil]
+    def each_row: (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) { (Array[cell_value]) -> void } -> nil
+                | (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) -> Enumerator[Array[cell_value], nil]
     alias each each_row
+    def to_csv: (?sheet_selector sheet, ?io: untyped, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?, ?separator: String) -> untyped
     def each_hash: (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
                  | (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
     def inspect: () -> String
@@ -190,6 +249,7 @@ module Oxcel
     def merge_range: (Integer first_row, Integer first_col, Integer last_row, Integer last_col, ?untyped text, ?style: style_option) -> self
     def autofilter: (Integer first_row, Integer first_col, Integer last_row, Integer last_col) -> self
     def column_width: (Integer col, Numeric width) -> self
+    def column_style: (Integer col, style_option style) -> self
     def column_widths: (*(Numeric | nil) widths) -> self
     def row_height: (Integer row, Numeric height) -> self
     def freeze_panes: (Integer row, ?Integer col) -> self
@@ -348,6 +408,7 @@ module Oxcel
       ?sheets: String | Symbol | Array[String | Symbol] | nil,
       ?format_left: format_option,
       ?format_right: format_option,
+      ?max_uncompressed_size: Integer?,
       ?tolerance: Numeric,
       ?ignore_trailing_nils: bool,
       ?coerce_integers: bool?,
@@ -507,6 +568,7 @@ module Oxcel
         ?default: untyped,
         ?width: Numeric?,
         ?num_format: String?,
+        ?text_format: bool,
         ?note: String?,
         ?validate: _Callable?
       ) -> Column
@@ -587,6 +649,7 @@ module Oxcel
         def parse: (?Hash[untyped, untyped] options, **untyped kwargs) -> Array[untyped]
         def each: (?Hash[untyped, untyped]? headers) { (untyped) -> void } -> nil
                 | (?Hash[untyped, untyped]? headers) -> Enumerator[untyped, nil]
+        def to_csv: (?String separator) -> String
       end
 
       class Excelx
@@ -607,6 +670,7 @@ module Oxcel
         def parse: (?Hash[untyped, untyped] options, **untyped kwargs) -> Array[untyped]
         def each: (?Hash[untyped, untyped]? headers) { (untyped) -> void } -> nil
                 | (?Hash[untyped, untyped]? headers) -> Enumerator[untyped, nil]
+        def to_csv: (?sheet_selector sheet_name, ?String separator) -> String
         def close: () -> nil
       end
 
@@ -678,16 +742,16 @@ module Oxcel
   def self.configure: () ?{ (Configuration) -> void } -> Configuration
   def self.reset_config!: () -> Configuration
   alias self.reset_configuration! self.reset_config!
-  def self.open: [U] (path_or_io path_or_io, ?format: format_option, ?password: String?) { (Reader) -> U } -> U
-               | (path_or_io path_or_io, ?format: format_option, ?password: String?) -> Reader
-  def self.open_bytes: [U] (String bytes, ?format: format_option, ?password: String?) { (Reader) -> U } -> U
-                     | (String bytes, ?format: format_option, ?password: String?) -> Reader
-  def self.sheet_names: (path_or_io path_or_io, ?format: format_option, ?password: String?) -> Array[String]
-  def self.read: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
-  def self.each_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) { (Array[cell_value]) -> void } -> nil
-                   | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool) -> Enumerator[Array[cell_value], nil]
-  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
-                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
+  def self.open: [U] (path_or_io path_or_io, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) { (Reader) -> U } -> U
+               | (path_or_io path_or_io, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) -> Reader
+  def self.open_bytes: [U] (String bytes, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) { (Reader) -> U } -> U
+                     | (String bytes, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) -> Reader
+  def self.sheet_names: (path_or_io path_or_io, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) -> Array[String]
+  def self.read: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
+  def self.each_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) { (Array[cell_value]) -> void } -> nil
+                   | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) -> Enumerator[Array[cell_value], nil]
+  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
+                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
   def self.write: (String | _ToPath path, ?constant_memory: bool?, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) ?{ (Workbook) -> void } -> (String | _ToPath)
   def self.to_bytes: (?constant_memory: bool?, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) ?{ (Workbook) -> void } -> String
   def self.formula: (untyped expression) -> Formula

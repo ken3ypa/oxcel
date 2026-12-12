@@ -225,4 +225,178 @@ module Oxcel
       "#<#{self.class.name} #{to_s.inspect} segments=#{@segments.size}>"
     end
   end
+
+  class TimeOfDay
+    include Comparable
+
+    attr_reader :hour, :min, :sec, :usec
+    alias minute min
+    alias second sec
+
+    def initialize(hour, min = 0, sec = 0, usec = 0)
+      unless hour.is_a?(Integer) && hour.between?(0, 23)
+        raise ArgumentError, "hour must be an Integer in 0..23, got #{hour.inspect}"
+      end
+      unless min.is_a?(Integer) && min.between?(0, 59)
+        raise ArgumentError, "min must be an Integer in 0..59, got #{min.inspect}"
+      end
+      unless sec.is_a?(Integer) && sec.between?(0, 59)
+        raise ArgumentError, "sec must be an Integer in 0..59, got #{sec.inspect}"
+      end
+      unless usec.is_a?(Integer) && usec.between?(0, 999_999)
+        raise ArgumentError, "usec must be an Integer in 0..999_999, got #{usec.inspect}"
+      end
+
+      @hour = hour
+      @min = min
+      @sec = sec
+      @usec = usec
+    end
+
+    def total_seconds
+      (@hour * 3600) + (@min * 60) + @sec + (@usec / 1_000_000.0)
+    end
+    alias to_f total_seconds
+
+    def to_i
+      (@hour * 3600) + (@min * 60) + @sec
+    end
+
+    def to_serial
+      total_seconds / 86_400.0
+    end
+    alias _oxcel_time_serial to_serial
+
+    def strftime(fmt)
+      Time.utc(2000, 1, 1, @hour, @min, @sec, @usec).strftime(fmt)
+    end
+
+    def to_s
+      base = format("%02d:%02d:%02d", @hour, @min, @sec)
+      return base if @usec == 0
+
+      frac = format("%06d", @usec).sub(/0+\z/, "")
+      "#{base}.#{frac}"
+    end
+
+    def <=>(other)
+      return nil unless other.is_a?(TimeOfDay)
+
+      [@hour, @min, @sec, @usec] <=> [other.hour, other.min, other.sec, other.usec]
+    end
+
+    def ==(other)
+      other.is_a?(TimeOfDay) &&
+        @hour == other.hour &&
+        @min == other.min &&
+        @sec == other.sec &&
+        @usec == other.usec
+    end
+    alias eql? ==
+
+    def hash
+      [TimeOfDay, @hour, @min, @sec, @usec].hash
+    end
+
+    def inspect
+      "#<#{self.class.name} #{self}>"
+    end
+  end
+
+  class Duration
+    include Comparable
+
+    attr_reader :total_usec
+
+    def self.from_microseconds(total_usec)
+      unless total_usec.is_a?(Integer)
+        raise ArgumentError, "total_usec must be an Integer, got #{total_usec.inspect}"
+      end
+
+      obj = allocate
+      obj.instance_variable_set(:@total_usec, total_usec)
+      obj
+    end
+
+    def initialize(hours: 0, min: 0, sec: 0, usec: 0, seconds: nil)
+      if !seconds.nil?
+        unless seconds.is_a?(Numeric) && !seconds.is_a?(Complex) && seconds.to_f.finite?
+          raise ArgumentError, "seconds must be a finite Numeric, got #{seconds.inspect}"
+        end
+
+        @total_usec = (seconds.to_f * 1_000_000.0).round
+      else
+        unless hours.is_a?(Integer) && min.is_a?(Integer) && sec.is_a?(Integer) && usec.is_a?(Integer)
+          raise ArgumentError, "hours, min, sec, and usec must be Integers"
+        end
+
+        sign = hours < 0 ? -1 : 1
+        @total_usec = sign * (((hours.abs * 3600) + (min.abs * 60) + sec.abs) * 1_000_000 + usec.abs)
+      end
+    end
+
+    def negative?
+      @total_usec < 0
+    end
+
+    def hours
+      @total_usec.abs / 3_600_000_000
+    end
+
+    def min
+      (@total_usec.abs % 3_600_000_000) / 60_000_000
+    end
+    alias minutes min
+
+    def sec
+      (@total_usec.abs % 60_000_000) / 1_000_000
+    end
+    alias seconds sec
+
+    def usec
+      @total_usec.abs % 1_000_000
+    end
+
+    def total_seconds
+      @total_usec / 1_000_000.0
+    end
+    alias to_f total_seconds
+
+    def to_i
+      @total_usec / 1_000_000
+    end
+
+    def to_serial
+      total_seconds / 86_400.0
+    end
+    alias _oxcel_duration_serial to_serial
+
+    def to_s
+      sign = negative? ? "-" : ""
+      base = format("%s%02d:%02d:%02d", sign, hours, min, sec)
+      return base if usec == 0
+
+      frac = format("%06d", usec).sub(/0+\z/, "")
+      "#{base}.#{frac}"
+    end
+
+    def <=>(other)
+      return nil unless other.is_a?(Duration)
+
+      @total_usec <=> other.total_usec
+    end
+
+    def ==(other)
+      other.is_a?(Duration) && @total_usec == other.total_usec
+    end
+    alias eql? ==
+
+    def hash
+      [Duration, @total_usec].hash
+    end
+
+    def inspect
+      "#<#{self.class.name} #{self}>"
+    end
+  end
 end

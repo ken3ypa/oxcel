@@ -14,6 +14,15 @@ module Oxcel
     LARGE_INTEGER_POLICIES = %i[float string raise].freeze
     TRUNCATE_POLICIES = %i[truncate warn raise].freeze
     DUPLICATE_HEADER_POLICIES = %i[last raise].freeze
+    DEFAULT_MAX_UNCOMPRESSED_SIZE = 256 * 1024 * 1024
+
+    def self.normalize_max_uncompressed_size(val)
+      unless val.is_a?(Integer) && val > 0
+        raise ArgumentError, "max_uncompressed_size must be a positive Integer, got #{val.inspect}"
+      end
+
+      val
+    end
 
     def self.normalize_large_integers(val)
       sym = val.is_a?(Symbol) || val.is_a?(String) ? val.to_sym : nil
@@ -55,7 +64,8 @@ module Oxcel
 
     attr_accessor :coerce_integers, :constant_memory, :escape_formulas, :strict_sheet
     attr_reader :default_date_format, :default_datetime_format,
-                :large_integers, :on_truncate, :duplicate_headers, :locale
+                :large_integers, :on_truncate, :duplicate_headers, :locale,
+                :max_uncompressed_size
 
     def initialize
       @coerce_integers = false
@@ -66,6 +76,7 @@ module Oxcel
       @on_truncate = :truncate
       @duplicate_headers = :last
       @locale = :en
+      @max_uncompressed_size = DEFAULT_MAX_UNCOMPRESSED_SIZE
       @default_date_format = "yyyy-mm-dd"
       @default_datetime_format = "yyyy-mm-dd hh:mm:ss"
     end
@@ -84,6 +95,10 @@ module Oxcel
 
     def locale=(val)
       @locale = self.class.normalize_locale(val)
+    end
+
+    def max_uncompressed_size=(val)
+      @max_uncompressed_size = self.class.normalize_max_uncompressed_size(val)
     end
 
     def default_date_format=(val)
@@ -109,6 +124,7 @@ module Oxcel
         "duplicate_headers=#{@duplicate_headers.inspect} " \
         "strict_sheet=#{@strict_sheet.inspect} " \
         "locale=#{@locale.inspect} " \
+        "max_uncompressed_size=#{@max_uncompressed_size.inspect} " \
         "default_date_format=#{@default_date_format.inspect} " \
         "default_datetime_format=#{@default_datetime_format.inspect}>"
     end

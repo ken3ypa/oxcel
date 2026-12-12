@@ -422,10 +422,20 @@ ROWS=100000 BUNDLE_GEMFILE=bench/Gemfile bundle exec ruby -Ilib bench/benchmark.
 | `roo` (`each_row_streaming`) 4.0.0 | 5.240s | 148.6 MB | 19.96M | 34.2x slower, 5.1x RAM |
 | `rubyXL` (`Parser.parse`) 3.4.43 | 10.356s | 1,595.1 MB | 41.24M | 67.7x slower, 54.3x RAM |
 
-### Memory characteristics
+### Memory characteristics and client compatibility
 
 - **Writing (`constant_memory: false` vs `true`)**: `Oxcel.write` defaults to `constant_memory: false` so features like merged cells, charts, autofilters, and random-access cell writes work out of the box. In default mode, cells are buffered in memory (~190 MB RSS for 100k rows). For large tabular exports, pass `constant_memory: true` (or set `Oxcel.configure { |c| c.constant_memory = true }`) to keep peak RSS flat at ~30 MB.
-- **Reading (`Oxcel.each_row`)**: `.xlsx` and `.xlsb` streaming reads process rows one at a time without buffering the worksheet grid, staying O(1) in row count for inline-string and numeric sheets. When a workbook uses a Shared String Table (`xl/sharedStrings.xml`), `calamine` retains unique shared strings in memory, so peak RSS scales with unique shared string count (O(|unique shared strings|)) rather than total rows.
+- **Reading (`Oxcel.each_row`)**: `.xlsx` and `.xlsb` streaming reads process rows one at a time without buffering the worksheet grid, staying O(1) in row count for inline-string and numeric sheets. When a workbook uses a Shared String Table (`xl/sharedStrings.xml`), `calamine` retains unique shared strings in memory, so peak RSS scales with unique shared string count (O(|unique shared strings|)) rather than total rows. For very large workbooks whose uncompressed `sheet*.xml` exceeds the default 256 MiB safety ceiling (e.g. 500k+ `inlineStr` rows), pass `max_uncompressed_size:` (or configure `Oxcel.config.max_uncompressed_size`).
+
+#### Client compatibility (`constant_memory: true` vs `false`)
+
+| Client | `constant_memory: false` (`sharedStrings`) | `constant_memory: true` (`inlineStr`) | Notes |
+| --- | --- | --- | --- |
+| Microsoft Excel (Windows / macOS / Web) | Full support | Full support | Recommended for both modes |
+| Google Sheets | Full support | Full support | Imports both `sharedStrings` and `inlineStr` cleanly |
+| LibreOffice Calc | Full support | Full support | Imports both cleanly |
+| Apple Numbers | Full support | Full support | `sharedStrings` produces smaller files on repetitive text |
+| Third-party parsers (`oxcel`, `calamine`, `openpyxl`, `roo`) | Full support | Full support | `inlineStr` avoids Shared String Table RAM overhead on read, at the cost of larger uncompressed `sheet*.xml` |
 
 ## Migrating from caxlsx or roo
 
@@ -446,7 +456,7 @@ To keep `oxcel` fast, memory-predictable, and small enough to maintain, the foll
 
 Type signatures ship inside the gem with no runtime dependency on `sorbet-runtime`:
 
-- Sorbet / Tapioca: [rbi/oxcel.rbi](rbi/oxcel.rbi) (imported via `bin/tapioca gem oxcel`)
+- Sorbet / Tapioca: [rbi/oxcel.rbi](rbi/oxcel.rbi) (imported via `bin/tapioca gem oxcel`). Note: RBI-only `T.type_alias` constants (`::Oxcel::CellValue`, `::Oxcel::PathLike`, `::Oxcel::FormatOption`, `::Oxcel::SheetSelector`, `::Oxcel::StyleOption`) are static type-checker definitions only and are not defined as Ruby constants at runtime under `sorbet-runtime`.
 - RBS: [sig/oxcel.rbs](sig/oxcel.rbs)
 
 Local test and lint commands:

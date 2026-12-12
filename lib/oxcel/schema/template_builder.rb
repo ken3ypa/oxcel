@@ -43,6 +43,7 @@ module Oxcel
 
           columns.each_with_index do |col, col_idx|
             sheet.column_width(col_idx, col.width) if col.width
+            sheet.column_style(col_idx, data_styles[col_idx]) if data_styles[col_idx]
 
             note_text = build_column_note(col)
             sheet.add_note(header_idx, col_idx, note_text, width: 200, height: 90) if note_text

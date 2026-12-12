@@ -79,6 +79,15 @@ module Oxcel
       self
     end
 
+    def column_style(col, style)
+      validate_non_negative_int(col, "col")
+      style_id = resolve_style_id(style)
+      raise ArgumentError, "style cannot be nil" if style_id.nil?
+
+      @native.set_column_format(@index, col, style_id)
+      self
+    end
+
     def column_widths(*widths)
       list = widths.size == 1 && widths[0].is_a?(Array) ? widths[0] : widths
       list.each_with_index do |w, col|

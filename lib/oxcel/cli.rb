@@ -169,13 +169,12 @@ module Oxcel
 
       Oxcel.open(path, format: options[:format], password: resolve_password_env(options[:password_env])) do |reader|
         resolved_sheet = resolve_cli_sheet(reader, options[:sheet])
-        reader.each_row(
+        reader.to_csv(
           resolved_sheet,
+          io: @stdout,
           coerce_integers: true,
           expand_merged: options[:expand_merged]
-        ) do |row|
-          @stdout.write(CSV.generate_line(row.map { |cell| cell.is_a?(ErrorValue) ? cell.code : cell }))
-        end
+        )
       end
       0
     end

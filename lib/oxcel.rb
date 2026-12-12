@@ -40,8 +40,8 @@ module Oxcel
     end
     alias configuration config
 
-    def configure
-      yield config if block_given?
+    def configure(&block)
+      block.call(config) if block
       config
     end
 
@@ -50,39 +50,49 @@ module Oxcel
     end
     alias reset_configuration! reset_config!
 
-    def open(path_or_io, format: nil, password: nil)
-      reader = Reader.new(path_or_io, format: format, password: password)
-      return reader unless block_given?
+    def open(path_or_io, format: nil, password: nil, max_uncompressed_size: nil, &block)
+      reader = Reader.new(
+        path_or_io,
+        format: format,
+        password: password,
+        max_uncompressed_size: max_uncompressed_size
+      )
+      return reader unless block
 
       begin
-        yield reader
+        block.call(reader)
       ensure
         reader.close
       end
     end
 
-    def open_bytes(bytes, format: nil, password: nil)
-      reader = Reader.from_bytes(bytes, format: format, password: password)
-      return reader unless block_given?
+    def open_bytes(bytes, format: nil, password: nil, max_uncompressed_size: nil, &block)
+      reader = Reader.from_bytes(
+        bytes,
+        format: format,
+        password: password,
+        max_uncompressed_size: max_uncompressed_size
+      )
+      return reader unless block
 
       begin
-        yield reader
+        block.call(reader)
       ensure
         reader.close
       end
     end
 
-    def sheet_names(path_or_io, format: nil, password: nil)
-      open(path_or_io, format: format, password: password, &:sheet_names)
+    def sheet_names(path_or_io, format: nil, password: nil, max_uncompressed_size: nil)
+      open(path_or_io, format: format, password: password, max_uncompressed_size: max_uncompressed_size, &:sheet_names)
     end
 
-    def read(path_or_io, sheet: nil, format: nil, password: nil, coerce_integers: nil, expand_merged: false)
-      open(path_or_io, format: format, password: password) do |reader|
+    def read(path_or_io, sheet: nil, format: nil, password: nil, max_uncompressed_size: nil, coerce_integers: nil, expand_merged: false)
+      open(path_or_io, format: format, password: password, max_uncompressed_size: max_uncompressed_size) do |reader|
         reader.read(sheet, coerce_integers: coerce_integers, expand_merged: expand_merged)
       end
     end
 
-    def each_row(path_or_io, sheet: nil, format: nil, password: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
+    def each_row(path_or_io, sheet: nil, format: nil, password: nil, max_uncompressed_size: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, pad_to: nil, &block)
       unless block_given?
         return enum_for(
           :each_row,
@@ -90,20 +100,23 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           coerce_integers: coerce_integers,
           skip_empty: skip_empty,
           expand_merged: expand_merged,
-          preserve_leading_empty: preserve_leading_empty
+          preserve_leading_empty: preserve_leading_empty,
+          pad_to: pad_to
         )
       end
 
-      open(path_or_io, format: format, password: password) do |reader|
+      open(path_or_io, format: format, password: password, max_uncompressed_size: max_uncompressed_size) do |reader|
         reader.each_row(
           sheet,
           coerce_integers: coerce_integers,
           skip_empty: skip_empty,
           expand_merged: expand_merged,
           preserve_leading_empty: preserve_leading_empty,
+          pad_to: pad_to,
           &block
         )
       end
@@ -114,6 +127,7 @@ module Oxcel
       sheet: nil,
       format: nil,
       password: nil,
+      max_uncompressed_size: nil,
       headers: nil,
       coerce_integers: nil,
       symbolize_keys: false,
@@ -130,6 +144,7 @@ module Oxcel
           sheet: sheet,
           format: format,
           password: password,
+          max_uncompressed_size: max_uncompressed_size,
           headers: headers,
           coerce_integers: coerce_integers,
           symbolize_keys: symbolize_keys,
@@ -140,7 +155,7 @@ module Oxcel
         )
       end
 
-      open(path_or_io, format: format, password: password) do |reader|
+      open(path_or_io, format: format, password: password, max_uncompressed_size: max_uncompressed_size) do |reader|
         reader.each_hash(
           sheet,
           headers: headers,
@@ -155,7 +170,7 @@ module Oxcel
       end
     end
 
-    def write(path, constant_memory: nil, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false)
+    def write(path, constant_memory: nil, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false, &block)
       workbook = Workbook.new(
         constant_memory: constant_memory,
         escape_formulas: escape_formulas,
@@ -163,12 +178,12 @@ module Oxcel
         on_truncate: on_truncate,
         strict: strict
       )
-      yield workbook if block_given?
+      block.call(workbook) if block
       workbook.save(path)
       path
     end
 
-    def to_bytes(constant_memory: nil, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false)
+    def to_bytes(constant_memory: nil, escape_formulas: nil, large_integers: nil, on_truncate: nil, strict: false, &block)
       workbook = Workbook.new(
         constant_memory: constant_memory,
         escape_formulas: escape_formulas,
@@ -176,7 +191,7 @@ module Oxcel
         on_truncate: on_truncate,
         strict: strict
       )
-      yield workbook if block_given?
+      block.call(workbook) if block
       workbook.to_bytes
     end
 
@@ -202,6 +217,7 @@ module Oxcel
       sheets: nil,
       format_left: nil,
       format_right: nil,
+      max_uncompressed_size: nil,
       tolerance: 0.0,
       ignore_trailing_nils: true,
       coerce_integers: true,
@@ -215,6 +231,7 @@ module Oxcel
         sheets: sheets,
         format_left: format_left,
         format_right: format_right,
+        max_uncompressed_size: max_uncompressed_size,
         tolerance: tolerance,
         ignore_trailing_nils: ignore_trailing_nils,
         coerce_integers: coerce_integers,

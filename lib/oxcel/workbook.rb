@@ -74,24 +74,24 @@ module Oxcel
       @styles[normalized] ||= Style.new(@native.add_format(normalized), self)
     end
 
-    def with_escape_formulas(enabled)
-      return yield if enabled.nil?
+    def with_escape_formulas(enabled, &block)
+      return block.call if enabled.nil?
 
       previous = @native.set_escape_formulas(!!enabled)
       begin
-        yield
+        block.call
       ensure
         @native.set_escape_formulas(previous)
       end
     end
 
-    def add_sheet(name = nil, constant_memory: @constant_memory, hidden: false)
+    def add_sheet(name = nil, constant_memory: @constant_memory, hidden: false, &block)
       sheet_name = name.nil? ? next_default_sheet_name : name.to_s.dup.freeze
       idx = @native.add_sheet(sheet_name, !!constant_memory)
       @native.set_sheet_hidden(idx, true) if hidden
       @sheet_names << sheet_name
       sheet = Sheet.new(@native, idx, sheet_name, self)
-      yield sheet if block_given?
+      block.call(sheet) if block
       sheet
     end
 

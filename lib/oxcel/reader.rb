@@ -8,25 +8,34 @@ module Oxcel
 
     attr_reader :path
 
-    def self.from_bytes(bytes, format: nil, password: nil)
+    def self.from_bytes(bytes, format: nil, password: nil, max_uncompressed_size: nil)
       raise TypeError, "bytes must be a String" unless bytes.is_a?(String)
       raise TypeError, "password must be a String or nil" unless password.nil? || password.is_a?(String)
 
+      limit = resolve_max_uncompressed_size(max_uncompressed_size)
       obj = allocate
-      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b, format&.to_s, password), nil)
+      obj.send(:initialize_from_native, NativeReader.open_bytes(bytes.b, format&.to_s, password, limit), nil)
       obj
     end
 
-    def initialize(path_or_io, format: nil, password: nil)
+    def self.resolve_max_uncompressed_size(value)
+      return Oxcel.config.max_uncompressed_size if value.nil?
+
+      Configuration.normalize_max_uncompressed_size(value)
+    end
+    private_class_method :resolve_max_uncompressed_size
+
+    def initialize(path_or_io, format: nil, password: nil, max_uncompressed_size: nil)
       raise TypeError, "Oxcel::Reader cannot be passed as a path or IO" if path_or_io.is_a?(Reader)
       raise TypeError, "password must be a String or nil" unless password.nil? || password.is_a?(String)
 
+      limit = self.class.send(:resolve_max_uncompressed_size, max_uncompressed_size)
       fmt = format&.to_s
       kind, payload = Input.resolve_source(path_or_io)
       if kind == :bytes
-        initialize_from_native(NativeReader.open_bytes(payload, fmt, password), nil)
+        initialize_from_native(NativeReader.open_bytes(payload, fmt, password, limit), nil)
       else
-        initialize_from_native(NativeReader.open(payload, fmt, password), payload)
+        initialize_from_native(NativeReader.open(payload, fmt, password, limit), payload)
       end
     end
 
@@ -73,29 +82,90 @@ module Oxcel
     end
 
     # True O(1) streaming row iterator for .xlsx / .xlsb (supports lazy Enumerator like `.first(10)`)
-    def each_row(sheet = nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, &block)
+    def each_row(
+      sheet = nil,
+      coerce_integers: nil,
+      skip_empty: false,
+      expand_merged: false,
+      preserve_leading_empty: false,
+      pad_to: nil,
+      &block
+    )
+      unless pad_to.nil? || (pad_to.is_a?(Integer) && pad_to >= 0)
+        raise ArgumentError, "pad_to must be an Integer >= 0 or nil"
+      end
+
       coerce = resolve_coerce_integers(coerce_integers)
-      unless block_given?
+      unless block
         return enum_for(
           :each_row,
           sheet,
           coerce_integers: coerce,
           skip_empty: skip_empty,
           expand_merged: expand_merged,
-          preserve_leading_empty: preserve_leading_empty
+          preserve_leading_empty: preserve_leading_empty,
+          pad_to: pad_to
         )
       end
 
-      @native.each_row(
-        resolve_sheet(sheet),
-        coerce,
-        !!skip_empty,
-        !!expand_merged,
-        !!preserve_leading_empty,
-        &block
-      )
+      resolved_sheet = resolve_sheet(sheet)
+      if pad_to.nil?
+        @native.each_row(
+          resolved_sheet,
+          coerce,
+          !!skip_empty,
+          !!expand_merged,
+          !!preserve_leading_empty,
+          &block
+        )
+      else
+        @native.each_row(
+          resolved_sheet,
+          coerce,
+          !!skip_empty,
+          !!expand_merged,
+          !!preserve_leading_empty
+        ) do |row|
+          row.fill(nil, row.length...pad_to) if row.length < pad_to
+          block.call(row)
+        end
+      end
     end
     alias each each_row
+
+    def to_csv(
+      sheet = nil,
+      io: nil,
+      coerce_integers: true,
+      skip_empty: false,
+      expand_merged: false,
+      preserve_leading_empty: false,
+      pad_to: nil,
+      separator: ","
+    )
+      require "csv"
+
+      target = io || +""
+      each_row(
+        sheet,
+        coerce_integers: coerce_integers,
+        skip_empty: skip_empty,
+        expand_merged: expand_merged,
+        preserve_leading_empty: preserve_leading_empty,
+        pad_to: pad_to
+      ) do |row|
+        line = CSV.generate_line(
+          row.map { |cell| cell.is_a?(ErrorValue) ? cell.code : cell },
+          col_sep: separator
+        )
+        if target.respond_to?(:write)
+          target.write(line)
+        else
+          target << line
+        end
+      end
+      target
+    end
 
     def each_hash(
       sheet = nil,
@@ -105,7 +175,8 @@ module Oxcel
       skip_empty: true,
       expand_merged: false,
       duplicate_headers: nil,
-      strict: false
+      strict: false,
+      &block
     )
       unless headers.nil? || headers.is_a?(Array)
         raise ArgumentError, "headers must be an Array or nil"
@@ -113,7 +184,7 @@ module Oxcel
 
       dup_policy = resolve_duplicate_headers(duplicate_headers, strict)
       coerce = resolve_coerce_integers(coerce_integers)
-      unless block_given?
+      unless block
         return enum_for(
           :each_hash,
           sheet,
@@ -146,7 +217,7 @@ module Oxcel
         header_row.each_with_index do |key, idx|
           hash[key] = row[idx]
         end
-        yield hash
+        block.call(hash)
       end
     end
 

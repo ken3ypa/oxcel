@@ -23,6 +23,16 @@ pub const MAX_ZIP_COMPRESSION_RATIO: u64 = 200;
 pub const MAX_OLE2_ENCRYPTED_FILE_BYTES: u64 = 528 * 1024 * 1024;
 
 pub fn preflight_zip_check<R: Read + Seek>(reader: &mut R) -> Result<(), String> {
+    preflight_zip_check_with_limit(reader, None)
+}
+
+pub fn preflight_zip_check_with_limit<R: Read + Seek>(
+    reader: &mut R,
+    max_entry_uncompressed: Option<u64>,
+) -> Result<(), String> {
+    let entry_limit = max_entry_uncompressed.unwrap_or(MAX_ZIP_ENTRY_UNCOMPRESSED);
+    let total_limit =
+        max_entry_uncompressed.map_or(MAX_ZIP_TOTAL_UNCOMPRESSED, |limit| limit.saturating_mul(2));
     let mut magic = [0u8; 4];
     let n = reader.read(&mut magic).unwrap_or(0);
     let _ = reader.seek(SeekFrom::Start(0));
@@ -47,22 +57,22 @@ pub fn preflight_zip_check<R: Read + Seek>(reader: &mut R) -> Result<(), String>
                 let Ok(entry) = archive.by_index(idx) else {
                     continue;
                 };
-                let mut limited = entry.take(MAX_ZIP_ENTRY_UNCOMPRESSED.saturating_add(1));
+                let mut limited = entry.take(entry_limit.saturating_add(1));
                 let mut sink = std::io::sink();
                 let actual = std::io::copy(&mut limited, &mut sink)
                     .map_err(|e| format!("Failed to validate ZIP entry compression stream: {e}"))?;
-                if actual > MAX_ZIP_ENTRY_UNCOMPRESSED {
+                if actual > entry_limit {
                     return Err(format!(
-                        "ZIP entry exceeds safety uncompressed size limit ({actual} bytes)"
+                        "ZIP entry exceeds safety uncompressed size limit ({actual} bytes > {entry_limit} bytes; pass max_uncompressed_size: to raise the limit)"
                     ));
                 }
                 actual
             } else {
                 uncompressed
             };
-            if effective_uncompressed > MAX_ZIP_ENTRY_UNCOMPRESSED {
+            if effective_uncompressed > entry_limit {
                 return Err(format!(
-                    "ZIP entry exceeds safety uncompressed size limit ({effective_uncompressed} bytes)"
+                    "ZIP entry exceeds safety uncompressed size limit ({effective_uncompressed} bytes > {entry_limit} bytes; pass max_uncompressed_size: to raise the limit)"
                 ));
             }
             if effective_uncompressed > MAX_ZIP_RATIO_THRESHOLD_BYTES
@@ -74,9 +84,9 @@ pub fn preflight_zip_check<R: Read + Seek>(reader: &mut R) -> Result<(), String>
             total_uncompressed = total_uncompressed
                 .checked_add(effective_uncompressed)
                 .ok_or_else(|| "ZIP archive total uncompressed size overflow".to_string())?;
-            if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED {
+            if total_uncompressed > total_limit {
                 return Err(format!(
-                    "ZIP archive exceeds safety total uncompressed size limit ({total_uncompressed} bytes)"
+                    "ZIP archive exceeds safety total uncompressed size limit ({total_uncompressed} bytes > {total_limit} bytes; pass max_uncompressed_size: to raise the limit)"
                 ));
             }
         }
@@ -414,6 +424,15 @@ pub fn open_path_pure(
     format: Option<&str>,
     password: Option<&str>,
 ) -> Result<WorkbookSource, OpenError> {
+    open_path_pure_with_limit(path, format, password, None)
+}
+
+pub fn open_path_pure_with_limit(
+    path: &Path,
+    format: Option<&str>,
+    password: Option<&str>,
+    max_uncompressed_size: Option<u64>,
+) -> Result<WorkbookSource, OpenError> {
     if is_ole2_encrypted_file(path) {
         if password.is_none() {
             return Err(OpenError::IoOrFormat(
@@ -430,11 +449,12 @@ pub fn open_path_pure(
         }
         let raw = std::fs::read(path)
             .map_err(|e| OpenError::IoOrFormat(format!("Failed to open file {path:?}: {e}")))?;
-        return open_bytes_pure(raw, format, password);
+        return open_bytes_pure_with_limit(raw, format, password, max_uncompressed_size);
     }
 
     if let Ok(mut check_file) = File::open(path) {
-        preflight_zip_check(&mut check_file).map_err(OpenError::IoOrFormat)?;
+        preflight_zip_check_with_limit(&mut check_file, max_uncompressed_size)
+            .map_err(OpenError::IoOrFormat)?;
     }
 
     if let Some(fmt) = format {
@@ -475,6 +495,15 @@ pub fn open_bytes_pure(
     format: Option<&str>,
     password: Option<&str>,
 ) -> Result<WorkbookSource, OpenError> {
+    open_bytes_pure_with_limit(data, format, password, None)
+}
+
+pub fn open_bytes_pure_with_limit(
+    data: Vec<u8>,
+    format: Option<&str>,
+    password: Option<&str>,
+    max_uncompressed_size: Option<u64>,
+) -> Result<WorkbookSource, OpenError> {
     let resolved_data = match maybe_decrypt(&data, password) {
         Ok(DecryptOutcome::NotEncrypted) => data,
         Ok(DecryptOutcome::Decrypted(plain)) => plain,
@@ -484,7 +513,8 @@ pub fn open_bytes_pure(
     let shared = SharedBytes(Arc::new(resolved_data));
     {
         let mut cursor = Cursor::new(shared.clone());
-        preflight_zip_check(&mut cursor).map_err(OpenError::IoOrFormat)?;
+        preflight_zip_check_with_limit(&mut cursor, max_uncompressed_size)
+            .map_err(OpenError::IoOrFormat)?;
     }
     let sheets = match format {
         Some(fmt) => open_typed_rs_pure(Cursor::new(shared), fmt)?,
@@ -579,4 +609,29 @@ pub fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Re
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn preflight_zip_check_with_limit_respects_custom_ceiling() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            zw.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(&vec![b'a'; 4096]).unwrap();
+            zw.finish().unwrap();
+        }
+        buf.set_position(0);
+        let err = preflight_zip_check_with_limit(&mut buf, Some(1024)).unwrap_err();
+        assert!(err.contains("max_uncompressed_size:"));
+
+        buf.set_position(0);
+        assert!(preflight_zip_check_with_limit(&mut buf, Some(8192)).is_ok());
+    }
 }

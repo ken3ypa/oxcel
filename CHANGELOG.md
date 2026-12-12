@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- Add `Oxcel::TimeOfDay` and `Oxcel::Duration` value types for Excel pure time cells (`serial < 1.0`, eliminating `1899-12-31` leaks) and elapsed durations (`[h]:mm`, e.g. `26:00`, `32:15:45`), with full write/read roundtrip and CSV formatting support.
+- Add configurable ZIP decompression ceiling `max_uncompressed_size:` (default 256 MiB) on `Oxcel.config`, `Oxcel::Reader.new` / `.from_bytes`, `Oxcel.open` / `.open_bytes` / `.sheet_names` / `.read` / `.each_row` / `.each_hash`, and `Oxcel.diff` / `Oxcel::Diff.compare`.
+- Add streaming `Oxcel::Reader#to_csv` (with `io:`, `pad_to:`, `separator:`, `expand_merged:`), `Oxcel::Compat::Roo::Sheet#to_csv` / `Excelx#to_csv`, and optional `pad_to:` right-padding on `Reader#each_row` and `Oxcel.each_row`.
+- Add `Oxcel::Sheet#column_style` (`NativeWriter#set_column_format`) and `text_format: true` shorthand on `Oxcel::Schema.column`, applying column-level `<col style="..."/>` formatting in generated templates so Excel preserves leading zeros (e.g. `"001"`) in blank data rows.
+- Add `constant_memory: true` vs `false` client compatibility matrix and `sorbet-runtime` RBI type-alias note in `README.md`, plus automated RBI hygiene regression tests (`test/production_feedback_test.rb`).
+
+### Fixed
+
+- Fix 41+ Sorbet 5002 errors in `rbi/oxcel.rbi` by fully qualifying all `::Oxcel::CellValue`, `::Oxcel::PathLike`, `::Oxcel::FormatOption`, `::Oxcel::SheetSelector`, and `::Oxcel::StyleOption` references.
+- Fix Tapioca dropping `sig` definitions on block-taking methods by adding explicit `&block` parameters across `Oxcel` (`configure`, `open`, `open_bytes`, `write`, `to_bytes`), `Workbook` (`add_sheet`, `with_escape_formulas`), `Reader#each_hash`, `Testing::Helpers.with_reader`, `Compat::Roo`, and `Compat::Caxlsx`.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

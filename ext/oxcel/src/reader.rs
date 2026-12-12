@@ -7,8 +7,9 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Timelike};
 use magnus::{prelude::*, DataTypeFunctions, Error, RArray, RClass, RHash, RString, Ruby, Value};
 use oxcel_core::reader::{
     checked_add_merge_budget, dims_valid, expand_range_merged, normalize_and_dedup_regions,
-    open_bytes_pure, open_path_pure, NextCellFn, OpenError, StreamableWorkbook, WorkbookSource,
-    EXCEL_MAX_COL_COUNT, EXCEL_MAX_ROW_COUNT, STREAM_INITIAL_CAPA_LIMIT,
+    open_bytes_pure_with_limit, open_path_pure_with_limit, NextCellFn, OpenError,
+    StreamableWorkbook, WorkbookSource, EXCEL_MAX_COL_COUNT, EXCEL_MAX_ROW_COUNT,
+    STREAM_INITIAL_CAPA_LIMIT,
 };
 use zeroize::Zeroizing;
 
@@ -107,17 +108,65 @@ fn ndt_to_ruby(ruby: &Ruby, ndt: NaiveDateTime, is_pure_date: bool) -> Result<Va
     }
 }
 
+fn time_of_day_to_ruby(
+    ruby: &Ruby,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    usec: u32,
+) -> Result<Value, Error> {
+    if let Ok(oxcel_mod) = ruby.class_object().const_get::<_, magnus::RModule>("Oxcel") {
+        if let Ok(tod_cls) = oxcel_mod.const_get::<_, RClass>("TimeOfDay") {
+            return tod_cls.funcall("new", (hour, minute, second, usec));
+        }
+    }
+    let serial = (f64::from(hour) * 3600.0
+        + f64::from(minute) * 60.0
+        + f64::from(second)
+        + f64::from(usec) / 1_000_000.0)
+        / 86_400.0;
+    Ok(ruby.float_from_f64(serial).as_value())
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "guarded by is_finite and strict i64 range bounds"
+)]
+fn excel_duration_to_ruby(ruby: &Ruby, serial: f64) -> Result<Value, Error> {
+    let total_usec_f = (serial * 86_400_000_000.0).round();
+    if total_usec_f.is_finite()
+        && total_usec_f >= (i64::MIN as f64)
+        && total_usec_f < (i64::MAX as f64)
+    {
+        if let Ok(oxcel_mod) = ruby.class_object().const_get::<_, magnus::RModule>("Oxcel") {
+            if let Ok(dur_cls) = oxcel_mod.const_get::<_, RClass>("Duration") {
+                return dur_cls.funcall("from_microseconds", (total_usec_f as i64,));
+            }
+        }
+    }
+    Ok(ruby.float_from_f64(serial).as_value())
+}
+
 fn excel_datetime_to_ruby(ruby: &Ruby, dt: &ExcelDateTime) -> Result<Value, Error> {
     let serial = dt.as_f64();
-    if dt.is_duration() || !serial.is_finite() || !(0.0..2_958_466.0).contains(&serial) {
+    if !serial.is_finite() {
+        return Ok(ruby.float_from_f64(serial).as_value());
+    }
+    if dt.is_duration() {
+        return excel_duration_to_ruby(ruby, serial);
+    }
+    if !(0.0..2_958_466.0).contains(&serial) {
         return Ok(ruby.float_from_f64(serial).as_value());
     }
     if let Some(ndt) = dt.as_datetime() {
-        if !(1899..=9999).contains(&ndt.year()) {
+        if ndt.year() == 1899 && serial < 1.0 {
+            let usec = (ndt.nanosecond() / 1_000).min(999_999);
+            return time_of_day_to_ruby(ruby, ndt.hour(), ndt.minute(), ndt.second(), usec);
+        }
+        if !(1900..=9999).contains(&ndt.year()) {
             return Ok(ruby.float_from_f64(serial).as_value());
         }
-        let is_pure_date = ndt.year() >= 1900
-            && serial.fract() == 0.0
+        let is_pure_date = serial.fract() == 0.0
             && ndt.hour() == 0
             && ndt.minute() == 0
             && ndt.second() == 0
@@ -878,10 +927,16 @@ impl NativeReader {
         path: PathBuf,
         format: Option<String>,
         password: Option<String>,
+        max_uncompressed_size: Option<u64>,
     ) -> Result<Self, Error> {
         let pw = password.map(Zeroizing::new);
         let source = without_gvl_checked(ruby, move || {
-            open_path_pure(&path, format.as_deref(), pw.as_deref().map(String::as_str))
+            open_path_pure_with_limit(
+                &path,
+                format.as_deref(),
+                pw.as_deref().map(String::as_str),
+                max_uncompressed_size,
+            )
         })?
         .map_err(|e| map_open_err(ruby, e))?;
         Ok(Self::from_source(source))
@@ -892,13 +947,19 @@ impl NativeReader {
         bytes: RString,
         format: Option<String>,
         password: Option<String>,
+        max_uncompressed_size: Option<u64>,
     ) -> Result<Self, Error> {
         // SAFETY: `bytes` is a live Ruby String read while holding the GVL, and `.to_vec()`
         // copies the bytes immediately without calling back into Ruby or releasing the GVL.
         let data = unsafe { bytes.as_slice().to_vec() };
         let pw = password.map(Zeroizing::new);
         let source = without_gvl_checked(ruby, move || {
-            open_bytes_pure(data, format.as_deref(), pw.as_deref().map(String::as_str))
+            open_bytes_pure_with_limit(
+                data,
+                format.as_deref(),
+                pw.as_deref().map(String::as_str),
+                max_uncompressed_size,
+            )
         })?
         .map_err(|e| map_open_err(ruby, e))?;
         Ok(Self::from_source(source))
