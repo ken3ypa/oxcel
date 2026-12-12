@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg" />
-  <img src="docs/assets/logo-light.svg" alt="oxcel" width="220" />
+  <img src="docs/assets/logo-light.svg" alt="oxcel" width="248" />
 </picture>
 
 <p>Fast, constant-memory Excel (XLSX, XLS, XLSB, ODS) reader, writer, validator, and template engine for Ruby, backed by Rust.</p>
