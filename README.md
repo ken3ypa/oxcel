@@ -33,19 +33,23 @@
 
 ## Why oxcel
 
-Ruby applications often end up stacking three or four spreadsheet gems (`caxlsx` or `fast_excel` to write, `roo` or `creek` to read, `rubyXL` to fill templates, and Python's `msoffcrypto-tool` to decrypt password-protected uploads). `oxcel` replaces that stack with one native gem powered by Rust (`calamine`, `rust_xlsxwriter`, RustCrypto, and `oxcel-core`).
+Ruby applications often stack three or four spreadsheet gems (`caxlsx` or `fast_excel` to write, `roo` or `creek` to read, `rubyXL` to fill templates, and Python's `msoffcrypto-tool` to decrypt password-protected uploads). `oxcel` replaces that stack with one native gem powered by Rust (`calamine`, `rust_xlsxwriter`, RustCrypto, and `oxcel-core`):
 
-- Low memory and high throughput across read and write paths: on 100,000 rows x 6 columns, `Oxcel.write(constant_memory: true)` finishes in ~0.34–0.40s at ~29–32 MB peak RSS (faster than C-backed `fast_excel` and 13x–39x faster than `caxlsx`/`rubyXL`) and `Oxcel.each_row` finishes in ~0.15–0.17s at ~29–31 MB peak RSS with ~400k Ruby allocations (10x faster than `simple_xlsx_reader`, 18x faster than `creek`, 34x–40x faster than `roo`, and 68x+ faster than `rubyXL`).
-- No GVL stalls in Puma or Sidekiq: file I/O, AES decryption, XML serialization, and template rendering release Ruby's GVL via `rb_thread_call_without_gvl2`, keeping web and background threads responsive.
-- Built for production business and Japanese spreadsheets: `Oxcel::Template` fills designer-made `.xlsx` workbooks while shifting formulas and ignoring Japanese Excel `<rPh>` furigana runs; `Oxcel::Schema` generates formatted upload templates and stream-validates uploads with full-width (`zenkaku`) normalization and A1 error coordinates; `autofit(cjk: true)` works in constant memory; `escape_formulas: true` blocks spreadsheet formula injection; and `password:` decrypts MS-OFFCRYPTO workbooks in pure Rust.
-- Zero-compile installation and incremental migration: precompiled native gems ship for 7 platforms across Ruby 3.3, 3.4, and 4.0 (no Rust toolchain required on servers or in Docker), with automatic Rails `render xlsx:` integration, lazy-loaded `caxlsx` and `roo` compatibility adapters, and streaming `Oxcel.diff`.
+- Fast read and write paths in constant memory: on 100,000 rows x 6 columns, `Oxcel.write(constant_memory: true)` runs in ~0.34s at ~29 MB peak RSS, and `Oxcel.each_row` streams in ~0.15s at ~29 MB peak RSS.
+- No GVL stalls in Puma or Sidekiq: file I/O, AES decryption, XML serialization, and template rendering release Ruby's GVL via `rb_thread_call_without_gvl2`.
+- Built for Japanese and business spreadsheets: supports `<rPh>` furigana-safe template filling, full-width (`zenkaku`) schema normalization, CJK-aware `autofit(cjk: true)`, `escape_formulas: true`, and pure-Rust MS-OFFCRYPTO decryption.
+- Zero-compile installation: precompiled native gems ship for 7 platforms across Ruby 3.3, 3.4, and 4.0, with automatic Rails `render xlsx:` integration and opt-in `caxlsx`/`roo` compatibility adapters.
 
 <p align="center">
-  <img src="docs/assets/benchmarks.svg" alt="oxcel 100,000-row wall time and peak RSS benchmark against fast_excel, write_xlsx, caxlsx, rubyXL, simple_xlsx_reader, creek, and roo" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmarks-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/benchmarks-light.svg" />
+    <img src="docs/assets/benchmarks-light.svg" alt="oxcel 100,000-row wall time and peak RSS benchmark against fast_excel, write_xlsx, caxlsx, rubyXL, simple_xlsx_reader, creek, and roo" width="100%" />
+  </picture>
 </p>
 
 > [!NOTE]
-> `oxcel` is at `v0.3`. The public API may evolve before `1.0`.
+> `oxcel` is at `v0.6`. The public API may evolve before `1.0`.
 
 ## Comparison with Ruby Excel gems
 
@@ -92,7 +96,7 @@ Precompiled native `.gem` packages are published to RubyGems and attached to [Gi
 To install a specific precompiled package downloaded from GitHub Releases:
 
 ```bash
-gem install oxcel-0.3.1-arm64-darwin.gem
+gem install oxcel-0.6.1-arm64-darwin.gem
 ```
 
 To build from source via Bundler (requires Rust 1.89+):
@@ -178,7 +182,7 @@ end
 
 ## Validating uploads and generating templates
 
-`Oxcel::Schema` defines an import contract in one class. It generates a formatted `.xlsx` upload template (styled required and optional headers, header notes, column widths, number formats, and dropdown validations that spill to a hidden sheet when choices exceed Excel's 255-byte limit) and stream-validates user uploads with A1 error coordinates.
+`Oxcel::Schema` defines an import contract in one class. It generates formatted `.xlsx` upload templates (styled headers, notes, widths, number formats, and dropdowns that spill to a hidden sheet past Excel's 255-byte limit) and stream-validates uploads with A1 error coordinates.
 
 Header matching runs in two passes: exact normalized headers first (so pairs like `"金額（税抜）"` and `"金額（税込）"` stay distinct), then parenthetical-stripped matching for headers like `"注文番号（必須）"`.
 
@@ -232,7 +236,7 @@ end
 
 `Oxcel::Template` fills designer-made `.xlsx` workbooks in Rust without holding the GVL, keeping logos, borders, column widths, number formats, and print settings intact.
 
-Placeholders use `{{key}}` and `{{nested.key}}` for scalar values and `{{items.field}}` inside a repeating template row. When repeating rows expand or collapse, `oxcel` updates relative row formulas on the repeating row (while preserving `$` absolute references and external workbook references), strips stale cached `<v>` values and `calcChain.xml` so Excel recalculates on open, ignores Japanese Excel `<rPh>` furigana runs, and shifts `<mergeCells>`, `<autoFilter>`, `<conditionalFormatting>`, `<dataValidations>`, `<dimension>`, and `workbook.xml` `_xlnm.Print_Area`.
+Placeholders use `{{key}}` and `{{nested.key}}` for scalar values and `{{items.field}}` inside a repeating template row. When repeating rows expand or collapse, `oxcel` updates relative row formulas while preserving `$` absolute and external workbook references, strips stale cached `<v>` values and `calcChain.xml` so Excel recalculates on open, ignores Japanese `<rPh>` furigana runs, and shifts `<mergeCells>`, `<autoFilter>`, `<conditionalFormatting>`, `<dataValidations>`, `<dimension>`, and `_xlnm.Print_Area`.
 
 ```ruby
 filled_bytes = Oxcel::Template.render_bytes(
@@ -279,7 +283,7 @@ end
 
 Reader behavior notes:
 
-- Pure Excel dates return `Date`. Datetimes return UTC `Time` with millisecond precision because Excel stores wall-clock timestamps without a timezone offset.
+- Pure Excel dates return `Date`. Datetimes return UTC `Time` because Excel stores wall-clock timestamps without a timezone offset. Pure time cells return `Oxcel::TimeOfDay`, and elapsed durations (`[h]:mm`) return `Oxcel::Duration`.
 - Excel formula error cells (`#DIV/0!`, `#N/A`, `#REF!`, etc.) return `Oxcel::ErrorValue` so they remain distinct from strings.
 - `Reader#dimensions` reads the sheet header in O(1) for `.xlsx` and `.xlsb`, falling back to a range scan when the header is missing or ambiguous, or for `.xls` and `.ods`.
 - Opening a password-protected workbook without `password:` raises `Oxcel::FileError`. Passing `password:` on an unencrypted file opens it normally.
@@ -424,8 +428,8 @@ ROWS=100000 BUNDLE_GEMFILE=bench/Gemfile bundle exec ruby -Ilib bench/benchmark.
 
 ### Memory characteristics and client compatibility
 
-- **Writing (`constant_memory: false` vs `true`)**: `Oxcel.write` defaults to `constant_memory: false` so features like merged cells, charts, autofilters, and random-access cell writes work out of the box. In default mode, cells are buffered in memory (~190 MB RSS for 100k rows). For large tabular exports, pass `constant_memory: true` (or set `Oxcel.configure { |c| c.constant_memory = true }`) to keep peak RSS flat at ~30 MB.
-- **Reading (`Oxcel.each_row`)**: `.xlsx` and `.xlsb` streaming reads process rows one at a time without buffering the worksheet grid, staying O(1) in row count for inline-string and numeric sheets. When a workbook uses a Shared String Table (`xl/sharedStrings.xml`), `calamine` retains unique shared strings in memory, so peak RSS scales with unique shared string count (O(|unique shared strings|)) rather than total rows. For very large workbooks whose uncompressed `sheet*.xml` exceeds the default 256 MiB safety ceiling (e.g. 500k+ `inlineStr` rows), pass `max_uncompressed_size:` (or configure `Oxcel.config.max_uncompressed_size`).
+- Writing (`constant_memory: false` vs `true`): `Oxcel.write` defaults to `constant_memory: false` so merged cells, charts, autofilters, and random-access cell writes work by default (~190 MB RSS for 100k rows). For large tabular exports, pass `constant_memory: true` (or set `Oxcel.configure { |c| c.constant_memory = true }`) to keep peak RSS flat at ~30 MB.
+- Reading (`Oxcel.each_row`): `.xlsx` and `.xlsb` streaming reads process rows one at a time without buffering the worksheet grid, staying O(1) in row count for inline-string and numeric sheets. When a workbook uses a Shared String Table (`xl/sharedStrings.xml`), `calamine` retains unique shared strings in memory, so peak RSS scales with unique shared string count rather than total rows. For very large workbooks whose uncompressed `sheet*.xml` exceeds the default 256 MiB safety ceiling (e.g. 500k+ `inlineStr` rows), pass `max_uncompressed_size:` (or configure `Oxcel.config.max_uncompressed_size`).
 
 #### Client compatibility (`constant_memory: true` vs `false`)
 
@@ -446,7 +450,7 @@ Opt-in compatibility adapters (`oxcel/compat/caxlsx` and `oxcel/compat/roo`) and
 
 ## Non-goals
 
-To keep `oxcel` fast, memory-predictable, and small enough to maintain, the following are out of scope:
+Out of scope for `oxcel`:
 
 - In-process Excel formula evaluation: `oxcel` reads cached formula values and reads or writes formula expressions, leaving recalculation to Excel or LibreOffice.
 - Arbitrary OOXML DOM read-modify-write: for filling existing formatted reports, use `Oxcel::Template`; arbitrary mutation of existing workbooks (like `openpyxl` or `excelize`) is not planned.

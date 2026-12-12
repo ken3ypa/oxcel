@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 596" width="920" height="596" role="img" aria-labelledby="title desc">
+  <title id="title">oxcel 100,000-row benchmark across major Ruby Excel gems</title>
+  <desc id="desc">Wall time and peak RSS memory for 100,000 rows by 6 columns comparing oxcel against fast_excel, write_xlsx, caxlsx, rubyXL, simple_xlsx_reader, creek, and roo on Ruby 4.0 arm64-darwin.</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#f8fafc" />
+    </linearGradient>
+    <linearGradient id="writeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#047857" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <linearGradient id="readGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#be123c" />
+      <stop offset="100%" stop-color="#f43f5e" />
+    </linearGradient>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .title { font-size: 18px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 12.5px; fill: #475569; }
+      .panel-title { font-size: 14px; font-weight: 700; fill: #0f172a; }
+      .group-label { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; fill: #334155; }
+      .bar-label { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .bar-label-muted { font-size: 13px; font-weight: 500; fill: #334155; }
+      .val-write { font-size: 13px; font-weight: 700; fill: #047857; }
+      .val-read { font-size: 13px; font-weight: 700; fill: #be123c; }
+      .val-muted { font-size: 13px; font-weight: 600; fill: #334155; }
+      .badge-text { font-size: 11.5px; font-weight: 600; fill: #1e293b; }
+      .footer { font-size: 12px; fill: #475569; }
+    </style>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="918.5" height="594.5" rx="14" fill="url(#bgGrad)" stroke="#cbd5e1" stroke-width="1.5" />
+
+  <text x="28" y="34" class="sans title">100,000 Rows x 6 Columns Benchmark</text>
+  <text x="28" y="55" class="sans subtitle">Isolated child processes · OS max RSS (getrusage) · Ruby 4.0.10 (arm64-darwin)</text>
+
+  <rect x="774" y="21" width="118" height="26" rx="13" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1" />
+  <circle cx="789" cy="34" r="3.5" fill="#059669" />
+  <text x="799" y="38" class="sans badge-text">Lower is better</text>
+
+  <line x1="28" y1="69" x2="892" y2="69" stroke="#e2e8f0" stroke-width="1" />
+
+  <text x="28" y="94" class="sans panel-title">Wall Time (seconds)</text>
+  <text x="28" y="116" class="sans group-label">WRITE</text>
+
+  <text x="28" y="135" class="sans bar-label">Oxcel.write (constant_memory)</text>
+  <text x="432" y="135" text-anchor="end" class="sans val-write">0.341s</text>
+  <rect x="28" y="142" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="142" width="11" height="10" rx="5" fill="url(#writeGrad)" />
+
+  <text x="28" y="170" class="sans bar-label">Oxcel::Exporter</text>
+  <text x="432" y="170" text-anchor="end" class="sans val-write">0.406s</text>
+  <rect x="28" y="177" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="177" width="13" height="10" rx="5" fill="url(#writeGrad)" />
+
+  <text x="28" y="205" class="sans bar-label-muted">fast_excel 0.6 (C libxlsxwriter)</text>
+  <text x="432" y="205" text-anchor="end" class="sans val-muted">0.716s (2.1x slower)</text>
+  <rect x="28" y="212" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="212" width="22" height="10" rx="5" fill="#64748b" />
+
+  <text x="28" y="240" class="sans bar-label-muted">write_xlsx 1.15</text>
+  <text x="432" y="240" text-anchor="end" class="sans val-muted">2.596s (7.6x slower)</text>
+  <rect x="28" y="247" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="247" width="79" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="28" y="275" class="sans bar-label-muted">caxlsx 4.5</text>
+  <text x="432" y="275" text-anchor="end" class="sans val-muted">4.602s (13.5x slower)</text>
+  <rect x="28" y="282" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="282" width="140" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="28" y="310" class="sans bar-label-muted">rubyXL 3.4</text>
+  <text x="432" y="310" text-anchor="end" class="sans val-muted">13.326s (39.1x slower)</text>
+  <rect x="28" y="317" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="317" width="404" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="28" y="355" class="sans group-label">READ</text>
+
+  <text x="28" y="374" class="sans bar-label">Oxcel.each_row (XLSX stream)</text>
+  <text x="432" y="374" text-anchor="end" class="sans val-read">0.153s</text>
+  <rect x="28" y="381" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="381" width="9" height="10" rx="5" fill="url(#readGrad)" />
+
+  <text x="28" y="409" class="sans bar-label-muted">simple_xlsx_reader 5.1</text>
+  <text x="432" y="409" text-anchor="end" class="sans val-muted">1.625s (10.6x slower)</text>
+  <rect x="28" y="416" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="416" width="49" height="10" rx="5" fill="#64748b" />
+
+  <text x="28" y="444" class="sans bar-label-muted">creek 2.6 (simple_rows)</text>
+  <text x="432" y="444" text-anchor="end" class="sans val-muted">2.822s (18.4x slower)</text>
+  <rect x="28" y="451" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="451" width="86" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="28" y="479" class="sans bar-label-muted">roo 4.0 (each_row_streaming)</text>
+  <text x="432" y="479" text-anchor="end" class="sans val-muted">5.240s (34.2x slower)</text>
+  <rect x="28" y="486" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="486" width="159" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="28" y="514" class="sans bar-label-muted">rubyXL 3.4 (Parser.parse)</text>
+  <text x="432" y="514" text-anchor="end" class="sans val-muted">10.356s (67.7x slower)</text>
+  <rect x="28" y="521" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="28" y="521" width="314" height="10" rx="5" fill="#94a3b8" />
+
+  <line x1="460" y1="82" x2="460" y2="538" stroke="#e2e8f0" stroke-width="1" />
+
+  <text x="488" y="94" class="sans panel-title">Peak RSS Memory (MB)</text>
+  <text x="488" y="116" class="sans group-label">WRITE</text>
+
+  <text x="488" y="135" class="sans bar-label">Oxcel.write (constant_memory)</text>
+  <text x="892" y="135" text-anchor="end" class="sans val-write">29.0 MB</text>
+  <rect x="488" y="142" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="142" width="9" height="10" rx="5" fill="url(#writeGrad)" />
+
+  <text x="488" y="170" class="sans bar-label">Oxcel::Exporter</text>
+  <text x="892" y="170" text-anchor="end" class="sans val-write">29.1 MB</text>
+  <rect x="488" y="177" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="177" width="9" height="10" rx="5" fill="url(#writeGrad)" />
+
+  <text x="488" y="205" class="sans bar-label-muted">fast_excel 0.6 (C libxlsxwriter)</text>
+  <text x="892" y="205" text-anchor="end" class="sans val-muted">32.4 MB (1.1x)</text>
+  <rect x="488" y="212" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="212" width="10" height="10" rx="5" fill="#64748b" />
+
+  <text x="488" y="240" class="sans bar-label-muted">write_xlsx 1.15</text>
+  <text x="892" y="240" text-anchor="end" class="sans val-muted">252.5 MB (8.7x)</text>
+  <rect x="488" y="247" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="247" width="62" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="488" y="275" class="sans bar-label-muted">caxlsx 4.5</text>
+  <text x="892" y="275" text-anchor="end" class="sans val-muted">162.4 MB (5.6x)</text>
+  <rect x="488" y="282" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="282" width="40" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="488" y="310" class="sans bar-label-muted">rubyXL 3.4</text>
+  <text x="892" y="310" text-anchor="end" class="sans val-muted">1,633.4 MB (56.3x)</text>
+  <rect x="488" y="317" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="317" width="404" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="488" y="355" class="sans group-label">READ</text>
+
+  <text x="488" y="374" class="sans bar-label">Oxcel.each_row (XLSX stream)</text>
+  <text x="892" y="374" text-anchor="end" class="sans val-read">29.4 MB</text>
+  <rect x="488" y="381" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="381" width="9" height="10" rx="5" fill="url(#readGrad)" />
+
+  <text x="488" y="409" class="sans bar-label-muted">simple_xlsx_reader 5.1</text>
+  <text x="892" y="409" text-anchor="end" class="sans val-muted">36.3 MB (1.2x)</text>
+  <rect x="488" y="416" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="416" width="10" height="10" rx="5" fill="#64748b" />
+
+  <text x="488" y="444" class="sans bar-label-muted">creek 2.6 (simple_rows)</text>
+  <text x="892" y="444" text-anchor="end" class="sans val-muted">634.3 MB (21.6x)</text>
+  <rect x="488" y="451" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="451" width="157" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="488" y="479" class="sans bar-label-muted">roo 4.0 (each_row_streaming)</text>
+  <text x="892" y="479" text-anchor="end" class="sans val-muted">148.6 MB (5.1x)</text>
+  <rect x="488" y="486" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="486" width="37" height="10" rx="5" fill="#94a3b8" />
+
+  <text x="488" y="514" class="sans bar-label-muted">rubyXL 3.4 (Parser.parse)</text>
+  <text x="892" y="514" text-anchor="end" class="sans val-muted">1,595.1 MB (54.3x)</text>
+  <rect x="488" y="521" width="404" height="10" rx="5" fill="#e2e8f0" />
+  <rect x="488" y="521" width="395" height="10" rx="5" fill="#94a3b8" />
+
+  <line x1="28" y1="550" x2="892" y2="550" stroke="#e2e8f0" stroke-width="1" />
+
+  <text x="28" y="575" class="sans footer">Mixed Japanese and ASCII text · Reproduce:</text>
+  <text x="272" y="575" class="mono footer">ROWS=100000 BUNDLE_GEMFILE=bench/Gemfile bundle exec ruby -Ilib bench/benchmark.rb</text>
+</svg>
