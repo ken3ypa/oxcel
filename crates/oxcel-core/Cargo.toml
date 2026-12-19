@@ -13,7 +13,7 @@ crate-type = ["rlib"]
 aes = "0.9"
 calamine = { version = "0.39", features = ["dates"] }
 cbc = "0.2"
-cfb = "0.16"
+cfb = "0.17"
 chrono = { version = "0.4", default-features = false }
 ecb = "0.2"
 quick-xml = "0.42"
