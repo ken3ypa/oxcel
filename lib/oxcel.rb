@@ -5,9 +5,9 @@ require_relative "oxcel/version"
 
 begin
   RUBY_VERSION =~ /(\d+\.\d+)/
-  require_relative "oxcel/#{Regexp.last_match(1)}/oxcel"
+  require "oxcel/#{Regexp.last_match(1)}/oxcel"
 rescue LoadError
-  require_relative "oxcel/oxcel"
+  require "oxcel/oxcel"
 end
 
 require_relative "oxcel/configuration"

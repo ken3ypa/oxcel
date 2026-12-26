@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
 ### Added
 
 - Add Ruby 4.1 to the CI test matrix (`ubuntu-latest` and `macos-latest`) and update `ruby/setup-ruby` pin to latest `v1`.
@@ -21,6 +23,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Use `require` instead of `require_relative` to load the compiled native extension in `lib/oxcel.rb` for RubyGems 4.2 compatibility.
 - Fix `Oxcel::Schema` header matching and cell coercion for Japanese `Alt+Enter` multiline headers (e.g. `"注文\n番号"` matching `header: "注文番号"` without collapsing English `"Order\nCode"`) and invisible characters (`\u200B`, `\u200C`, `\u2060`, `\uFEFF`).
 - Fix ZIP preflight compression ratio guard (`MAX_ZIP_COMPRESSION_RATIO`) falsely rejecting legitimate large repetitive worksheets (raised default ratio ceiling from 200 to 500, and honor explicit `max_uncompressed_size:` overrides while still rejecting zip bombs and enforcing byte ceilings).
 
@@ -155,7 +158,12 @@ All notable changes to this project will be documented in this file.
 - Migration toolkit (lazy-loaded via `autoload`): `Oxcel::Compat::Caxlsx`, `Oxcel::Compat::Roo`, O(1) streaming `Oxcel.diff`, and migration guides (`docs/MIGRATING_FROM_CAXLSX.md`, `docs/MIGRATING_FROM_ROO.md`).
 - First-party type definitions & Agent Skill: bundled Sorbet / Tapioca `rbi/oxcel.rbi`, Ruby `sig/oxcel.rbs` (guarded by reflection drift tests), and `skills/oxcel/SKILL.md`.
 
-[Unreleased]: https://github.com/ken3ypa/oxcel/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ken3ypa/oxcel/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ken3ypa/oxcel/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/ken3ypa/oxcel/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/ken3ypa/oxcel/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/ken3ypa/oxcel/compare/v0.3.1...v0.5.0
+[0.3.1]: https://github.com/ken3ypa/oxcel/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ken3ypa/oxcel/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ken3ypa/oxcel/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ken3ypa/oxcel/releases/tag/v0.1.0

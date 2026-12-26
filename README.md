@@ -49,7 +49,7 @@ Ruby applications often stack three or four spreadsheet gems (`caxlsx` or `fast_
 </p>
 
 > [!NOTE]
-> `oxcel` is at `v0.6`. The public API may evolve before `1.0`.
+> `oxcel` is at `v0.7`. The public API may evolve before `1.0`.
 
 ## Comparison with Ruby Excel gems
 
@@ -97,7 +97,7 @@ Precompiled native `.gem` packages are published to RubyGems and attached to [Gi
 To install a specific precompiled package downloaded from GitHub Releases:
 
 ```bash
-gem install oxcel-0.6.1-arm64-darwin.gem
+gem install oxcel-0.7.0-arm64-darwin.gem
 ```
 
 To build from source via Bundler (requires Rust 1.89+):
