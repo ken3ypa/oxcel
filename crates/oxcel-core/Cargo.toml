@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 aes = "0.9"
-calamine = { version = "0.39", features = ["dates"] }
+calamine = { version = "0.40", features = ["dates"] }
 cbc = "0.2"
 cfb = "0.17"
 chrono = { version = "0.4", default-features = false }
