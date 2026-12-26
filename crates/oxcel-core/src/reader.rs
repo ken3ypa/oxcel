@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use calamine::{
@@ -118,15 +118,15 @@ impl AsRef<[u8]> for SharedBytes {
 }
 
 pub enum WorkbookSource {
-    File(Sheets<BufReader<File>>),
-    Memory(Sheets<Cursor<SharedBytes>>, usize),
+    File(Sheets<BufReader<File>>, PathBuf),
+    Memory(Sheets<Cursor<SharedBytes>>, SharedBytes, usize),
 }
 
 macro_rules! dispatch_sheets {
     ($source:expr, $sheets:ident => $body:expr) => {
         match $source {
-            WorkbookSource::File($sheets) => $body,
-            WorkbookSource::Memory($sheets, _) => $body,
+            WorkbookSource::File($sheets, _) => $body,
+            WorkbookSource::Memory($sheets, _, _) => $body,
         }
     };
 }
@@ -134,8 +134,37 @@ macro_rules! dispatch_sheets {
 impl WorkbookSource {
     pub fn mem_bytes(&self) -> usize {
         match self {
-            WorkbookSource::File(_) => 0,
-            WorkbookSource::Memory(_, len) => *len,
+            WorkbookSource::File(_, _) => 0,
+            WorkbookSource::Memory(_, _, len) => *len,
+        }
+    }
+
+    pub fn sheet_formats(
+        &self,
+        name: &str,
+        include_cells: bool,
+    ) -> Result<crate::formats::SheetFormats, String> {
+        match self {
+            WorkbookSource::File(Sheets::Xlsx(_), path) => {
+                let file = File::open(path).map_err(|e| {
+                    format!("Failed to open file {path:?} for format inspection: {e}")
+                })?;
+                crate::formats::extract_sheet_formats(BufReader::new(file), name, include_cells)
+            }
+            WorkbookSource::Memory(Sheets::Xlsx(_), shared, _) => {
+                crate::formats::extract_sheet_formats(
+                    Cursor::new(shared.clone()),
+                    name,
+                    include_cells,
+                )
+            }
+            _ => {
+                if self.sheet_names().iter().any(|n| n == name) {
+                    Ok(crate::formats::SheetFormats::default())
+                } else {
+                    Err(format!("Worksheet {name:?} not found"))
+                }
+            }
         }
     }
 
@@ -468,11 +497,11 @@ pub fn open_path_pure_with_limit(
         let file = File::open(path)
             .map_err(|e| OpenError::IoOrFormat(format!("Failed to open file {path:?}: {e}")))?;
         let sheets = open_typed_rs_pure(BufReader::new(file), fmt)?;
-        return Ok(WorkbookSource::File(sheets));
+        return Ok(WorkbookSource::File(sheets, path.to_path_buf()));
     }
 
     match open_workbook_auto(path) {
-        Ok(sheets) => Ok(WorkbookSource::File(sheets)),
+        Ok(sheets) => Ok(WorkbookSource::File(sheets, path.to_path_buf())),
         Err(first_err) => {
             let mut magic = [0u8; 8];
             let candidates = File::open(path)
@@ -483,7 +512,7 @@ pub fn open_path_pure_with_limit(
             let (opened, fallback_err) =
                 try_open_candidates(candidates, || File::open(path).ok().map(BufReader::new));
             if let Some(sheets) = opened {
-                return Ok(WorkbookSource::File(sheets));
+                return Ok(WorkbookSource::File(sheets, path.to_path_buf()));
             }
             if let Some(fb_err) = fallback_err {
                 return Err(OpenError::IoOrFormat(format!(
@@ -524,7 +553,7 @@ pub fn open_bytes_pure_with_limit(
             .map_err(OpenError::IoOrFormat)?;
     }
     let sheets = match format {
-        Some(fmt) => open_typed_rs_pure(Cursor::new(shared), fmt)?,
+        Some(fmt) => open_typed_rs_pure(Cursor::new(shared.clone()), fmt)?,
         None => {
             let candidates = magic_format_candidates(shared.as_slice());
             let (opened, first_err) =
@@ -532,14 +561,14 @@ pub fn open_bytes_pure_with_limit(
             if let Some(s) = opened {
                 s
             } else {
-                open_workbook_auto_from_rs(Cursor::new(shared)).map_err(|e| {
+                open_workbook_auto_from_rs(Cursor::new(shared.clone())).map_err(|e| {
                     let msg = first_err.unwrap_or_else(|| e.to_string());
                     OpenError::IoOrFormat(format!("Failed to open workbook from bytes: {msg}"))
                 })?
             }
         }
     };
-    Ok(WorkbookSource::Memory(sheets, mem_len))
+    Ok(WorkbookSource::Memory(sheets, shared, mem_len))
 }
 
 pub fn expand_range_merged(range: &mut Range<Data>, merged: &[Dimensions]) -> Result<(), String> {

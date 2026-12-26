@@ -19,8 +19,8 @@ use crate::gvl::{check_ints, without_gvl, without_gvl_checked};
 macro_rules! dispatch_sheets {
     ($source:expr, $sheets:ident => $body:expr) => {
         match $source {
-            WorkbookSource::File($sheets) => $body,
-            WorkbookSource::Memory($sheets, _) => $body,
+            WorkbookSource::File($sheets, _) => $body,
+            WorkbookSource::Memory($sheets, _, _) => $body,
         }
     };
 }
@@ -1043,6 +1043,33 @@ impl NativeReader {
             tuple.push(d.end.0)?;
             tuple.push(d.end.1)?;
             out.push(tuple)?;
+        }
+        Ok(out)
+    }
+
+    pub fn column_formats(ruby: &Ruby, rb_self: &Self, name: String) -> Result<RHash, Error> {
+        let sheet_name = name.clone();
+        let formats = rb_self
+            .with_source_without_gvl(ruby, move |src| src.sheet_formats(&sheet_name, false))?
+            .map_err(|msg| oxcel_err(ruby, msg))?;
+        let out = ruby.hash_new_capa(formats.columns.len());
+        for (col, fmt) in formats.columns {
+            out.aset(col, fmt)?;
+        }
+        Ok(out)
+    }
+
+    pub fn cell_formats(ruby: &Ruby, rb_self: &Self, name: String) -> Result<RHash, Error> {
+        let sheet_name = name.clone();
+        let formats = rb_self
+            .with_source_without_gvl(ruby, move |src| src.sheet_formats(&sheet_name, true))?
+            .map_err(|msg| oxcel_err(ruby, msg))?;
+        let out = ruby.hash_new_capa(formats.cells.len());
+        for ((row, col), fmt) in formats.cells {
+            let key = ruby.ary_new_capa(2);
+            key.push(row)?;
+            key.push(col)?;
+            out.aset(key, fmt)?;
         }
         Ok(out)
     }

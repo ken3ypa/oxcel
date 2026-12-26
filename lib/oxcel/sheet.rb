@@ -26,31 +26,38 @@ module Oxcel
     # - `style:` single Oxcel::Style or Hash applied to the whole row
     # - `styles:` Array of Oxcel::Style / Hash / nil applied per column
     # - Inline `Oxcel.cell(val, style: ...)` elements inside `values`
-    def add_row(values, style: nil, styles: nil)
+    VALID_CELL_TYPES = %i[auto string integer float boolean].freeze
+
+    def add_row(values, style: nil, styles: nil, types: nil)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
-      @native.write_row(@index, row_count, values, format_id, col_format_ids)
+      col_types = normalize_cell_types(types)
+      coerced = col_types ? coerce_row_values(values, col_types) : values
+      @native.write_row(@index, row_count, coerced, format_id, col_format_ids)
       self
     end
     alias << add_row
 
-    def add_rows(enum, style: nil, styles: nil)
+    def add_rows(enum, style: nil, styles: nil, types: nil)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
+      col_types = normalize_cell_types(types)
 
       if enum.is_a?(Array) && enum.size <= BATCH_SIZE
         validate_row_batch(enum)
-        @native.write_rows(@index, row_count, enum, format_id, col_format_ids)
+        rows = col_types ? enum.map { |row| coerce_row_values(row, col_types) } : enum
+        @native.write_rows(@index, row_count, rows, format_id, col_format_ids)
         return self
       end
 
-      write_batched(enum, format_id, col_format_ids)
+      write_batched(enum, format_id, col_format_ids, col_types)
     end
 
-    def stream(enum, style: nil, styles: nil, &block)
+    def stream(enum, style: nil, styles: nil, types: nil, &block)
       format_id = resolve_style_id(style)
       col_format_ids = resolve_column_styles(styles)
-      write_batched(enum, format_id, col_format_ids, &block)
+      col_types = normalize_cell_types(types)
+      write_batched(enum, format_id, col_format_ids, col_types, &block)
     end
 
     def write_cell(row, col, value, style: nil)
@@ -256,13 +263,13 @@ module Oxcel
 
     private
 
-    def write_batched(enum, format_id, col_format_ids)
+    def write_batched(enum, format_id, col_format_ids, col_types = nil)
       batch = []
       enum.each do |item|
         row = block_given? ? yield(item) : item
         raise TypeError, "each row must be an Array" unless row.is_a?(Array)
 
-        batch << row
+        batch << (col_types ? coerce_row_values(row, col_types) : row)
         if batch.size >= BATCH_SIZE
           @native.write_rows(@index, row_count, batch, format_id, col_format_ids)
           batch.clear
@@ -272,6 +279,99 @@ module Oxcel
         @native.write_rows(@index, row_count, batch, format_id, col_format_ids)
       end
       self
+    end
+
+    def normalize_cell_types(types)
+      case types
+      when nil
+        nil
+      when Symbol
+        validate_cell_type!(types)
+        types
+      when Array
+        types.map do |t|
+          next nil if t.nil?
+
+          validate_cell_type!(t)
+          t
+        end
+      else
+        raise ArgumentError, "types must be a Symbol, Array of Symbols/nil, or nil, got #{types.inspect}"
+      end
+    end
+
+    def validate_cell_type!(type)
+      unless type.is_a?(Symbol) && VALID_CELL_TYPES.include?(type)
+        raise ArgumentError, "invalid cell type #{type.inspect} (expected one of #{VALID_CELL_TYPES.join(", ")})"
+      end
+    end
+
+    def coerce_row_values(row, col_types)
+      raise TypeError, "each row must be an Array" unless row.is_a?(Array)
+
+      if col_types.is_a?(Symbol)
+        row.map { |val| coerce_typed_cell(val, col_types) }
+      else
+        row.each_with_index.map do |val, idx|
+          type = col_types[idx]
+          type.nil? ? val : coerce_typed_cell(val, type)
+        end
+      end
+    end
+
+    def coerce_typed_cell(val, type)
+      return val if type == :auto || val.nil?
+      return Cell.new(coerce_typed_cell(val.value, type), style: val.style) if val.is_a?(Cell)
+      return val if val.is_a?(Formula) || val.is_a?(Hyperlink) || val.is_a?(RichText)
+
+      case type
+      when :string
+        val.to_s
+      when :integer
+        if val.is_a?(Integer)
+          val
+        elsif val.is_a?(String)
+          stripped = val.strip
+          return val unless stripped.match?(/\A[+-]?\d+\z/)
+
+          Integer(stripped, 10)
+        elsif val.is_a?(Numeric) && !val.is_a?(Complex) && val.finite?
+          val.to_i
+        else
+          val
+        end
+      when :float
+        if val.is_a?(Float)
+          val
+        elsif val.is_a?(String)
+          stripped = val.strip
+          return val if stripped.empty?
+
+          begin
+            Float(stripped)
+          rescue ArgumentError
+            val
+          end
+        elsif val.is_a?(Numeric) && !val.is_a?(Complex)
+          val.to_f
+        else
+          val
+        end
+      when :boolean
+        if val == true || val == false
+          val
+        elsif val.is_a?(String)
+          case val.strip.downcase
+          when "true" then true
+          when "false" then false
+          else val
+          end
+        else
+          val
+        end
+      else
+        val
+      end
     end
 
     def validate_row_batch(rows)

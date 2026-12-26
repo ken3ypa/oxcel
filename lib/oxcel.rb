@@ -92,7 +92,7 @@ module Oxcel
       end
     end
 
-    def each_row(path_or_io, sheet: nil, format: nil, password: nil, max_uncompressed_size: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, pad_to: nil, &block)
+    def each_row(path_or_io, sheet: nil, format: nil, password: nil, max_uncompressed_size: nil, coerce_integers: nil, skip_empty: false, expand_merged: false, preserve_leading_empty: false, pad_to: nil, max_rows: nil, &block)
       unless block_given?
         return enum_for(
           :each_row,
@@ -105,7 +105,8 @@ module Oxcel
           skip_empty: skip_empty,
           expand_merged: expand_merged,
           preserve_leading_empty: preserve_leading_empty,
-          pad_to: pad_to
+          pad_to: pad_to,
+          max_rows: max_rows
         )
       end
 
@@ -117,6 +118,7 @@ module Oxcel
           expand_merged: expand_merged,
           preserve_leading_empty: preserve_leading_empty,
           pad_to: pad_to,
+          max_rows: max_rows,
           &block
         )
       end
@@ -135,6 +137,7 @@ module Oxcel
       expand_merged: false,
       duplicate_headers: nil,
       strict: false,
+      max_rows: nil,
       &block
     )
       unless block_given?
@@ -151,7 +154,8 @@ module Oxcel
           skip_empty: skip_empty,
           expand_merged: expand_merged,
           duplicate_headers: duplicate_headers,
-          strict: strict
+          strict: strict,
+          max_rows: max_rows
         )
       end
 
@@ -165,6 +169,7 @@ module Oxcel
           expand_merged: expand_merged,
           duplicate_headers: duplicate_headers,
           strict: strict,
+          max_rows: max_rows,
           &block
         )
       end

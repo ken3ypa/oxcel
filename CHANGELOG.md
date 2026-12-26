@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Add Ruby 4.1 to the CI test matrix (`ubuntu-latest` and `macos-latest`) and update `ruby/setup-ruby` pin to latest `v1`.
+- Add `pad_to: :auto`, `time_format:` (`:iso8601` or `strftime` string), and `format_cell:` callable options to `Oxcel::Reader#to_csv` for single-call rectangular CSV exports and custom cell formatting.
+- Add `Oxcel::Reader#column_formats` and `#cell_formats` (pure-Rust OOXML `xl/styles.xml` + worksheet `<cols>`/`<c>` metadata extraction in `oxcel-core`), plus `assert_xlsx_column_format`, `assert_xlsx_cell_format`, `SheetMatcher#with_column_format`, and `#with_cell_format` in `oxcel/testing`.
+- Add `types:` option (`:auto`, `:string`, `:integer`, `:float`, `:boolean`, single symbol or per-column array) to `Oxcel::Sheet#add_row`, `#add_rows`, and `#stream` across both `constant_memory: true` and `false` modes without silent non-numeric coercion to `0`.
+- Add `max_rows:` streaming row-limit guard to `Oxcel::Reader#each_row`, `#each_hash`, `Oxcel.each_row`, and `Oxcel.each_hash`, raising `Oxcel::RowLimitError < Oxcel::Error`.
+- Add `Oxcel::SheetNotFoundError < Oxcel::Error` for out-of-range sheet indices, missing CLI sheet names, and empty workbooks instead of leaking raw `IndexError`/`ArgumentError`.
 - Add `stream: true` option to Rails `render xlsx:` (`Oxcel::Rails`) to write workbooks to a temporary file and stream 64 KB chunks via a Rack body (with RFC 5987 UTF-8 `Content-Disposition`, `Content-Length`, and automatic temp-file cleanup on `close` or error), and forward write policy options (`large_integers:`, `on_truncate:`, `strict:`) to `builder:` / callable targets.
 - Add `max_uncompressed_size:` keyword parity across `Oxcel::Schema` (`import`, `import_bytes`, `each_valid_row`, `each_valid_row_bytes`), matching all other read APIs.
 - Add `docs/MIGRATING_FROM_RUBYXL.md` migration guide and add `xlsxtream` to `bench/Gemfile`, `bench/benchmark.rb`, and `README.md` comparison tables.

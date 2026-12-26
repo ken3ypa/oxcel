@@ -102,16 +102,21 @@ end
    - `Oxcel::Compat::Roo` preserves Roo's **1-indexed** `row(1)`, `cell(1, 1)` / `cell(1, "A")`, `first_row`, and `last_row`.
 2. **Integer coercion**:
    - Excel stores all numbers as IEEE 754 `f64`. Pass `coerce_integers: true` (or set `Oxcel.config.coerce_integers = true`) so whole numbers like `42.0` return as Ruby `Integer` (`42`), matching Roo's integer behavior. (`Oxcel::Compat::Roo` enables `coerce_integers: true` by default.)
-3. **Dates, times, and timezones**:
+3. **Dates, times, durations, and timezones**:
    - Pure Excel dates (no fractional time component) return Ruby `Date`.
-   - Excel datetimes return UTC `Time` (preserving millisecond precision when present). Because Excel does not store timezone offsets, interpret the wall-clock fields in your application's expected timezone if users upload local-time spreadsheets.
+   - Pure Excel time-of-day cells (`serial < 1.0`, e.g. `h:mm`) return `Oxcel::TimeOfDay`, and elapsed duration cells (`[h]:mm`, e.g. `26:30`) return `Oxcel::Duration` (with `#to_i` seconds and `#negative?`).
+   - Excel datetimes (and date cells styled with a datetime format such as `yyyy/mm/dd hh:mm`) return UTC `Time` (preserving millisecond precision when present). Because Excel does not store timezone offsets, interpret the wall-clock fields in your application's expected timezone, or call `.to_date` when a date column may carry a datetime format.
 4. **Formula error cells (`Oxcel::ErrorValue`)**:
    - Cells containing Excel formula errors (`#DIV/0!`, `#N/A`, `#REF!`, `#NAME?`, `#VALUE!`, `#NUM!`, `#NULL!`) return `Oxcel::ErrorValue` instances (`cell.code` / `cell.to_s` => `"#DIV/0!"`), keeping them distinct from plain text cells containing `"#DIV/0!"`.
-5. **Streaming row lengths**:
-   - `Oxcel.each_row` yields cells up to the last populated cell in each row without padding trailing `nil`s (protecting against sheets whose `<dimension>` tag spans `XFD`). If you need fixed-width rows, either index `row[col_index]` (which returns `nil` when past the end), use `Oxcel.each_hash`, or pass `pad_cells: true` to `Oxcel::Compat::Roo#each_row_streaming`.
+5. **Streaming row lengths, rectangular CSV export, and row limits**:
+   - `Oxcel.each_row` yields cells up to the last populated cell in each row without padding trailing `nil`s (protecting against sheets whose `<dimension>` tag spans `XFD`). For fixed-width rows, pass `pad_to: n` (and `preserve_leading_empty: true` for offset tables).
+   - For rectangular CSV conversion matching Roo's ISO 8601 datetime output, pass `reader.to_csv(sheet, preserve_leading_empty: true, pad_to: :auto, time_format: :iso8601)` (or `format_cell: ->(cell) { ... }`).
+   - To enforce an upload row ceiling without manual counters, pass `max_rows: 100_000` to `each_row` or `each_hash` (raises `Oxcel::RowLimitError < Oxcel::Error`).
 6. **Uploaded files without extensions**:
    - Rails `ActionDispatch::Http::UploadedFile` and `Tempfile` often lack a `.xlsx` or `.xls` suffix. `Oxcel` inspects magic bytes automatically (or accepts `format: :xlsx` explicitly), so you do not need Roo's `extension: :xlsx` workaround.
 7. **Error handling**:
-   - Replace `rescue Zip::Error, Roo::Error` with `rescue Oxcel::FileError, Oxcel::Error` (all Oxcel runtime/format errors inherit from `Oxcel::Error < StandardError`).
-8. **Sorbet / Tapioca (`# typed: strict`)**:
+   - Replace `rescue Zip::Error, Roo::Error, IndexError` with `rescue Oxcel::Error` (sheet-lookup errors raise `Oxcel::SheetNotFoundError < Oxcel::Error`, row-limit breaches raise `Oxcel::RowLimitError < Oxcel::Error`, and file/format errors raise `Oxcel::FileError < Oxcel::Error`).
+8. **Inspecting number formats in tests**:
+   - Use `reader.column_formats(sheet)` / `reader.cell_formats(sheet)` or `Oxcel::Testing` helpers (`assert_xlsx_column_format`, `assert_xlsx_cell_format`, `have_sheet(...).with_column_format(...)`) instead of opening `.xlsx` ZIP/XML internals with `rubyzip` and `Nokogiri`.
+9. **Sorbet / Tapioca (`# typed: strict`)**:
    - `oxcel` bundles `rbi/oxcel.rbi`. Run `bin/tapioca gem oxcel` and Sorbet gets strict signatures for `Oxcel`, `Oxcel::Reader`, `Oxcel::ErrorValue`, and `Oxcel::Compat::Roo`.

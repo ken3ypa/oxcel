@@ -17,6 +17,8 @@ module Oxcel
   class ClosedWorkbookError < ::Oxcel::Error; end
   class DataLossError < ::Oxcel::Error; end
   class DuplicateHeaderError < ::Oxcel::Error; end
+  class SheetNotFoundError < ::Oxcel::Error; end
+  class RowLimitError < ::Oxcel::Error; end
 
   class Configuration
     LARGE_INTEGER_POLICIES = T.let(T.unsafe(nil), T::Array[::Symbol])
@@ -486,6 +488,12 @@ module Oxcel
     sig { params(sheet: ::Oxcel::SheetSelector).returns(T::Hash[[::Integer, ::Integer], ::String]) }
     def formulas(sheet = T.unsafe(nil)); end
 
+    sig { params(sheet: ::Oxcel::SheetSelector).returns(T::Hash[::Integer, ::String]) }
+    def column_formats(sheet = T.unsafe(nil)); end
+
+    sig { params(sheet: ::Oxcel::SheetSelector).returns(T::Hash[[::Integer, ::Integer], ::String]) }
+    def cell_formats(sheet = T.unsafe(nil)); end
+
     sig do
       params(
         sheet: ::Oxcel::SheetSelector,
@@ -503,6 +511,7 @@ module Oxcel
         expand_merged: T::Boolean,
         preserve_leading_empty: T::Boolean,
         pad_to: T.nilable(::Integer),
+        max_rows: T.nilable(::Integer),
         block: T.nilable(T.proc.params(row: T::Array[::Oxcel::CellValue]).void)
       ).returns(T.nilable(T::Enumerator[T::Array[::Oxcel::CellValue]]))
     end
@@ -513,6 +522,7 @@ module Oxcel
       expand_merged: T.unsafe(nil),
       preserve_leading_empty: T.unsafe(nil),
       pad_to: T.unsafe(nil),
+      max_rows: T.unsafe(nil),
       &block
     ); end
 
@@ -524,6 +534,7 @@ module Oxcel
         expand_merged: T::Boolean,
         preserve_leading_empty: T::Boolean,
         pad_to: T.nilable(::Integer),
+        max_rows: T.nilable(::Integer),
         block: T.nilable(T.proc.params(row: T::Array[::Oxcel::CellValue]).void)
       ).returns(T.nilable(T::Enumerator[T::Array[::Oxcel::CellValue]]))
     end
@@ -534,6 +545,7 @@ module Oxcel
       expand_merged: T.unsafe(nil),
       preserve_leading_empty: T.unsafe(nil),
       pad_to: T.unsafe(nil),
+      max_rows: T.unsafe(nil),
       &block
     ); end
 
@@ -545,8 +557,10 @@ module Oxcel
         skip_empty: T::Boolean,
         expand_merged: T::Boolean,
         preserve_leading_empty: T::Boolean,
-        pad_to: T.nilable(::Integer),
-        separator: ::String
+        pad_to: T.nilable(T.any(::Integer, ::Symbol)),
+        separator: ::String,
+        time_format: T.nilable(T.any(::Symbol, ::String)),
+        format_cell: T.untyped
       ).returns(T.untyped)
     end
     def to_csv(
@@ -557,7 +571,9 @@ module Oxcel
       expand_merged: T.unsafe(nil),
       preserve_leading_empty: T.unsafe(nil),
       pad_to: T.unsafe(nil),
-      separator: T.unsafe(nil)
+      separator: T.unsafe(nil),
+      time_format: T.unsafe(nil),
+      format_cell: T.unsafe(nil)
     ); end
 
     sig do
@@ -570,6 +586,7 @@ module Oxcel
         expand_merged: T::Boolean,
         duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
         strict: T::Boolean,
+        max_rows: T.nilable(::Integer),
         block: T.nilable(T.proc.params(row: T::Hash[T.any(::String, ::Symbol), ::Oxcel::CellValue]).void)
       ).returns(T.nilable(T::Enumerator[T::Hash[T.any(::String, ::Symbol), ::Oxcel::CellValue]]))
     end
@@ -582,6 +599,7 @@ module Oxcel
       expand_merged: T.unsafe(nil),
       duplicate_headers: T.unsafe(nil),
       strict: T.unsafe(nil),
+      max_rows: T.unsafe(nil),
       &block
     ); end
 
@@ -591,6 +609,7 @@ module Oxcel
 
   class Sheet
     BATCH_SIZE = T.let(T.unsafe(nil), ::Integer)
+    VALID_CELL_TYPES = T.let(T.unsafe(nil), T::Array[::Symbol])
 
     sig { params(native: T.untyped, index: ::Integer, name: ::String, workbook: ::Oxcel::Workbook).void }
     def initialize(native, index, name, workbook); end
@@ -605,38 +624,42 @@ module Oxcel
       params(
         values: T::Array[T.untyped],
         style: ::Oxcel::StyleOption,
-        styles: T.nilable(T::Array[T.untyped])
+        styles: T.nilable(T::Array[T.untyped]),
+        types: T.nilable(T.any(::Symbol, T::Array[T.nilable(::Symbol)]))
       ).returns(T.self_type)
     end
-    def add_row(values, style: T.unsafe(nil), styles: T.unsafe(nil)); end
+    def add_row(values, style: T.unsafe(nil), styles: T.unsafe(nil), types: T.unsafe(nil)); end
 
     sig do
       params(
         values: T::Array[T.untyped],
         style: ::Oxcel::StyleOption,
-        styles: T.nilable(T::Array[T.untyped])
+        styles: T.nilable(T::Array[T.untyped]),
+        types: T.nilable(T.any(::Symbol, T::Array[T.nilable(::Symbol)]))
       ).returns(T.self_type)
     end
-    def <<(values, style: T.unsafe(nil), styles: T.unsafe(nil)); end
-
-    sig do
-      params(
-        enum: T::Enumerable[T.untyped],
-        style: ::Oxcel::StyleOption,
-        styles: T.nilable(T::Array[T.untyped])
-      ).returns(T.self_type)
-    end
-    def add_rows(enum, style: T.unsafe(nil), styles: T.unsafe(nil)); end
+    def <<(values, style: T.unsafe(nil), styles: T.unsafe(nil), types: T.unsafe(nil)); end
 
     sig do
       params(
         enum: T::Enumerable[T.untyped],
         style: ::Oxcel::StyleOption,
         styles: T.nilable(T::Array[T.untyped]),
+        types: T.nilable(T.any(::Symbol, T::Array[T.nilable(::Symbol)]))
+      ).returns(T.self_type)
+    end
+    def add_rows(enum, style: T.unsafe(nil), styles: T.unsafe(nil), types: T.unsafe(nil)); end
+
+    sig do
+      params(
+        enum: T::Enumerable[T.untyped],
+        style: ::Oxcel::StyleOption,
+        styles: T.nilable(T::Array[T.untyped]),
+        types: T.nilable(T.any(::Symbol, T::Array[T.nilable(::Symbol)])),
         block: T.nilable(T.proc.params(item: T.untyped).returns(T::Array[T.untyped]))
       ).returns(T.self_type)
     end
-    def stream(enum, style: T.unsafe(nil), styles: T.unsafe(nil), &block); end
+    def stream(enum, style: T.unsafe(nil), styles: T.unsafe(nil), types: T.unsafe(nil), &block); end
 
     sig { params(row: ::Integer, col: ::Integer, value: T.untyped, style: ::Oxcel::StyleOption).returns(T.self_type) }
     def write_cell(row, col, value, style: T.unsafe(nil)); end
@@ -2101,6 +2124,42 @@ module Oxcel
         expand_merged: T.unsafe(nil),
         message: T.unsafe(nil)
       ); end
+
+      sig do
+        params(
+          source: T.untyped,
+          col: ::Integer,
+          expected_format: T.nilable(::String),
+          sheet: ::Oxcel::SheetSelector,
+          message: T.nilable(::String)
+        ).void
+      end
+      def assert_xlsx_column_format(
+        source,
+        col,
+        expected_format,
+        sheet: T.unsafe(nil),
+        message: T.unsafe(nil)
+      ); end
+
+      sig do
+        params(
+          source: T.untyped,
+          row: ::Integer,
+          col: ::Integer,
+          expected_format: T.nilable(::String),
+          sheet: ::Oxcel::SheetSelector,
+          message: T.nilable(::String)
+        ).void
+      end
+      def assert_xlsx_cell_format(
+        source,
+        row,
+        col,
+        expected_format,
+        sheet: T.unsafe(nil),
+        message: T.unsafe(nil)
+      ); end
     end
 
     class SheetMatcher
@@ -2115,6 +2174,12 @@ module Oxcel
         ).returns(T.self_type)
       end
       def with_rows(expected_rows, coerce_integers: T.unsafe(nil), expand_merged: T.unsafe(nil)); end
+
+      sig { params(col: ::Integer, expected_format: T.nilable(::String)).returns(T.self_type) }
+      def with_column_format(col, expected_format); end
+
+      sig { params(row: ::Integer, col: ::Integer, expected_format: T.nilable(::String)).returns(T.self_type) }
+      def with_cell_format(row, col, expected_format); end
 
       sig { params(actual: T.untyped).returns(T::Boolean) }
       def matches?(actual); end
@@ -2546,6 +2611,7 @@ module Oxcel
         expand_merged: T::Boolean,
         preserve_leading_empty: T::Boolean,
         pad_to: T.nilable(::Integer),
+        max_rows: T.nilable(::Integer),
         block: T.nilable(T.proc.params(row: T::Array[::Oxcel::CellValue]).void)
       ).returns(T.nilable(T::Enumerator[T::Array[::Oxcel::CellValue]]))
     end
@@ -2560,6 +2626,7 @@ module Oxcel
       expand_merged: T.unsafe(nil),
       preserve_leading_empty: T.unsafe(nil),
       pad_to: T.unsafe(nil),
+      max_rows: T.unsafe(nil),
       &block
     ); end
 
@@ -2577,6 +2644,7 @@ module Oxcel
         expand_merged: T::Boolean,
         duplicate_headers: T.nilable(T.any(::Symbol, ::String)),
         strict: T::Boolean,
+        max_rows: T.nilable(::Integer),
         block: T.nilable(T.proc.params(row: T::Hash[T.any(::String, ::Symbol), ::Oxcel::CellValue]).void)
       ).returns(T.nilable(T::Enumerator[T::Hash[T.any(::String, ::Symbol), ::Oxcel::CellValue]]))
     end
@@ -2593,6 +2661,7 @@ module Oxcel
       expand_merged: T.unsafe(nil),
       duplicate_headers: T.unsafe(nil),
       strict: T.unsafe(nil),
+      max_rows: T.unsafe(nil),
       &block
     ); end
 

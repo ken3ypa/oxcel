@@ -34,6 +34,12 @@ module Oxcel
   class DuplicateHeaderError < Error
   end
 
+  class SheetNotFoundError < Error
+  end
+
+  class RowLimitError < Error
+  end
+
   class Configuration
     LARGE_INTEGER_POLICIES: Array[Symbol]
     TRUNCATE_POLICIES: Array[Symbol]
@@ -224,27 +230,30 @@ module Oxcel
     def dimensions: (?sheet_selector sheet) -> [Integer, Integer]
     def merged_regions: (?sheet_selector sheet) -> Array[[Integer, Integer, Integer, Integer]]
     def formulas: (?sheet_selector sheet) -> Hash[[Integer, Integer], String]
+    def column_formats: (?sheet_selector sheet) -> Hash[Integer, String]
+    def cell_formats: (?sheet_selector sheet) -> Hash[[Integer, Integer], String]
     def read: (?sheet_selector sheet, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
-    def each_row: (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) { (Array[cell_value]) -> void } -> nil
-                | (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) -> Enumerator[Array[cell_value], nil]
+    def each_row: (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?, ?max_rows: Integer?) { (Array[cell_value]) -> void } -> nil
+                | (?sheet_selector sheet, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?, ?max_rows: Integer?) -> Enumerator[Array[cell_value], nil]
     alias each each_row
-    def to_csv: (?sheet_selector sheet, ?io: untyped, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?, ?separator: String) -> untyped
-    def each_hash: (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
-                 | (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
+    def to_csv: (?sheet_selector sheet, ?io: untyped, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer | Symbol | nil, ?separator: String, ?time_format: Symbol | String | nil, ?format_cell: untyped) -> untyped
+    def each_hash: (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool, ?max_rows: Integer?) { (Hash[String | Symbol, cell_value]) -> void } -> nil
+                 | (?sheet_selector sheet, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool, ?max_rows: Integer?) -> Enumerator[Hash[String | Symbol, cell_value], nil]
     def inspect: () -> String
   end
 
   class Sheet
     BATCH_SIZE: Integer
+    VALID_CELL_TYPES: Array[Symbol]
 
     attr_reader name: String
     attr_reader row_count: Integer
 
     def initialize: (untyped native, Integer index, String name, Workbook workbook) -> void
-    def add_row: (Array[untyped] values, ?style: style_option, ?styles: Array[style_option]?) -> self
+    def add_row: (Array[untyped] values, ?style: style_option, ?styles: Array[style_option]?, ?types: Symbol | Array[Symbol?] | nil) -> self
     alias << add_row
-    def add_rows: (Enumerable[Array[untyped]] enum, ?style: style_option, ?styles: Array[style_option]?) -> self
-    def stream: (Enumerable[untyped] enum, ?style: style_option, ?styles: Array[style_option]?) ?{ (untyped) -> Array[untyped] } -> self
+    def add_rows: (Enumerable[Array[untyped]] enum, ?style: style_option, ?styles: Array[style_option]?, ?types: Symbol | Array[Symbol?] | nil) -> self
+    def stream: (Enumerable[untyped] enum, ?style: style_option, ?styles: Array[style_option]?, ?types: Symbol | Array[Symbol?] | nil) ?{ (untyped) -> Array[untyped] } -> self
     def write_cell: (Integer row, Integer col, untyped value, ?style: style_option) -> self
     def merge_range: (Integer first_row, Integer first_col, Integer last_row, Integer last_col, ?untyped text, ?style: style_option) -> self
     def autofilter: (Integer first_row, Integer first_col, Integer last_row, Integer last_col) -> self
@@ -605,11 +614,15 @@ module Oxcel
       def assert_xlsx_equal: (untyped expected, untyped actual, ?tolerance: Numeric, ?check_formulas: bool, ?check_merged: bool, ?message: String?) -> void
       def assert_xlsx_sheet: (untyped source, String | Symbol sheet_name, ?String? message) -> void
       def assert_xlsx_rows: (untyped source, Array[Array[untyped]] expected_rows, ?sheet: sheet_selector, ?coerce_integers: bool?, ?expand_merged: bool, ?message: String?) -> void
+      def assert_xlsx_column_format: (untyped source, Integer col, String? expected_format, ?sheet: sheet_selector, ?message: String?) -> void
+      def assert_xlsx_cell_format: (untyped source, Integer row, Integer col, String? expected_format, ?sheet: sheet_selector, ?message: String?) -> void
     end
 
     class SheetMatcher
       def initialize: (String | Symbol sheet_name) -> void
       def with_rows: (Array[Array[untyped]] expected_rows, ?coerce_integers: bool?, ?expand_merged: bool) -> self
+      def with_column_format: (Integer col, String? expected_format) -> self
+      def with_cell_format: (Integer row, Integer col, String? expected_format) -> self
       def matches?: (untyped actual) -> bool
       def failure_message: () -> String
       def failure_message_when_negated: () -> String
@@ -749,10 +762,10 @@ module Oxcel
                      | (String bytes, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) -> Reader
   def self.sheet_names: (path_or_io path_or_io, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?) -> Array[String]
   def self.read: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?expand_merged: bool) -> Array[Array[cell_value]]
-  def self.each_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) { (Array[cell_value]) -> void } -> nil
-                   | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?) -> Enumerator[Array[cell_value], nil]
-  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) { (Hash[String | Symbol, cell_value]) -> void } -> nil
-                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool) -> Enumerator[Hash[String | Symbol, cell_value], nil]
+  def self.each_row: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?, ?max_rows: Integer?) { (Array[cell_value]) -> void } -> nil
+                   | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?coerce_integers: bool?, ?skip_empty: bool, ?expand_merged: bool, ?preserve_leading_empty: bool, ?pad_to: Integer?, ?max_rows: Integer?) -> Enumerator[Array[cell_value], nil]
+  def self.each_hash: (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool, ?max_rows: Integer?) { (Hash[String | Symbol, cell_value]) -> void } -> nil
+                    | (path_or_io path_or_io, ?sheet: sheet_selector, ?format: format_option, ?password: String?, ?max_uncompressed_size: Integer?, ?headers: Array[untyped]?, ?coerce_integers: bool?, ?symbolize_keys: bool, ?skip_empty: bool, ?expand_merged: bool, ?duplicate_headers: Symbol | String | nil, ?strict: bool, ?max_rows: Integer?) -> Enumerator[Hash[String | Symbol, cell_value], nil]
   def self.write: (String | _ToPath path, ?constant_memory: bool?, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) ?{ (Workbook) -> void } -> (String | _ToPath)
   def self.to_bytes: (?constant_memory: bool?, ?escape_formulas: bool?, ?large_integers: Symbol | String | nil, ?on_truncate: Symbol | String | nil, ?strict: bool) ?{ (Workbook) -> void } -> String
   def self.formula: (untyped expression) -> Formula

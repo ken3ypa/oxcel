@@ -260,9 +260,11 @@ module Oxcel
         return
       end
       if resolved.is_a?(Integer)
-        names.fetch(resolved)
+        names.fetch(resolved) do
+          raise SheetNotFoundError, "sheet index #{resolved} out of range (sheets: #{names.length})"
+        end
       elsif !names.include?(resolved)
-        raise IndexError, "sheet #{resolved.inspect} not found"
+        raise SheetNotFoundError, "sheet #{resolved.inspect} not found"
       end
     end
 

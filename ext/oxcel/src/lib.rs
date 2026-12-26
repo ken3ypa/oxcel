@@ -20,6 +20,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_error("ClosedWorkbookError", err_cls)?;
     module.define_error("DataLossError", err_cls)?;
     module.define_error("DuplicateHeaderError", err_cls)?;
+    module.define_error("SheetNotFoundError", err_cls)?;
+    module.define_error("RowLimitError", err_cls)?;
 
     let reader_cls = module.define_class("NativeReader", ruby.class_object())?;
     reader_cls.undef_default_alloc_func();
@@ -32,6 +34,8 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     reader_cls.define_method("dimensions", method!(NativeReader::dimensions, 1))?;
     reader_cls.define_method("merged_regions", method!(NativeReader::merged_regions, 1))?;
     reader_cls.define_method("formulas", method!(NativeReader::formulas, 1))?;
+    reader_cls.define_method("column_formats", method!(NativeReader::column_formats, 1))?;
+    reader_cls.define_method("cell_formats", method!(NativeReader::cell_formats, 1))?;
     reader_cls.define_method("read_sheet", method!(NativeReader::read_sheet, 3))?;
     reader_cls.define_method("each_row", method!(NativeReader::each_row, 5))?;
 

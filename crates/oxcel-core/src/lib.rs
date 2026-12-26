@@ -4,6 +4,8 @@
 pub mod crypto;
 /// Structured error types returned across the `oxcel-core` boundary.
 pub mod error;
+/// Pure-Rust OOXML worksheet column and cell number-format metadata extraction.
+pub mod formats;
 /// Pure-Rust workbook opening, ZIP preflight safety checks, and merge-range helpers.
 pub mod reader;
 /// Pure-Rust XLSX template expansion, formula shifting, and OOXML part rewriting.
