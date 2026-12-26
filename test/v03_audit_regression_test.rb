@@ -24,13 +24,21 @@ class V03AuditRegressionTest < Minitest::Test
       ["oxcel/compat/roo", "Oxcel::Compat::Roo::Spreadsheet"],
       ["oxcel/diff", "Oxcel::Diff::Result"]
     ].each do |req, const_expr|
-      stdout, stderr, status = Open3.capture3(
-        RbConfig.ruby,
-        "-I#{lib_dir}",
-        "-r#{req}",
-        "-e",
-        "print defined?(#{const_expr})"
-      )
+      run_check = lambda do
+        Open3.capture3(
+          RbConfig.ruby,
+          "-I#{lib_dir}",
+          "-r#{req}",
+          "-e",
+          "print defined?(#{const_expr})"
+        )
+      end
+      stdout, stderr, status =
+        if defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env)
+          Bundler.with_unbundled_env(&run_check)
+        else
+          run_check.call
+        end
       assert status.success?, "Failed to require #{req}: #{stderr}"
       assert_equal "constant", stdout
     end

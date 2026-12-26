@@ -9,6 +9,7 @@ gem "rake-compiler", "~> 1.3"
 gem "minitest", "~> 6.1"
 gem "bigdecimal"
 gem "rexml"
+gem "rubyzip"
 
 group :benchmark do
   gem "fiddle"
