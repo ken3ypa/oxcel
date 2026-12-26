@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-calamine = { version = "0.39", features = ["dates"] }
+calamine = { version = "0.40", features = ["dates"] }
 chrono = { version = "0.4", default-features = false }
 magnus = { version = "0.9", features = ["rb-sys"] }
 oxcel-core = { version = "0.6.1", path = "../../crates/oxcel-core" }
