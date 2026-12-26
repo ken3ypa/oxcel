@@ -159,10 +159,23 @@ module Oxcel
     end
 
     def run_to_csv(args)
-      options = { sheet: nil, format: nil, password_env: nil, expand_merged: false }
+      options = {
+        sheet: nil,
+        format: nil,
+        password_env: nil,
+        expand_merged: false,
+        preserve_leading_empty: false,
+        pad_auto: false,
+        time_format: nil
+      }
       return 0 if parse_subcommand("to-csv", "Usage: oxcel to-csv [options] <file>", args) do |opts|
         add_sheet_options(opts, options)
         add_reader_options(opts, options)
+        opts.on("--preserve-leading-empty", "Keep leading empty rows and columns") { options[:preserve_leading_empty] = true }
+        opts.on("--pad-auto", "Pad short rows to the sheet's maximum column width") { options[:pad_auto] = true }
+        opts.on("--time-format FORMAT", "Format Time cells ('iso8601' or strftime string)") do |val|
+          options[:time_format] = val == "iso8601" ? :iso8601 : val
+        end
       end
 
       path = extract_single_path!(args)
@@ -173,7 +186,10 @@ module Oxcel
           resolved_sheet,
           io: @stdout,
           coerce_integers: true,
-          expand_merged: options[:expand_merged]
+          expand_merged: options[:expand_merged],
+          preserve_leading_empty: options[:preserve_leading_empty],
+          pad_to: options[:pad_auto] ? :auto : nil,
+          time_format: options[:time_format]
         )
       end
       0

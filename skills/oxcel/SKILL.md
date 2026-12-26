@@ -18,12 +18,11 @@ Unified Rust-backed Excel (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) reader and
 | Custom multi-sheet report (images, charts, tables, conditional formats, rich text) | `Oxcel.write` / `Oxcel.to_bytes` | Full control over `Workbook`, `Style`, `Sheet`, `Oxcel.formula`, `Oxcel.link`, `Oxcel.cell`, `Oxcel.rich_text`, CJK-aware `autofit(cjk: true)` |
 | Stream large `.xlsx` / `.xlsb` files without loading into RAM | `Oxcel.each_row` / `Oxcel.each_hash` | True O(1) Rust streaming; lazy `.first(count)` stops early and closes the file handle automatically |
 | Read spreadsheets with merged group headers | `expand_merged: true` | Sweep-line O(active) merged-cell expansion in both `read` and streaming `each_row` / `each_hash` |
-| Inspect, preview, diff, or convert files from terminal | `oxcel` CLI (`exe/oxcel`) | `oxcel inspect`, `oxcel head`, `oxcel diff --formulas --merged`, `oxcel to-csv` |
-| Assert spreadsheet outputs in Minitest / RSpec | `require "oxcel/testing"` | `assert_xlsx_equal`, `assert_xlsx_sheet`, `assert_xlsx_rows`, and RSpec `have_sheet(...).with_rows(...)` |
-| Inspect metadata (sheets, dimensions, merged ranges, formulas) | `Oxcel.open` / `Oxcel.open_bytes` | Works on file paths, `Pathname`, `IO`, `StringIO`, `Tempfile`, raw bytes (magic-byte format detection); O(1) `dimensions` on `.xlsx`/`.xlsb` |
-| Rails controller download | `render xlsx:` inside `respond_to` | Railtie auto-registers `:xlsx` MIME type and `ActionController` renderer |
-| Incremental migration from `caxlsx` | `require "oxcel/compat/caxlsx"` | `Oxcel::Compat::Caxlsx::Package` + `Oxcel.diff` parity verification (`check_formulas:`, `check_merged:`) |
-| Incremental migration from `roo` | `require "oxcel/compat/roo"` | 1-indexed `Oxcel::Compat::Roo::Excelx` / `Spreadsheet.open` (with `pad_cells:`, `allow_missing_headers:`, `expand_merged:`) |
+| Inspect, preview, diff, or convert files from terminal | `oxcel` CLI (`exe/oxcel`) | `oxcel inspect`, `oxcel head`, `oxcel diff --formulas --merged`, `oxcel to-csv --pad-auto --time-format iso8601` |
+| Assert spreadsheet outputs and formats in Minitest / RSpec | `require "oxcel/testing"` | `assert_xlsx_equal`, `assert_xlsx_sheet`, `assert_xlsx_rows`, `assert_xlsx_column_format`, `assert_xlsx_cell_format`, and RSpec `have_sheet(...).with_rows(...).with_column_format(...)` |
+| Inspect metadata (sheets, dimensions, merged ranges, formulas, number formats) | `Oxcel.open` / `Oxcel.open_bytes` | Works on file paths, `Pathname`, `IO`, `StringIO`, `Tempfile`, raw bytes (magic-byte format detection); O(1) `dimensions` and `column_formats` / `cell_formats` on `.xlsx`/`.xlsb` |
+| Rails controller download (buffered or streamed) | `render xlsx:` inside `respond_to` | Railtie auto-registers `:xlsx` MIME type and `ActionController` renderer; pass `stream: true` for 64 KB chunked Rack streaming |
+| Incremental migration from `caxlsx`, `roo`, or `rubyXL` | `require "oxcel/compat/caxlsx"` / `roo` | `Oxcel::Compat::Caxlsx::Package`, `Oxcel::Compat::Roo::Excelx`, `Sheet#add_row(..., types:)`, and `Oxcel.diff` parity verification |
 
 ## Core Usage Patterns
 
@@ -89,9 +88,9 @@ end
 # Lazy O(1) streaming — stops after 10 rows and closes the file handle automatically
 preview_rows = Oxcel.each_row("huge.xlsx", coerce_integers: true).first(10)
 
-# Hash streaming with symbolized keys and merged-cell value expansion
-Oxcel.each_hash("orders.xlsx", coerce_integers: true, symbolize_keys: true, expand_merged: true) do |row|
-  # Values are String, Integer, Float, Date, Time (UTC), Boolean, Oxcel::ErrorValue, or nil
+# Hash streaming with symbolized keys, merged-cell expansion, and row-limit guard
+Oxcel.each_hash("orders.xlsx", coerce_integers: true, symbolize_keys: true, expand_merged: true, max_rows: 100_000) do |row|
+  # Values are String, Integer, Float, Date, Time (UTC), Oxcel::TimeOfDay, Oxcel::Duration, Boolean, Oxcel::ErrorValue, or nil
 end
 
 # Extensionless Tempfile / UploadedFile / ActiveStorage blob bytes
@@ -101,6 +100,9 @@ Oxcel.open_bytes(blob.download) do |reader|
   reader.dimensions(0)   # [rows, cols]
   reader.merged_regions(0)
   reader.formulas(0)     # { [row, col] => "SUM(C2:C10)" }
+  reader.column_formats(0) # { 1 => "@" }
+  reader.cell_formats(0)   # { [1, 0] => "yyyy-mm-dd" }
+  reader.to_csv(0, pad_to: :auto, preserve_leading_empty: true, time_format: :iso8601)
   reader.first(5)        # Reader includes Enumerable
 end
 ```
@@ -148,7 +150,7 @@ class OrdersController < ApplicationController
     respond_to do |format|
       format.html { @orders = orders.limit(50) }
       format.xlsx do
-        render xlsx: OrderExporter.new(orders), filename: "orders.xlsx"
+        render xlsx: OrderExporter.new(orders), filename: "orders.xlsx", stream: true
       end
     end
   end
@@ -167,7 +169,7 @@ end
    ```
 3. Refactor hot paths to native `Oxcel::Exporter` / `Oxcel.each_row`.
 
-See [docs/MIGRATING_FROM_CAXLSX.md](../../docs/MIGRATING_FROM_CAXLSX.md) and [docs/MIGRATING_FROM_ROO.md](../../docs/MIGRATING_FROM_ROO.md) for full API tables.
+See [docs/MIGRATING_FROM_CAXLSX.md](../../docs/MIGRATING_FROM_CAXLSX.md), [docs/MIGRATING_FROM_ROO.md](../../docs/MIGRATING_FROM_ROO.md), and [docs/MIGRATING_FROM_RUBYXL.md](../../docs/MIGRATING_FROM_RUBYXL.md) for full API tables.
 
 ## Type Checking (Sorbet / Tapioca & RBS)
 
@@ -180,7 +182,7 @@ See [docs/MIGRATING_FROM_CAXLSX.md](../../docs/MIGRATING_FROM_CAXLSX.md) and [do
 2. **Formula injection**: Enable `escape_formulas: true` whenever exporting user-supplied text to Excel.
 3. **0-indexed native coordinates**: All native `Oxcel::Sheet` & `Oxcel::Reader` coordinates (`row`, `col`, `merge_range`, `autofilter`, `formulas`, `merged_regions`) are **0-indexed**. Only `Oxcel::Compat::Roo` uses 1-indexed rows/columns.
 4. **Always pass `coerce_integers: true` when reading IDs/counts**: Excel stores numbers as floats; `coerce_integers: true` converts exact whole numbers (`42.0`) to Ruby `Integer` (`42`).
-5. **Timezones & error cells**: Excel has no timezone offset; datetimes read back as UTC `Time`. Formula errors read back as `Oxcel::ErrorValue` (`#DIV/0!`, `#N/A`, etc.), distinct from `String`.
+5. **Timezones, pure times, durations & error cells**: Excel has no timezone offset; datetimes read back as UTC `Time`, pure time-of-day cells (`serial < 1.0`) as `Oxcel::TimeOfDay`, elapsed durations (`[h]:mm`) as `Oxcel::Duration`, and formula errors as `Oxcel::ErrorValue` (`#DIV/0!`, `#N/A`, etc.), distinct from `String`.
 6. **Hex colors**: Native `add_style` / `tab_color` requires `"#RRGGBB"` or `"#RGB"` (leading `#`).
 7. **Cross-workbook styles**: An `Oxcel::Style` belongs to the `Oxcel::Workbook` that created it; reusing it on another workbook raises `ArgumentError`.
-8. **Errors**: Rescue `Oxcel::FileError` (corrupt/unreadable/unwritable file), `Oxcel::ClosedWorkbookError` (mutating after `save`/`to_bytes`), or base `Oxcel::Error < StandardError`.
+8. **Errors**: Rescue `Oxcel::FileError` (corrupt/unreadable/unwritable file), `Oxcel::SheetNotFoundError` (missing sheet or out-of-range index), `Oxcel::RowLimitError` (`max_rows:` exceeded), `Oxcel::ClosedWorkbookError` (mutating after `save`/`to_bytes`), or base `Oxcel::Error < StandardError`.

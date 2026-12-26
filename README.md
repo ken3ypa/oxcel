@@ -383,7 +383,7 @@ oxcel inspect report.xlsx
 oxcel head -n 20 --expand-merged report.xlsx
 oxcel head --password-env EXCEL_PASSWORD protected.xlsx
 oxcel diff --formulas --merged legacy.xlsx migrated.xlsx
-oxcel to-csv report.xlsx > report.csv
+oxcel to-csv --pad-auto --time-format iso8601 report.xlsx > report.csv
 ```
 
 Require `oxcel/testing` in Minitest or RSpec suites:
@@ -395,10 +395,11 @@ require "oxcel/testing"
 include Oxcel::Testing::MinitestAssertions
 assert_xlsx_sheet(bytes, "Orders")
 assert_xlsx_rows(bytes, [%w[ID Name], [1, "Alice"]], sheet: "Orders")
+assert_xlsx_column_format(bytes, 0, "@", sheet: "Orders")
 assert_xlsx_equal(expected_bytes, actual_bytes, check_formulas: true, check_merged: true)
 
 # RSpec
-expect(bytes).to have_sheet("Orders").with_rows([%w[ID Name], [1, "Alice"]])
+expect(bytes).to have_sheet("Orders").with_rows([%w[ID Name], [1, "Alice"]]).with_column_format(0, "@")
 ```
 
 ## Benchmarks

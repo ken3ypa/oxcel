@@ -7,6 +7,7 @@ require "stringio"
 require "tempfile"
 require "time"
 require "oxcel"
+require "oxcel/cli"
 require "oxcel/testing"
 
 class V07ErgonomicsTest < Minitest::Test
@@ -157,6 +158,33 @@ class V07ErgonomicsTest < Minitest::Test
       assert_raises(Oxcel::RowLimitError) { Oxcel.each_row(f.path, max_rows: 2).to_a }
       assert_equal 3, Oxcel.each_hash(f.path, max_rows: 3).to_a.size
       assert_raises(Oxcel::RowLimitError) { Oxcel.each_hash(f.path, max_rows: 2).to_a }
+    end
+  end
+
+  def test_cli_to_csv_supports_pad_auto_preserve_leading_empty_and_time_format
+    ts = Time.utc(2026, 4, 1, 9, 30, 0)
+    bytes = Oxcel.to_bytes do |wb|
+      wb.add_sheet("Data") do |s|
+        s.add_row([nil, "Name", "At"])
+        s.add_row([nil, "Alice", ts, "Extra"])
+      end
+    end
+
+    Tempfile.create(["oxcel_cli_csv", ".xlsx"]) do |f|
+      f.binmode
+      f.write(bytes)
+      f.flush
+      out = StringIO.new
+      err = StringIO.new
+      code = Oxcel::CLI.run(
+        ["to-csv", "--preserve-leading-empty", "--pad-auto", "--time-format", "iso8601", f.path],
+        stdout: out,
+        stderr: err
+      )
+      assert_equal 0, code, err.string
+      rows = CSV.parse(out.string)
+      assert_equal [nil, "Name", "At", nil], rows[0]
+      assert_equal [nil, "Alice", "2026-04-01T09:30:00Z", "Extra"], rows[1]
     end
   end
 end
